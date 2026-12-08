@@ -1,0 +1,6 @@
+component "x" version=1 {
+    dials {
+        ease kind="curve" default="linear"
+    }
+    layer "t" text role="caption" slot="hello" zone="best"
+}

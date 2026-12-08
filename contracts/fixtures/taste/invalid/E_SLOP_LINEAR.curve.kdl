@@ -1,0 +1,5 @@
+patch "p1" {
+    target "b07.keyword"
+    anchor word="w0142"
+    set curve="linear"
+}

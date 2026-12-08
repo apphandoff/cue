@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CloneResult",
+  "type": "object",
+  "properties": {
+    "space": {
+      "$ref": "#/$defs/SpaceId"
+    },
+    "style_body": {
+      "type": "string"
+    },
+    "archetypes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ArchetypeLine"
+      }
+    },
+    "components": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ComponentLine"
+      }
+    },
+    "beats_header": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "space",
+    "style_body",
+    "archetypes",
+    "components"
+  ],
+  "$defs": {
+    "SpaceId": {
+      "description": "A space (`arthur-ep12-k3f9`).",
+      "type": "string"
+    },
+    "ArchetypeLine": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Name"
+        },
+        "for": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "for"
+      ]
+    },
+    "Name": {
+      "description": "A component, effect, archetype, look, material, light preset or curve name.",
+      "type": "string"
+    },
+    "ComponentLine": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Name"
+        },
+        "line": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "line"
+      ]
+    }
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RenderArgs",
+  "type": "object",
+  "properties": {
+    "mode": {
+      "$ref": "#/$defs/RenderMode"
+    },
+    "beats": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/BeatId"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "mode"
+  ],
+  "$defs": {
+    "RenderMode": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "final"
+      ]
+    },
+    "BeatId": {
+      "description": "A beat: one thought, the universal key (00 invariant 4). `b07`, `b07a`.",
+      "type": "string"
+    }
+  }
+}

@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AskArgs",
+  "type": "object",
+  "properties": {
+    "question": {
+      "type": "string"
+    },
+    "options": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AskOption"
+      }
+    },
+    "kind": {
+      "$ref": "#/$defs/AskKind"
+    },
+    "beat": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BeatId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "question",
+    "options",
+    "kind"
+  ],
+  "$defs": {
+    "AskOption": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "thumb": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameUri"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label"
+      ]
+    },
+    "FrameUri": {
+      "description": "A frame the model can look at: `cue://frame/<hash>.webp`. Frames never travel inline.",
+      "type": "string"
+    },
+    "AskKind": {
+      "type": "string",
+      "enum": [
+        "single",
+        "multi",
+        "scene-pick"
+      ]
+    },
+    "BeatId": {
+      "description": "A beat: one thought, the universal key (00 invariant 4). `b07`, `b07a`.",
+      "type": "string"
+    }
+  }
+}

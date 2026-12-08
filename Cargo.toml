@@ -1,0 +1,45 @@
+[workspace]
+resolver = "3"
+members = ["crates/cue-contracts", "xtask"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "LicenseRef-cue-proprietary"
+repository = "local"
+publish = false
+
+[workspace.dependencies]
+cue-contracts = { path = "crates/cue-contracts" }
+kdl = "6.7"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order"] }
+toml = "1.2"
+schemars = { version = "1.2", features = ["preserve_order"] }
+specta = { version = "=2.0.0-rc.28", features = ["derive", "serde_json"] }
+specta-typescript = "=0.0.15"
+specta-serde = "=0.0.15"
+thiserror = "2.0"
+async-trait = "0.1"
+proptest = "1.12"
+regex = "1.13"
+sha2 = "0.11"
+indexmap = { version = "2.14", features = ["serde"] }
+similar = "3.2"
+clap = { version = "4.6", features = ["derive"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+unwrap_used = { level = "deny", priority = 1 }
+expect_used = { level = "warn", priority = 1 }
+panic = "deny"
+
+[profile.dev.package."*"]
+opt-level = 1

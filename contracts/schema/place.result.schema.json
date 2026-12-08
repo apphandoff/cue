@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PlaceResult",
+  "type": "object",
+  "properties": {
+    "ids": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/NodeId"
+      }
+    },
+    "check": {
+      "$ref": "#/$defs/PlaceCheck"
+    }
+  },
+  "required": [
+    "ids",
+    "check"
+  ],
+  "$defs": {
+    "NodeId": {
+      "description": "A stable node id `<beat>.<role>[.<n>]` (00 invariant 5).",
+      "type": "string"
+    },
+    "PlaceCheck": {
+      "type": "object",
+      "properties": {
+        "frame": {
+          "$ref": "#/$defs/FrameUri"
+        },
+        "collisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Collision"
+          }
+        },
+        "legibility": {
+          "description": "Worst contrast ratio of the placed text over its background (0 when no text).",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "frame",
+        "collisions",
+        "legibility"
+      ]
+    },
+    "FrameUri": {
+      "description": "A frame the model can look at: `cue://frame/<hash>.webp`. Frames never travel inline.",
+      "type": "string"
+    },
+    "Collision": {
+      "description": "A detected overlap (09 §2 collision geometry, reported early by `place`).",
+      "type": "object",
+      "properties": {
+        "node": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "with": {
+          "description": "`face`, `hand.l`, `prop.mic`, `safe-area`, or another node id.",
+          "type": "string"
+        },
+        "span": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "required": [
+        "node",
+        "with",
+        "span"
+      ]
+    }
+  }
+}

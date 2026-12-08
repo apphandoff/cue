@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LookArgs",
+  "type": "object",
+  "properties": {
+    "q": {
+      "$ref": "#/$defs/LookQuery"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "q"
+  ],
+  "$defs": {
+    "LookQuery": {
+      "description": "What to look at.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LookBeats"
+        },
+        {
+          "$ref": "#/$defs/LookBeat"
+        },
+        {
+          "$ref": "#/$defs/LookFrames"
+        },
+        {
+          "$ref": "#/$defs/LookSheet"
+        },
+        {
+          "$ref": "#/$defs/LookRender"
+        },
+        {
+          "$ref": "#/$defs/LookSpill"
+        }
+      ]
+    },
+    "LookBeats": {
+      "type": "object",
+      "properties": {
+        "beats": {
+          "$ref": "#/$defs/BeatSel"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "beats"
+      ]
+    },
+    "BeatSel": {
+      "description": "`\"all\"` or a list of beats.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AllBeats"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BeatId"
+          }
+        }
+      ]
+    },
+    "AllBeats": {
+      "description": "The literal `\"all\"`.",
+      "type": "string",
+      "enum": [
+        "all"
+      ]
+    },
+    "BeatId": {
+      "description": "A beat: one thought, the universal key (00 invariant 4). `b07`, `b07a`.",
+      "type": "string"
+    },
+    "LookBeat": {
+      "type": "object",
+      "properties": {
+        "beat": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "detail": {
+          "$ref": "#/$defs/BeatDetail"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "beat",
+        "detail"
+      ]
+    },
+    "BeatDetail": {
+      "type": "string",
+      "enum": [
+        "zones",
+        "tracks",
+        "words"
+      ]
+    },
+    "LookFrames": {
+      "type": "object",
+      "properties": {
+        "frames": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FrameAt"
+          }
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameSize"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "frames"
+      ]
+    },
+    "FrameAt": {
+      "description": "A frame target: a beat or `\"<seconds>s\"`.",
+      "type": "string"
+    },
+    "FrameSize": {
+      "type": "string",
+      "enum": [
+        "s",
+        "m"
+      ]
+    },
+    "LookSheet": {
+      "type": "object",
+      "properties": {
+        "sheet": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BeatId"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sheet"
+      ]
+    },
+    "LookRender": {
+      "type": "object",
+      "properties": {
+        "render": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "draft": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "render"
+      ]
+    },
+    "LookSpill": {
+      "type": "object",
+      "properties": {
+        "spill": {
+          "$ref": "#/$defs/SpillUri"
+        },
+        "range": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "spill"
+      ]
+    },
+    "SpillUri": {
+      "description": "A spilled verb result (03 §12).",
+      "type": "string"
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "@cue/contracts",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Generated TypeScript bindings for cue's frozen contracts (do not edit cue-contracts.ts by hand).",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

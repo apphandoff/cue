@@ -1,0 +1,354 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RunEvent",
+  "description": "Everything that can happen to a run.",
+  "oneOf": [
+    {
+      "description": "A user message starts a run (from Idle) or resumes a recoverable failure.",
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "user_message"
+        },
+        "run": {
+          "$ref": "#/$defs/RunId"
+        }
+      },
+      "required": [
+        "event",
+        "run"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "request_sent"
+        },
+        "msg": {
+          "$ref": "#/$defs/MsgId"
+        }
+      },
+      "required": [
+        "event",
+        "msg"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "delta"
+        },
+        "msg": {
+          "$ref": "#/$defs/MsgId"
+        }
+      },
+      "required": [
+        "event",
+        "msg"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "turn_end"
+        },
+        "stop": {
+          "$ref": "#/$defs/StopReason"
+        }
+      },
+      "required": [
+        "event",
+        "stop"
+      ]
+    },
+    {
+      "description": "A gate opened while the run was executing (native) or streaming (ACP, 03 §12).",
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "gate_opened"
+        },
+        "gate": {
+          "$ref": "#/$defs/GateId"
+        }
+      },
+      "required": [
+        "event",
+        "gate"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "gate_resolved"
+        },
+        "gate": {
+          "$ref": "#/$defs/GateId"
+        }
+      },
+      "required": [
+        "event",
+        "gate"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "context_over_threshold"
+        },
+        "tier": {
+          "$ref": "#/$defs/CompactionTier"
+        }
+      },
+      "required": [
+        "event",
+        "tier"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "compaction_done"
+        }
+      },
+      "required": [
+        "event"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "abort"
+        },
+        "reason": {
+          "$ref": "#/$defs/AbortReason"
+        }
+      },
+      "required": [
+        "event",
+        "reason"
+      ]
+    },
+    {
+      "description": "Orphan repair is done and the log is consistent.",
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "settled"
+        }
+      },
+      "required": [
+        "event"
+      ]
+    },
+    {
+      "description": "A provider error. `attempt` counts from 1; `max` is the manifest's retry.max.",
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "provider_error"
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "attempt": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "event",
+        "retryable",
+        "attempt",
+        "max",
+        "message"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "resume"
+        }
+      },
+      "required": [
+        "event"
+      ]
+    },
+    {
+      "description": "A terminal run frees the session.",
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "release"
+        }
+      },
+      "required": [
+        "event"
+      ]
+    },
+    {
+      "description": "The run produced its final outcome outside a model turn (render job finished).",
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "finished"
+        },
+        "outcome": {
+          "$ref": "#/$defs/Outcome"
+        }
+      },
+      "required": [
+        "event",
+        "outcome"
+      ]
+    }
+  ],
+  "$defs": {
+    "RunId": {
+      "description": "One run: a user request carried to an outcome (03 §10).",
+      "type": "string"
+    },
+    "MsgId": {
+      "description": "One assistant message.",
+      "type": "string"
+    },
+    "StopReason": {
+      "description": "Why the model stopped a turn.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "tool_use",
+            "end_turn",
+            "max_tokens"
+          ]
+        },
+        {
+          "description": "Closed by the harness during abort or repair.",
+          "type": "string",
+          "const": "aborted"
+        }
+      ]
+    },
+    "GateId": {
+      "description": "A persisted approval gate (03 §12).",
+      "type": "string"
+    },
+    "CompactionTier": {
+      "description": "Compaction tiers (03 §13).",
+      "oneOf": [
+        {
+          "description": "Micro-pruning of old tool results (> 60% of the window).",
+          "type": "string",
+          "const": "tier1"
+        },
+        {
+          "description": "Structured handoff summary (> 80% after tier 1, a provider switch, a rebuild).",
+          "type": "string",
+          "const": "tier2"
+        }
+      ]
+    },
+    "AbortReason": {
+      "description": "Why a run is aborting.",
+      "oneOf": [
+        {
+          "description": "The user pressed stop.",
+          "type": "string",
+          "const": "user"
+        },
+        {
+          "description": "The user switched the main model mid-run.",
+          "type": "string",
+          "const": "provider_switch"
+        },
+        {
+          "description": "The space was closed or deleted.",
+          "type": "string",
+          "const": "space_closed"
+        },
+        {
+          "description": "The harness shut down cleanly.",
+          "type": "string",
+          "const": "shutdown"
+        }
+      ]
+    },
+    "Outcome": {
+      "description": "How a run ended well.",
+      "oneOf": [
+        {
+          "description": "The model ended its turn.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "completed"
+            },
+            "summary": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "summary"
+          ]
+        },
+        {
+          "description": "The final render passed the critic or shipped with open findings listed.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "exported"
+            },
+            "video": {
+              "type": "string"
+            },
+            "open_findings": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "video",
+            "open_findings"
+          ]
+        }
+      ]
+    }
+  }
+}

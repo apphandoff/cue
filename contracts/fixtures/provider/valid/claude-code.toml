@@ -1,0 +1,14 @@
+[provider]
+id      = "claude-code"
+kind    = "acp"
+command = "claude-code-acp"
+auth    = ["claude-subscription", "anthropic-api-key"]
+roles   = ["main"]
+vision  = "image"
+models  = ["claude-opus-5-5", "claude-sonnet-5-5"]
+default_model = "claude-opus-5-5"
+install_hint = "https://docs.anthropic.com/claude-code"
+context_tokens = 200000
+
+[limits]
+retry = { max = 4, backoff_ms = [500, 2000, 8000, 30000] }

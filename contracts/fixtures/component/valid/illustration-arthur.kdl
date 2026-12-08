@@ -1,0 +1,19 @@
+component "illustration-arthur" version=1 {
+    slots {
+        drawing kind="path-set"
+        label kind="text" optional=#true
+    }
+    dials {
+        speed range="0.6..1.6" default=1.0
+        ink kind="token" default="ink"
+        thickness range="1..6" default=2.5
+    }
+    anchors "zone" "frame.center"
+
+    layer "paper" plate res="@res:textures/paper-cold" z="back" light="window-soft"
+    layer "ink" shape path="slot.drawing" stroke="dial.ink" width="dial.thickness" z="back+0.01" {
+        animate prop="reveal" from=0 to=1 curve="glide" over="1s"
+    }
+    layer "label" text role="caption" slot="slot.label" zone="best" in="float"
+    camera rig="push" amount=0.05 drift="breath"
+}

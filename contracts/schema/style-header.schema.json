@@ -1,0 +1,769 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StyleHeader",
+  "description": "The whole TOML header.",
+  "type": "object",
+  "properties": {
+    "template": {
+      "$ref": "#/$defs/TemplateSection"
+    },
+    "resources": {
+      "$ref": "#/$defs/ResourcesSection"
+    },
+    "type": {
+      "$ref": "#/$defs/TypeSection"
+    },
+    "palette": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "optics": {
+      "$ref": "#/$defs/Optics",
+      "default": {}
+    },
+    "materials": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Material"
+      }
+    },
+    "motion": {
+      "$ref": "#/$defs/MotionSection"
+    },
+    "cut": {
+      "$ref": "#/$defs/CutSection"
+    },
+    "components": {
+      "$ref": "#/$defs/ComponentsSection"
+    },
+    "archetype": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Archetype"
+      },
+      "default": []
+    },
+    "art": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ArtSection"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "audio": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AudioSection"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "template",
+    "resources",
+    "type",
+    "palette",
+    "motion",
+    "cut",
+    "components"
+  ],
+  "$defs": {
+    "TemplateSection": {
+      "description": "`[template]`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Name"
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "kind": {
+          "$ref": "#/$defs/TemplateKind"
+        },
+        "canvas": {
+          "type": "string"
+        },
+        "fps": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "version",
+        "kind",
+        "canvas",
+        "fps"
+      ]
+    },
+    "Name": {
+      "description": "A component, effect, archetype, look, material, light preset or curve name.",
+      "type": "string"
+    },
+    "TemplateKind": {
+      "description": "What a template builds (04 §2).",
+      "type": "string",
+      "enum": [
+        "reel-talking-head",
+        "motion-graphics",
+        "caption-sfx"
+      ]
+    },
+    "ResourcesSection": {
+      "description": "`[resources]`.",
+      "type": "object",
+      "properties": {
+        "key": {
+          "description": "Resource DB namespace, auto-connected on clone; never shown to the model.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key"
+      ]
+    },
+    "TypeSection": {
+      "description": "`[type]`: roles map to `\"Family:style\"`; effects only ever name roles.",
+      "type": "object",
+      "properties": {
+        "roles": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "fallbacks": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "caption": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CaptionSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "keyword": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeywordSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "roles"
+      ]
+    },
+    "CaptionSpec": {
+      "description": "`[type].caption`.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/Role"
+        },
+        "case": {
+          "$ref": "#/$defs/Case",
+          "default": "sentence"
+        },
+        "tracking": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "max_words": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 6
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "role"
+      ]
+    },
+    "Role": {
+      "description": "A font role (`serif-accent`, `caption`). Font names live only in `style.cue`.",
+      "type": "string"
+    },
+    "Case": {
+      "description": "Caption case.",
+      "type": "string",
+      "enum": [
+        "sentence",
+        "upper",
+        "lower",
+        "title",
+        "as-is"
+      ]
+    },
+    "KeywordSpec": {
+      "description": "`[type].keyword`.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/Role"
+        },
+        "scale": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "scale"
+      ]
+    },
+    "Optics": {
+      "description": "`[optics]`, read by the glue shader.",
+      "type": "object",
+      "properties": {
+        "lut": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "grain": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Grain"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "halation": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "aberration": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Aberration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "vignette": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "gate_weave": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Grain": {
+      "description": "`[optics].grain`.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/GrainKind"
+        },
+        "amount": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "amount"
+      ]
+    },
+    "GrainKind": {
+      "description": "Grain kinds for the glue shader (01 §8.2).",
+      "type": "string",
+      "enum": [
+        "35mm",
+        "16mm",
+        "scanlines",
+        "paper"
+      ]
+    },
+    "Aberration": {
+      "description": "`[optics].aberration`: zero at rest, blooming on hits.",
+      "type": "object",
+      "properties": {
+        "at_rest": {
+          "type": "number",
+          "format": "double"
+        },
+        "on_hit": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "at_rest",
+        "on_hit"
+      ]
+    },
+    "Material": {
+      "description": "One `[materials]` entry (01 §8.1).",
+      "type": "object",
+      "properties": {
+        "remap": {
+          "description": "Source luminance → palette tokens. 2 = duotone, 3 = tritone.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Token"
+          }
+        },
+        "levels": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "texture": {
+          "$ref": "#/$defs/Texture"
+        },
+        "misregister": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "edge": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Edge"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "boil": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Boil"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "remap",
+        "texture"
+      ]
+    },
+    "Token": {
+      "description": "A palette token (`ink`, `accent`, `accent-2`). Hex lives only in `style.cue`.",
+      "type": "string"
+    },
+    "Texture": {
+      "description": "A material's texture.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/TextureKind"
+        },
+        "density": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "dot": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "angle": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ]
+    },
+    "TextureKind": {
+      "description": "Print textures (01 §8.1 stage 4).",
+      "type": "string",
+      "enum": [
+        "riso",
+        "halftone",
+        "stipple",
+        "chalk",
+        "flat"
+      ]
+    },
+    "Edge": {
+      "description": "Edge erosion and bleed.",
+      "type": "object",
+      "properties": {
+        "tooth": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "bleed": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
+    "Boil": {
+      "description": "Hand-drawn line wobble.",
+      "type": "object",
+      "properties": {
+        "fps": {
+          "type": "number",
+          "format": "double"
+        },
+        "strength": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "fps",
+        "strength"
+      ]
+    },
+    "MotionSection": {
+      "description": "`[motion]`.",
+      "type": "object",
+      "properties": {
+        "curves": {
+          "description": "The allowed curves; the first is the default.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "in_out": {
+          "$ref": "#/$defs/InOut"
+        },
+        "drift": {
+          "$ref": "#/$defs/TemplateDrift"
+        },
+        "hold_max": {
+          "type": "string"
+        },
+        "handoff": {
+          "$ref": "#/$defs/Handoff",
+          "default": "auto"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "curves",
+        "in_out",
+        "drift",
+        "hold_max"
+      ]
+    },
+    "InOut": {
+      "description": "`[motion].in_out`.",
+      "type": "object",
+      "properties": {
+        "in": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Name"
+          }
+        },
+        "out": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Name"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "in",
+        "out"
+      ]
+    },
+    "TemplateDrift": {
+      "description": "Template-level drift.",
+      "oneOf": [
+        {
+          "description": "Every camera breathes.",
+          "type": "string",
+          "const": "breath"
+        },
+        {
+          "description": "Every beat carries a camera move (motion graphics).",
+          "type": "string",
+          "const": "always"
+        }
+      ]
+    },
+    "Handoff": {
+      "description": "Velocity handoff (01 §6).",
+      "type": "string",
+      "enum": [
+        "auto",
+        "off"
+      ]
+    },
+    "CutSection": {
+      "description": "`[cut]`.",
+      "type": "object",
+      "properties": {
+        "grid": {
+          "type": "string"
+        },
+        "pacing": {
+          "$ref": "#/$defs/Pacing"
+        },
+        "padding": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "grid",
+        "pacing"
+      ]
+    },
+    "Pacing": {
+      "description": "Cut pacing (04 §2 `[cut]`).",
+      "type": "string",
+      "enum": [
+        "snappy",
+        "natural",
+        "storytelling"
+      ]
+    },
+    "ComponentsSection": {
+      "description": "`[components]`.",
+      "type": "object",
+      "properties": {
+        "enable": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Name"
+          }
+        },
+        "default_look": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "enable"
+      ]
+    },
+    "Archetype": {
+      "description": "`[[archetype]]`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Name"
+        },
+        "for": {
+          "type": "string"
+        },
+        "uses": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArchetypeUses"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "for"
+      ]
+    },
+    "ArchetypeUses": {
+      "description": "What an archetype binds to.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "res": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "light": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Role"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "canvas": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "ResRef": {
+      "description": "A Resource DB reference: `@res:<kind>/<slug>`, `@res:<id>`, or a template glob `@res:<kind>/*`.\nThe compiler resolves it through the DB, never through file paths (04 §4).",
+      "type": "string"
+    },
+    "ArtSection": {
+      "description": "`[art]`: the locked art-direction wrapper for generated layers (06 §5).",
+      "type": "object",
+      "properties": {
+        "wrapper": {
+          "type": "string"
+        },
+        "negative": {
+          "type": "string"
+        },
+        "plate_suffix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prop_suffix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "wrapper",
+        "negative"
+      ]
+    },
+    "AudioSection": {
+      "description": "`[audio]`: ducking and loudness (01 §11), template-tunable.",
+      "type": "object",
+      "properties": {
+        "duck_db": {
+          "type": "number",
+          "format": "double",
+          "default": -9.0
+        },
+        "attack_ms": {
+          "type": "number",
+          "format": "double",
+          "default": 120.0
+        },
+        "release_ms": {
+          "type": "number",
+          "format": "double",
+          "default": 400.0
+        },
+        "lufs": {
+          "type": "number",
+          "format": "double",
+          "default": -14.0
+        },
+        "true_peak_db": {
+          "type": "number",
+          "format": "double",
+          "default": -1.0
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LookResult",
+  "type": "object",
+  "properties": {
+    "text": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "frames": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FrameUri"
+      }
+    }
+  },
+  "$defs": {
+    "FrameUri": {
+      "description": "A frame the model can look at: `cue://frame/<hash>.webp`. Frames never travel inline.",
+      "type": "string"
+    }
+  }
+}

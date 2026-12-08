@@ -1,0 +1,3 @@
+component "x" version=1 {
+    layer "bg" plate res="@res:textures/paper" z="back"
+}

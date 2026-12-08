@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FindResult",
+  "type": "object",
+  "properties": {
+    "results": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FindHit"
+      }
+    }
+  },
+  "required": [
+    "results"
+  ],
+  "$defs": {
+    "FindHit": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/ResRef"
+        },
+        "line": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ResKind"
+        },
+        "thumb": {
+          "$ref": "#/$defs/FrameUri"
+        },
+        "score": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "ref",
+        "line",
+        "kind",
+        "thumb",
+        "score"
+      ]
+    },
+    "ResRef": {
+      "description": "A Resource DB reference: `@res:<kind>/<slug>`, `@res:<id>`, or a template glob `@res:<kind>/*`.\nThe compiler resolves it through the DB, never through file paths (04 §4).",
+      "type": "string"
+    },
+    "ResKind": {
+      "description": "Resource kinds (04 §4).",
+      "type": "string",
+      "enum": [
+        "painting",
+        "texture",
+        "plate",
+        "prop",
+        "broll",
+        "font",
+        "lut",
+        "music",
+        "part-set",
+        "component",
+        "illustration"
+      ]
+    },
+    "FrameUri": {
+      "description": "A frame the model can look at: `cue://frame/<hash>.webp`. Frames never travel inline.",
+      "type": "string"
+    }
+  }
+}

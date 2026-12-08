@@ -1,0 +1,11 @@
+[provider]
+id = "x"
+kind = "acp"
+command = "x"
+auth = ["oauth"]
+roles = ["main"]
+vision = "none"
+models = ["m"]
+
+[limits]
+retry = { max = 4, backoff_ms = [500, 2000] }

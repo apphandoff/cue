@@ -1,0 +1,532 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RenderResult",
+  "type": "object",
+  "properties": {
+    "video": {
+      "type": "string"
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Finding"
+      }
+    },
+    "gate": {
+      "$ref": "#/$defs/PassFail"
+    },
+    "round": {
+      "type": "integer",
+      "format": "uint8",
+      "minimum": 0,
+      "maximum": 255
+    }
+  },
+  "required": [
+    "video",
+    "findings",
+    "gate",
+    "round"
+  ],
+  "$defs": {
+    "Finding": {
+      "description": "One finding (09 §6). Always addressed by beat, with a fix hint naming a verb.",
+      "type": "object",
+      "properties": {
+        "gate": {
+          "$ref": "#/$defs/GateNo"
+        },
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "beat": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "node": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "span": {
+          "description": "Seconds on the output timeline.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "reason": {
+          "type": "string"
+        },
+        "fix_hint": {
+          "description": "e.g. `tune b07.keyword {zone: top-right}`.",
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/FindingSeverity"
+        }
+      },
+      "required": [
+        "gate",
+        "code",
+        "beat",
+        "reason",
+        "fix_hint",
+        "severity"
+      ]
+    },
+    "GateNo": {
+      "description": "Which gate produced a finding.",
+      "oneOf": [
+        {
+          "description": "Analytic, from the document + index.",
+          "type": "string",
+          "const": "analytic"
+        },
+        {
+          "description": "Pairwise eyes review.",
+          "type": "string",
+          "const": "eyes"
+        },
+        {
+          "description": "Taste patches re-applied and verified.",
+          "type": "string",
+          "const": "taste"
+        }
+      ]
+    },
+    "Code": {
+      "description": "Every code cue can emit. Serialized as its string form (`E_SLOP_LINEAR`).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "F_COLLISION",
+            "F_PLACEMENT",
+            "F_DEAD",
+            "F_OFFBEAT",
+            "F_CAPTION_GAP",
+            "F_CONTRAST",
+            "F_UNSEATED",
+            "F_REPEAT",
+            "F_TRANSITION_REPEAT",
+            "F_BACKDROP_REPEAT",
+            "F_DRIFT",
+            "F_AUDIO",
+            "F_SAFE",
+            "F_WEAK",
+            "F_TASTE_MISSING",
+            "F_TASTE_ORPHANED",
+            "R_ILLEGAL_TRANSITION",
+            "R_PROVIDER_UNAVAILABLE",
+            "R_RETRIES_EXHAUSTED",
+            "R_APP_CLOSED"
+          ]
+        },
+        {
+          "description": "The KDL text does not parse.",
+          "type": "string",
+          "const": "E_PARSE"
+        },
+        {
+          "description": "A node kind outside the closed set (01 §2).",
+          "type": "string",
+          "const": "E_UNKNOWN_NODE"
+        },
+        {
+          "description": "A property the node kind does not define.",
+          "type": "string",
+          "const": "E_UNKNOWN_ATTR"
+        },
+        {
+          "description": "A mandatory property is absent.",
+          "type": "string",
+          "const": "E_MISSING_FIELD"
+        },
+        {
+          "description": "A property has the wrong type or a value outside its set.",
+          "type": "string",
+          "const": "E_BAD_VALUE"
+        },
+        {
+          "description": "The document header is missing or malformed.",
+          "type": "string",
+          "const": "E_HEADER"
+        },
+        {
+          "description": "A node id is not `<beat>.<role>[.<n>]`.",
+          "type": "string",
+          "const": "E_NODE_ID"
+        },
+        {
+          "description": "A node id is used twice.",
+          "type": "string",
+          "const": "E_DUP_ID"
+        },
+        {
+          "description": "A beat id is malformed or a node sits in a beat its id does not name.",
+          "type": "string",
+          "const": "E_BEAT_ID"
+        },
+        {
+          "description": "Two cameras in one beat.",
+          "type": "string",
+          "const": "E_CAMERA_DUP"
+        },
+        {
+          "description": "A time expression does not parse.",
+          "type": "string",
+          "const": "E_TIME_EXPR"
+        },
+        {
+          "description": "An absolute time outside canvas.",
+          "type": "string",
+          "const": "E_ABSOLUTE_TIME"
+        },
+        {
+          "description": "A component expression does not parse or names an unknown symbol.",
+          "type": "string",
+          "const": "E_EXPR"
+        },
+        {
+          "description": "A component layer names a slot the component does not declare.",
+          "type": "string",
+          "const": "E_SLOT_UNKNOWN"
+        },
+        {
+          "description": "A component layer names a dial the component does not declare.",
+          "type": "string",
+          "const": "E_DIAL_UNKNOWN"
+        },
+        {
+          "description": "The sfx lane is reserved until v1.5 (01 §11).",
+          "type": "string",
+          "const": "E_SFX_RESERVED"
+        },
+        {
+          "description": "A transition kind outside the motivated set, or a generic crossfade.",
+          "type": "string",
+          "const": "E_TRANSITION_KIND"
+        },
+        {
+          "description": "Linear easing on a visible spatial property.",
+          "type": "string",
+          "const": "E_SLOP_LINEAR"
+        },
+        {
+          "description": "A raw bézier, CSS easing or cubic-bezier() string instead of a named curve.",
+          "type": "string",
+          "const": "E_SLOP_RAW_CURVE"
+        },
+        {
+          "description": "A plate without a light.",
+          "type": "string",
+          "const": "E_SLOP_UNLIT"
+        },
+        {
+          "description": "A prop without a contact shadow and without a reason.",
+          "type": "string",
+          "const": "E_SLOP_UNSHADOWED"
+        },
+        {
+          "description": "A part (or a component's art layer) without a material.",
+          "type": "string",
+          "const": "E_SLOP_UNMATERIALED"
+        },
+        {
+          "description": "A camera or hold without ambient drift and without a reason.",
+          "type": "string",
+          "const": "E_SLOP_FROZEN"
+        },
+        {
+          "description": "Text without a font role.",
+          "type": "string",
+          "const": "E_SLOP_NO_ROLE"
+        },
+        {
+          "description": "A hex colour outside style.cue.",
+          "type": "string",
+          "const": "E_SLOP_HEX"
+        },
+        {
+          "description": "A font family name outside style.cue.",
+          "type": "string",
+          "const": "E_SLOP_FONT_NAME"
+        },
+        {
+          "description": "Raw coordinates outside canvas.",
+          "type": "string",
+          "const": "E_SLOP_RAW_COORD"
+        },
+        {
+          "description": "A 2D layer without a depth.",
+          "type": "string",
+          "const": "E_SLOP_NO_DEPTH"
+        },
+        {
+          "description": "A transition that references no object or motion.",
+          "type": "string",
+          "const": "E_SLOP_UNMOTIVATED"
+        },
+        {
+          "description": "A freehand path in canvas (> 12 segments, no generator).",
+          "type": "string",
+          "const": "E_CANVAS_FREEHAND"
+        },
+        {
+          "description": "An anchor not tracked in the beat.",
+          "type": "string",
+          "const": "E_UNRESOLVED_ANCHOR"
+        },
+        {
+          "description": "A font role the template does not map.",
+          "type": "string",
+          "const": "E_ROLE_MISSING"
+        },
+        {
+          "description": "A palette token the template does not define.",
+          "type": "string",
+          "const": "E_TOKEN_MISSING"
+        },
+        {
+          "description": "A material the template does not define.",
+          "type": "string",
+          "const": "E_MATERIAL_MISSING"
+        },
+        {
+          "description": "A curve not in the library or not allowed by the template.",
+          "type": "string",
+          "const": "E_CURVE_MISSING"
+        },
+        {
+          "description": "A resource that does not resolve.",
+          "type": "string",
+          "const": "E_RES_MISSING"
+        },
+        {
+          "description": "A beat reference that does not exist in the index.",
+          "type": "string",
+          "const": "E_BEAT_MISSING"
+        },
+        {
+          "description": "A component that is not enabled in this space.",
+          "type": "string",
+          "const": "E_NOT_ENABLED"
+        },
+        {
+          "description": "The matte is unstable for `side=\"behind\"` in this span (01 §15).",
+          "type": "string",
+          "const": "E_MATTE_UNSTABLE"
+        },
+        {
+          "description": "No font in the stack covers a glyph (01 §14).",
+          "type": "string",
+          "const": "E_GLYPH_MISSING"
+        },
+        {
+          "description": "A hero reference that is not the locked hero (06 §2).",
+          "type": "string",
+          "const": "E_HERO_MISMATCH"
+        },
+        {
+          "description": "A part name not present in the part set manifest.",
+          "type": "string",
+          "const": "E_PART_MISSING"
+        },
+        {
+          "description": "A pivot or socket not present in the part set manifest.",
+          "type": "string",
+          "const": "E_PIVOT_MISSING"
+        },
+        {
+          "description": "A fallback font was used for a run (01 §14).",
+          "type": "string",
+          "const": "W_FONT_FALLBACK"
+        },
+        {
+          "description": "A window longer than hold_max with nothing moving (01 §4).",
+          "type": "string",
+          "const": "W_DEAD_HOLD"
+        },
+        {
+          "description": "Two non-raw archetypes back to back (05 §3).",
+          "type": "string",
+          "const": "W_STORY_BACK_TO_BACK"
+        },
+        {
+          "description": "A non-raw archetype on a beat with headroom < 0.3.",
+          "type": "string",
+          "const": "W_STORY_LOW_HEADROOM"
+        },
+        {
+          "description": "The same resource used twice in a storyboard.",
+          "type": "string",
+          "const": "W_STORY_RES_REPEAT"
+        },
+        {
+          "description": "A dial value was clamped into range.",
+          "type": "string",
+          "const": "W_DIAL_CLAMPED"
+        },
+        {
+          "description": "style.cue header fails its schema.",
+          "type": "string",
+          "const": "E_STYLE_SCHEMA"
+        },
+        {
+          "description": "style.cue is not `+++ toml +++ markdown`.",
+          "type": "string",
+          "const": "E_STYLE_FRAME"
+        },
+        {
+          "description": "style.cue body over 250 words.",
+          "type": "string",
+          "const": "E_STYLE_BODY_LENGTH"
+        },
+        {
+          "description": "A measurable value (hex, px, ms, font, curve) in the body.",
+          "type": "string",
+          "const": "E_STYLE_BODY_MEASURABLE"
+        },
+        {
+          "description": "A palette token referenced in the header but not defined in [palette].",
+          "type": "string",
+          "const": "E_STYLE_TOKEN"
+        },
+        {
+          "description": "A provider manifest fails its schema.",
+          "type": "string",
+          "const": "E_MANIFEST_SCHEMA"
+        },
+        {
+          "description": "models.lock.toml fails its schema.",
+          "type": "string",
+          "const": "E_LOCK_SCHEMA"
+        },
+        {
+          "description": "A taste patch stores an absolute value (04 §6).",
+          "type": "string",
+          "const": "E_PATCH_ABSOLUTE"
+        },
+        {
+          "description": "A taste patch target is wrong for its scope.",
+          "type": "string",
+          "const": "E_PATCH_TARGET"
+        },
+        {
+          "description": "An argument failed its schema.",
+          "type": "string",
+          "const": "E_ARGS"
+        },
+        {
+          "description": "The same invalid call a third time.",
+          "type": "string",
+          "const": "E_REPEATED"
+        },
+        {
+          "description": "The index layer is not ready.",
+          "type": "string",
+          "const": "E_INDEX_PENDING"
+        },
+        {
+          "description": "A dial outside its range (clamped and applied).",
+          "type": "string",
+          "const": "E_DIAL_RANGE"
+        },
+        {
+          "description": "The verb hit its deadline and rolled back.",
+          "type": "string",
+          "const": "E_TIMEOUT"
+        },
+        {
+          "description": "The user aborted.",
+          "type": "string",
+          "const": "E_ABORTED"
+        },
+        {
+          "description": "The target of a verb does not exist.",
+          "type": "string",
+          "const": "E_NOT_FOUND"
+        },
+        {
+          "description": "The storyboard is not approved yet, so the build cannot start.",
+          "type": "string",
+          "const": "E_STORYBOARD_NOT_APPROVED"
+        },
+        {
+          "description": "An archetype the template does not have.",
+          "type": "string",
+          "const": "E_STORY_ARCHETYPE"
+        },
+        {
+          "description": "A storyboard idea empty or longer than 14 words.",
+          "type": "string",
+          "const": "E_STORY_IDEA"
+        },
+        {
+          "description": "`ask` outside manual mode, or a verb not allowed in this mode.",
+          "type": "string",
+          "const": "E_MODE"
+        },
+        {
+          "description": "The document would not compile after the verb; nothing was applied.",
+          "type": "string",
+          "const": "E_COMPILE"
+        },
+        {
+          "description": "A conflicting concurrent change; nothing was applied.",
+          "type": "string",
+          "const": "E_CONFLICT"
+        },
+        {
+          "description": "An action outside the space needs the user.",
+          "type": "string",
+          "const": "E_PERMISSION"
+        },
+        {
+          "description": "A provider-side failure surfaced to the model.",
+          "type": "string",
+          "const": "E_PROVIDER"
+        },
+        {
+          "description": "An internal invariant broke; the transaction rolled back.",
+          "type": "string",
+          "const": "E_INTERNAL"
+        }
+      ]
+    },
+    "BeatId": {
+      "description": "A beat: one thought, the universal key (00 invariant 4). `b07`, `b07a`.",
+      "type": "string"
+    },
+    "NodeId": {
+      "description": "A stable node id `<beat>.<role>[.<n>]` (00 invariant 5).",
+      "type": "string"
+    },
+    "FindingSeverity": {
+      "description": "`fail` (gates 1 and 3) or `weak` (gate 2).",
+      "type": "string",
+      "enum": [
+        "fail",
+        "weak"
+      ]
+    },
+    "PassFail": {
+      "type": "string",
+      "enum": [
+        "pass",
+        "fail"
+      ]
+    }
+  }
+}

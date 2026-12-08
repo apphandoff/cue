@@ -1,0 +1,730 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CanvasArgs",
+  "type": "object",
+  "properties": {
+    "op": {
+      "$ref": "#/$defs/CanvasOp"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "op"
+  ],
+  "$defs": {
+    "CanvasOp": {
+      "description": "One canvas operation (05 §4). Each op has a distinct required key.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CanvasNew"
+        },
+        {
+          "$ref": "#/$defs/CanvasDraw"
+        },
+        {
+          "$ref": "#/$defs/CanvasImport"
+        },
+        {
+          "$ref": "#/$defs/CanvasTrace"
+        },
+        {
+          "$ref": "#/$defs/CanvasArt"
+        },
+        {
+          "$ref": "#/$defs/CanvasParts"
+        },
+        {
+          "$ref": "#/$defs/CanvasRig"
+        },
+        {
+          "$ref": "#/$defs/CanvasMaterial"
+        },
+        {
+          "$ref": "#/$defs/CanvasAnimate"
+        },
+        {
+          "$ref": "#/$defs/CanvasLight"
+        },
+        {
+          "$ref": "#/$defs/CanvasCamera"
+        },
+        {
+          "$ref": "#/$defs/CanvasSlot"
+        },
+        {
+          "$ref": "#/$defs/CanvasDial"
+        },
+        {
+          "$ref": "#/$defs/CanvasPreview"
+        },
+        {
+          "$ref": "#/$defs/CanvasSave"
+        }
+      ]
+    },
+    "CanvasNew": {
+      "description": "New component, optionally forked from any kit primitive or component.",
+      "type": "object",
+      "properties": {
+        "new": {
+          "$ref": "#/$defs/Name"
+        },
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "new"
+      ]
+    },
+    "Name": {
+      "description": "A component, effect, archetype, look, material, light preset or curve name.",
+      "type": "string"
+    },
+    "CanvasDraw": {
+      "type": "object",
+      "properties": {
+        "draw": {
+          "$ref": "#/$defs/DrawSpec"
+        },
+        "layer": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "draw",
+        "layer"
+      ]
+    },
+    "DrawSpec": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/DrawKind"
+        },
+        "spec": {
+          "description": "A named generator with dials, or ≤ 12 segments; validated by the canvas compiler."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "spec"
+      ]
+    },
+    "DrawKind": {
+      "type": "string",
+      "enum": [
+        "shape",
+        "text",
+        "path"
+      ]
+    },
+    "CanvasImport": {
+      "description": "Existing vector art → Vello paths; never an inline string.",
+      "type": "object",
+      "properties": {
+        "import": {
+          "$ref": "#/$defs/ResRef"
+        },
+        "layer": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "import",
+        "layer"
+      ]
+    },
+    "ResRef": {
+      "description": "A Resource DB reference: `@res:<kind>/<slug>`, `@res:<id>`, or a template glob `@res:<kind>/*`.\nThe compiler resolves it through the DB, never through file paths (04 §4).",
+      "type": "string"
+    },
+    "CanvasTrace": {
+      "type": "object",
+      "properties": {
+        "trace": {
+          "$ref": "#/$defs/ResRef"
+        },
+        "layer": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/TraceMode"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "trace",
+        "layer",
+        "mode"
+      ]
+    },
+    "TraceMode": {
+      "type": "string",
+      "enum": [
+        "ink",
+        "outline"
+      ]
+    },
+    "CanvasArt": {
+      "description": "Half 2: generate + decompose (v1.0).",
+      "type": "object",
+      "properties": {
+        "art": {
+          "$ref": "#/$defs/ArtSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "art"
+      ]
+    },
+    "ArtSpec": {
+      "type": "object",
+      "properties": {
+        "subject": {
+          "type": "string"
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "material": {
+          "$ref": "#/$defs/Name"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "subject",
+        "parts",
+        "material"
+      ]
+    },
+    "CanvasParts": {
+      "description": "Half 2: decompose existing art into a part set.",
+      "type": "object",
+      "properties": {
+        "parts": {
+          "$ref": "#/$defs/PartsSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "parts"
+      ]
+    },
+    "PartsSpec": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/ResRef"
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "parts"
+      ]
+    },
+    "CanvasRig": {
+      "type": "object",
+      "properties": {
+        "rig": {
+          "$ref": "#/$defs/RigSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "rig"
+      ]
+    },
+    "RigSpec": {
+      "description": "`{ part } & RigVerb`.",
+      "type": "object",
+      "properties": {
+        "part": {
+          "type": "string"
+        },
+        "hinge": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HingeSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "float": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FloatSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "snap_to_socket": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SnapSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mask_fill": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MaskFillSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "split_wipe": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SplitWipeSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "part"
+      ]
+    },
+    "HingeSpec": {
+      "description": "Rig verbs as canvas sends them (05 §4).",
+      "type": "object",
+      "properties": {
+        "pivot": {
+          "type": "string"
+        },
+        "angle": {
+          "type": "number",
+          "format": "double"
+        },
+        "curve": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "spring": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "pivot",
+        "angle"
+      ]
+    },
+    "FloatSpec": {
+      "type": "object",
+      "properties": {
+        "amp": {
+          "type": "number",
+          "format": "double"
+        },
+        "freq": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "amp",
+        "freq"
+      ]
+    },
+    "SnapSpec": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "curve": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to"
+      ]
+    },
+    "MaskFillSpec": {
+      "type": "object",
+      "properties": {
+        "gradient": {
+          "type": "string"
+        },
+        "level": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "edge": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EdgeKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "curve": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "gradient",
+        "level"
+      ]
+    },
+    "EdgeKind": {
+      "type": "string",
+      "enum": [
+        "clean",
+        "cloud"
+      ]
+    },
+    "SplitWipeSpec": {
+      "type": "object",
+      "properties": {
+        "axis": {
+          "$ref": "#/$defs/WipeAxis"
+        },
+        "at": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "a": {
+          "type": "string"
+        },
+        "b": {
+          "type": "string"
+        },
+        "curve": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "axis",
+        "a",
+        "b"
+      ]
+    },
+    "WipeAxis": {
+      "type": "string",
+      "enum": [
+        "x",
+        "y"
+      ]
+    },
+    "CanvasMaterial": {
+      "type": "object",
+      "properties": {
+        "material": {
+          "$ref": "#/$defs/Name"
+        },
+        "layer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "material"
+      ]
+    },
+    "CanvasAnimate": {
+      "type": "object",
+      "properties": {
+        "animate": {
+          "$ref": "#/$defs/AnimateSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "animate"
+      ]
+    },
+    "AnimateSpec": {
+      "type": "object",
+      "properties": {
+        "layer": {
+          "type": "string"
+        },
+        "prop": {
+          "$ref": "#/$defs/AnimProp"
+        },
+        "curve": {
+          "$ref": "#/$defs/Name"
+        },
+        "from": true,
+        "to": true,
+        "over": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "layer",
+        "prop",
+        "curve",
+        "from",
+        "to",
+        "over"
+      ]
+    },
+    "AnimProp": {
+      "description": "Properties an animation may drive (01 §6, the Q1 set plus engine-internal and vector props).",
+      "type": "string",
+      "enum": [
+        "position",
+        "rotation",
+        "tilt",
+        "scale",
+        "opacity",
+        "size",
+        "focus",
+        "blur",
+        "glow",
+        "reveal",
+        "trim",
+        "dash",
+        "morph",
+        "taper",
+        "fill"
+      ]
+    },
+    "CanvasLight": {
+      "type": "object",
+      "properties": {
+        "light": {
+          "$ref": "#/$defs/Name"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "light"
+      ]
+    },
+    "CanvasCamera": {
+      "type": "object",
+      "properties": {
+        "camera": {
+          "$ref": "#/$defs/CameraSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "camera"
+      ]
+    },
+    "CameraSpec": {
+      "type": "object",
+      "properties": {
+        "rig": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "rig"
+      ],
+      "additionalProperties": true
+    },
+    "CanvasSlot": {
+      "type": "object",
+      "properties": {
+        "slot": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/CanvasSlotKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "slot",
+        "kind"
+      ]
+    },
+    "CanvasSlotKind": {
+      "description": "Slot kinds canvas may declare.",
+      "type": "string",
+      "enum": [
+        "text",
+        "number",
+        "numbers",
+        "media",
+        "colour",
+        "path-set",
+        "part-set",
+        "node",
+        "list-text",
+        "list-media"
+      ]
+    },
+    "CanvasDial": {
+      "type": "object",
+      "properties": {
+        "dial": {
+          "type": "string"
+        },
+        "range": {
+          "type": "string"
+        },
+        "default": true
+      },
+      "additionalProperties": false,
+      "required": [
+        "dial",
+        "range",
+        "default"
+      ]
+    },
+    "CanvasPreview": {
+      "type": "object",
+      "properties": {
+        "preview": {
+          "$ref": "#/$defs/PreviewSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "preview"
+      ]
+    },
+    "PreviewSpec": {
+      "type": "object",
+      "properties": {
+        "beat": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BeatId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "BeatId": {
+      "description": "A beat: one thought, the universal key (00 invariant 4). `b07`, `b07a`.",
+      "type": "string"
+    },
+    "CanvasSave": {
+      "type": "object",
+      "properties": {
+        "save": {
+          "$ref": "#/$defs/SaveSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "save"
+      ]
+    },
+    "SaveSpec": {
+      "type": "object",
+      "properties": {
+        "enable_in_space": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "enable_in_space"
+      ]
+    }
+  }
+}

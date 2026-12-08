@@ -1,0 +1,4 @@
+storyboard kind="motion-graphics" {
+    hero "scream" ref="@asset:hero/scream-painting"
+    beat "b01" archetype="stage" idea="the hero under a cone light" hero="@asset:hero/scream-painting-v2"
+}

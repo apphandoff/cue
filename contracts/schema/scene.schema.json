@@ -1,0 +1,2420 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SceneDoc",
+  "description": "A whole, schema-valid scene document.",
+  "type": "object",
+  "properties": {
+    "header": {
+      "$ref": "#/$defs/SceneHeader"
+    },
+    "timeline": {
+      "$ref": "#/$defs/Timeline"
+    },
+    "beats": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Beat"
+      }
+    },
+    "floating": {
+      "description": "Nodes outside beat blocks (transitions, audio lanes, parts written at the top level).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Node"
+      }
+    }
+  },
+  "required": [
+    "header",
+    "timeline",
+    "beats"
+  ],
+  "$defs": {
+    "SceneHeader": {
+      "description": "`cue version=1 canvas=\"1080x1920\" fps=30 template=\"arthur@3\"`.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "canvas": {
+          "$ref": "#/$defs/CanvasSize"
+        },
+        "fps": {
+          "$ref": "#/$defs/Fps"
+        },
+        "template": {
+          "$ref": "#/$defs/TemplatePin"
+        }
+      },
+      "required": [
+        "version",
+        "canvas",
+        "fps",
+        "template"
+      ]
+    },
+    "CanvasSize": {
+      "description": "A canvas size `WxH`, both positive and even (encoders need even dimensions).",
+      "type": "object",
+      "properties": {
+        "w": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "h": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "w",
+        "h"
+      ]
+    },
+    "Fps": {
+      "description": "The closed set of output frame rates. Each one is an integer number of ticks per frame.",
+      "type": "string",
+      "enum": [
+        "23.976",
+        "24",
+        "25",
+        "29.97",
+        "30",
+        "48",
+        "50",
+        "59.94",
+        "60",
+        "120"
+      ]
+    },
+    "TemplatePin": {
+      "description": "The template a scene was built in (`arthur@3`), or a raw space.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "template"
+            },
+            "id": {
+              "$ref": "#/$defs/Name"
+            },
+            "version": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "version"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "raw"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "Name": {
+      "description": "A component, effect, archetype, look, material, light preset or curve name.",
+      "type": "string"
+    },
+    "Timeline": {
+      "description": "`timeline { source …; cut … }`.",
+      "type": "object",
+      "properties": {
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Source"
+          }
+        },
+        "cut": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Cut"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sources"
+      ]
+    },
+    "Source": {
+      "description": "A media span from the index.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Source name (`clip_a`), referenced by mattes as `clip_a.person`.",
+          "type": "string"
+        },
+        "media": {
+          "$ref": "#/$defs/MediaRef"
+        },
+        "in": {
+          "$ref": "#/$defs/Ticks"
+        },
+        "out": {
+          "$ref": "#/$defs/Ticks"
+        }
+      },
+      "required": [
+        "name",
+        "media",
+        "in",
+        "out"
+      ]
+    },
+    "MediaRef": {
+      "description": "Media in the content-addressed blob store or the space's `media/` folder.",
+      "type": "string"
+    },
+    "Ticks": {
+      "description": "A point or span on the master timeline, in 1/240000 s.",
+      "type": "integer",
+      "format": "int64"
+    },
+    "Cut": {
+      "description": "`cut grid=\"words\" pacing=\"snappy\"`.",
+      "type": "object",
+      "properties": {
+        "grid": {
+          "$ref": "#/$defs/CutGrid"
+        },
+        "pacing": {
+          "$ref": "#/$defs/Pacing"
+        },
+        "padding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Dur"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "keep": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BeatId"
+          }
+        },
+        "drop": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BeatId"
+          }
+        }
+      },
+      "required": [
+        "grid",
+        "pacing"
+      ]
+    },
+    "CutGrid": {
+      "description": "The word-grid cut, compiled from the index (02 §3).",
+      "type": "string",
+      "enum": [
+        "words",
+        "shots"
+      ]
+    },
+    "Pacing": {
+      "description": "Cut pacing (04 §2 `[cut]`).",
+      "type": "string",
+      "enum": [
+        "snappy",
+        "natural",
+        "storytelling"
+      ]
+    },
+    "Dur": {
+      "description": "A duration as authored (`120ms`, `2f`, `1.2s`). Resolved to ticks once the fps is known.",
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "number",
+          "format": "double"
+        },
+        "unit": {
+          "$ref": "#/$defs/DurUnit"
+        }
+      },
+      "required": [
+        "value",
+        "unit"
+      ]
+    },
+    "DurUnit": {
+      "description": "The unit an author wrote a duration in.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "ms",
+            "s"
+          ]
+        },
+        {
+          "description": "Output frames.",
+          "type": "string",
+          "const": "f"
+        }
+      ]
+    },
+    "BeatId": {
+      "description": "A beat: one thought, the universal key (00 invariant 4). `b07`, `b07a`.",
+      "type": "string"
+    },
+    "Beat": {
+      "description": "One beat group.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "archetype": {
+          "description": "The storyboard archetype (`raw` for untouched beats).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cites": {
+          "description": "The words the beat's visual cites.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Node"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "nodes"
+      ]
+    },
+    "Node": {
+      "description": "A typed node of the scene document.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "line": {
+          "description": "1-based source line.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "body": {
+          "$ref": "#/$defs/NodeBody"
+        },
+        "place": {
+          "$ref": "#/$defs/Placement",
+          "default": {
+            "follow_rotation": false
+          }
+        },
+        "style": {
+          "$ref": "#/$defs/Styling",
+          "default": {}
+        },
+        "timing": {
+          "$ref": "#/$defs/Timing",
+          "default": {}
+        },
+        "motion": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Motion"
+          }
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Node"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "line",
+        "body"
+      ]
+    },
+    "NodeId": {
+      "description": "A stable node id `<beat>.<role>[.<n>]` (00 invariant 5).",
+      "type": "string"
+    },
+    "NodeBody": {
+      "description": "The kind-specific body of a node.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": "string",
+              "const": "matte"
+            },
+            "of": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "node",
+            "of"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": "string",
+              "const": "plate"
+            },
+            "image": {
+              "$ref": "#/$defs/ImageRef"
+            },
+            "light": {
+              "$ref": "#/$defs/LightRef"
+            }
+          },
+          "required": [
+            "node",
+            "image",
+            "light"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": "string",
+              "const": "prop"
+            },
+            "image": {
+              "$ref": "#/$defs/ImageRef"
+            },
+            "shadow": {
+              "$ref": "#/$defs/Shadow"
+            }
+          },
+          "required": [
+            "node",
+            "image",
+            "shadow"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": "string",
+              "const": "part"
+            },
+            "set": {
+              "$ref": "#/$defs/ResRef"
+            },
+            "name": {
+              "$ref": "#/$defs/PartName"
+            }
+          },
+          "required": [
+            "node",
+            "set",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": "string",
+              "const": "text"
+            },
+            "role": {
+              "$ref": "#/$defs/Role"
+            },
+            "slot": {
+              "type": "string"
+            },
+            "highlight": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "node",
+            "role",
+            "slot"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": "string",
+              "const": "shape"
+            },
+            "source": {
+              "$ref": "#/$defs/ShapeSource"
+            },
+            "vector": {
+              "$ref": "#/$defs/VectorProps"
+            }
+          },
+          "required": [
+            "node",
+            "source",
+            "vector"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": "string",
+              "const": "group"
+            }
+          },
+          "required": [
+            "node"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": "string",
+              "const": "camera"
+            }
+          },
+          "$ref": "#/$defs/Camera",
+          "required": [
+            "node"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": "string",
+              "const": "light"
+            }
+          },
+          "$ref": "#/$defs/Light",
+          "required": [
+            "node"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": "string",
+              "const": "component"
+            },
+            "use": {
+              "$ref": "#/$defs/Name"
+            },
+            "slots": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/SlotValue"
+              }
+            },
+            "dials": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "number",
+                "format": "double"
+              }
+            }
+          },
+          "required": [
+            "node",
+            "use",
+            "slots",
+            "dials"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": "string",
+              "const": "transition"
+            }
+          },
+          "$ref": "#/$defs/Transition",
+          "required": [
+            "node"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": "string",
+              "const": "fx"
+            },
+            "fx": {
+              "$ref": "#/$defs/Name"
+            },
+            "amount": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            }
+          },
+          "required": [
+            "node",
+            "fx"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": "string",
+              "const": "audio"
+            },
+            "lane": {
+              "$ref": "#/$defs/Lane"
+            },
+            "media": {
+              "$ref": "#/$defs/MediaRef"
+            },
+            "gain_db": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            }
+          },
+          "required": [
+            "node",
+            "lane",
+            "media"
+          ]
+        }
+      ]
+    },
+    "ImageRef": {
+      "description": "A plate or prop image: a Resource DB ref or a locked asset.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "res"
+            },
+            "res": {
+              "$ref": "#/$defs/ResRef"
+            }
+          },
+          "required": [
+            "kind",
+            "res"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "asset"
+            },
+            "asset": {
+              "$ref": "#/$defs/AssetRef"
+            }
+          },
+          "required": [
+            "kind",
+            "asset"
+          ]
+        }
+      ]
+    },
+    "ResRef": {
+      "description": "A Resource DB reference: `@res:<kind>/<slug>`, `@res:<id>`, or a template glob `@res:<kind>/*`.\nThe compiler resolves it through the DB, never through file paths (04 §4).",
+      "type": "string"
+    },
+    "AssetRef": {
+      "description": "An Asset Registry reference (06 §4).",
+      "type": "string"
+    },
+    "LightRef": {
+      "description": "A plate's light: a preset name, or explicitly none.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "preset"
+            },
+            "name": {
+              "$ref": "#/$defs/Name"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "description": "`light=\"none\"`, written explicitly (01 §2).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "none"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "Shadow": {
+      "description": "A prop's shadow (01 §5). `None` carries its reason, so an unexplained missing shadow is\nunrepresentable.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "auto"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "none"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "PartName": {
+      "description": "A named piece of a part set (`head_base`, `lid`), 05 §4.",
+      "type": "string"
+    },
+    "Role": {
+      "description": "A font role (`serif-accent`, `caption`). Font names live only in `style.cue`.",
+      "type": "string"
+    },
+    "ShapeSource": {
+      "description": "Where a shape's geometry comes from.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "generator"
+            },
+            "generator": {
+              "$ref": "#/$defs/Generator"
+            },
+            "dials": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "number",
+                "format": "double"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "generator",
+            "dials"
+          ]
+        },
+        {
+          "description": "Imported vector art (`@res:vectors/...`), never an inline string.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "import"
+            },
+            "res": {
+              "$ref": "#/$defs/ResRef"
+            }
+          },
+          "required": [
+            "kind",
+            "res"
+          ]
+        },
+        {
+          "description": "Canvas-only segments, ≤ 12 (05 §4).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "segments"
+            },
+            "segments": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "minItems": 6,
+                "maxItems": 6
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "segments"
+          ]
+        }
+      ]
+    },
+    "Generator": {
+      "description": "Named path generators (01 §9.3): no model writes a control point.",
+      "type": "string",
+      "enum": [
+        "arc",
+        "s-curve",
+        "spiral",
+        "rise",
+        "ring",
+        "rail",
+        "line",
+        "rect",
+        "circle",
+        "pill",
+        "polygon"
+      ]
+    },
+    "VectorProps": {
+      "description": "The vector props every shape carries (01 §9.3).",
+      "type": "object",
+      "properties": {
+        "stroke": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Token"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fill": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Token"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "width": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "trim": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Range"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dash": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "taper": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Range"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ticks": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "facets": {
+          "type": "boolean",
+          "default": false
+        },
+        "boil": {
+          "description": "`boil` strength 0..1 on control points.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      }
+    },
+    "Token": {
+      "description": "A palette token (`ink`, `accent`, `accent-2`). Hex lives only in `style.cue`.",
+      "type": "string"
+    },
+    "Range": {
+      "description": "A numeric range `a..b` (dial ranges, mask levels). Units are kept as written.",
+      "type": "object",
+      "properties": {
+        "lo": {
+          "type": "number",
+          "format": "double"
+        },
+        "hi": {
+          "type": "number",
+          "format": "double"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "lo",
+        "hi"
+      ]
+    },
+    "Rig": {
+      "description": "Camera rigs (01 §4). Users and models never keyframe camera fields raw.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "rig": {
+              "type": "string",
+              "const": "push"
+            },
+            "amount": {
+              "type": "number",
+              "format": "double"
+            },
+            "ease": {
+              "$ref": "#/$defs/Ease"
+            }
+          },
+          "required": [
+            "rig",
+            "amount",
+            "ease"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "rig": {
+              "type": "string",
+              "const": "pull"
+            },
+            "amount": {
+              "type": "number",
+              "format": "double"
+            },
+            "ease": {
+              "$ref": "#/$defs/Ease"
+            }
+          },
+          "required": [
+            "rig",
+            "amount",
+            "ease"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "rig": {
+              "type": "string",
+              "const": "truck"
+            },
+            "dir": {
+              "$ref": "#/$defs/Dir"
+            },
+            "amount": {
+              "type": "number",
+              "format": "double"
+            },
+            "ease": {
+              "$ref": "#/$defs/Ease"
+            }
+          },
+          "required": [
+            "rig",
+            "dir",
+            "amount",
+            "ease"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "rig": {
+              "type": "string",
+              "const": "orbit"
+            },
+            "target": {
+              "type": "string"
+            },
+            "deg": {
+              "type": "number",
+              "format": "double"
+            },
+            "ease": {
+              "$ref": "#/$defs/Ease"
+            }
+          },
+          "required": [
+            "rig",
+            "target",
+            "deg",
+            "ease"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "rig": {
+              "type": "string",
+              "const": "tilt-settle"
+            },
+            "deg": {
+              "type": "number",
+              "format": "double"
+            },
+            "spring": {
+              "$ref": "#/$defs/Name"
+            }
+          },
+          "required": [
+            "rig",
+            "deg",
+            "spring"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "rig": {
+              "type": "string",
+              "const": "rack"
+            },
+            "from": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "to": {
+              "$ref": "#/$defs/NodeId"
+            }
+          },
+          "required": [
+            "rig",
+            "from",
+            "to"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "rig": {
+              "type": "string",
+              "const": "whip"
+            },
+            "dir": {
+              "$ref": "#/$defs/Dir"
+            }
+          },
+          "required": [
+            "rig",
+            "dir"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "rig": {
+              "type": "string",
+              "const": "topdown"
+            },
+            "height": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "rig",
+            "height"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "rig": {
+              "type": "string",
+              "const": "follow"
+            },
+            "anchor": {
+              "$ref": "#/$defs/Anchor"
+            },
+            "lag": {
+              "type": "number",
+              "format": "double"
+            },
+            "stiffness": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "rig",
+            "anchor",
+            "lag",
+            "stiffness"
+          ]
+        }
+      ]
+    },
+    "Ease": {
+      "description": "How a motion is eased. There is no general `Linear` variant: linear exists only as the two\nnarrow, explicitly justified cases the engine allows (01 §6).",
+      "oneOf": [
+        {
+          "description": "A named curve from `library/curves` (`glide`, `smart-overshoot` …).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "curve"
+            },
+            "name": {
+              "$ref": "#/$defs/Name"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "description": "A named spring preset.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "spring"
+            },
+            "name": {
+              "$ref": "#/$defs/Name"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "description": "An opacity ramp shorter than 3 frames.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "linear_opacity_ramp"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Path progress at constant speed, with the author's reason.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "constant_speed"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "Dir": {
+      "description": "A screen direction.",
+      "type": "string",
+      "enum": [
+        "left",
+        "right",
+        "up",
+        "down"
+      ]
+    },
+    "Anchor": {
+      "description": "A tracked anchor name from the index (02 §6) or a free zone (`zone:best`).",
+      "type": "string"
+    },
+    "Drift": {
+      "description": "A camera's ambient drift (01 §4). `None` carries its reason.",
+      "oneOf": [
+        {
+          "description": "0.3–0.8% slow push plus a 0.1° sway.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "breath"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "none"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "Camera": {
+      "description": "One camera per beat.",
+      "type": "object",
+      "properties": {
+        "rig": {
+          "$ref": "#/$defs/Rig"
+        },
+        "drift": {
+          "description": "`None` inherits the template's `[motion] drift` (always a moving drift).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Drift"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fov": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "focus": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "aperture": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "required": [
+        "rig"
+      ]
+    },
+    "LightKind": {
+      "description": "Light kinds (01 §5).",
+      "type": "string",
+      "enum": [
+        "cone",
+        "spot-sweep",
+        "area",
+        "rim",
+        "ambient"
+      ]
+    },
+    "Light": {
+      "description": "A virtual light.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/LightKind"
+        },
+        "preset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "aim": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "angle": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "softness": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "warmth": {
+          "description": "Colour temperature in kelvin.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "intensity": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    },
+    "SlotValue": {
+      "description": "A slot value on a component instance.",
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "TransitionKind": {
+      "description": "Motivated transitions (01 §7). There is no crossfade.",
+      "type": "string",
+      "enum": [
+        "whip",
+        "rack-bridge",
+        "flash",
+        "punch-through",
+        "panel-slide",
+        "tape-wipe",
+        "object-carry",
+        "hard-cut",
+        "match-move"
+      ]
+    },
+    "Motive": {
+      "description": "A transition's motive: a motion/optic word or the node it carries through.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "camera"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "focus"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "exposure"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "panels"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "rhythm"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "motion"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "node"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            }
+          },
+          "required": [
+            "kind",
+            "node"
+          ]
+        }
+      ]
+    },
+    "Transition": {
+      "description": "A transition between two beats.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/TransitionKind"
+        },
+        "from": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "to": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "motive": {
+          "$ref": "#/$defs/Motive"
+        },
+        "dir": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Dir"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "from",
+        "to",
+        "motive"
+      ]
+    },
+    "Lane": {
+      "description": "Audio lanes (01 §11). `sfx` is reserved until v1.5 and does not parse in a document.",
+      "type": "string",
+      "enum": [
+        "voice",
+        "music"
+      ]
+    },
+    "Placement": {
+      "description": "Placement props: anchors, zones, bands and depth. Never raw x/y (00 invariant 7).",
+      "type": "object",
+      "properties": {
+        "z": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Depth"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "anchor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Anchor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "side": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Side"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "band": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Band"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scale": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "rotation": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "tilt": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "opacity": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "size": {
+          "description": "Size in frame heights.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "lag": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "follow_rotation": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "Depth": {
+      "description": "A depth: a band plus an offset, or a number (`z=-8`, `z=\"subject+0.01\"`, `z=\"back\"`).",
+      "type": "object",
+      "properties": {
+        "band": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Band"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "offset": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "offset"
+      ]
+    },
+    "Band": {
+      "description": "Named depth bands (01 §3). Templates and verbs never type raw z.",
+      "type": "string",
+      "enum": [
+        "far",
+        "back",
+        "subject",
+        "front",
+        "air"
+      ]
+    },
+    "Side": {
+      "description": "Which side of the subject matte a node composites on (01 §3, 07 §4).",
+      "type": "string",
+      "enum": [
+        "behind",
+        "front"
+      ]
+    },
+    "Styling": {
+      "description": "Style props: looks, presets, materials and tokens. Never hex or font names.",
+      "type": "object",
+      "properties": {
+        "look": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "in": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "out": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "speed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Speed"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "material": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Token"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "glow": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "blur": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      }
+    },
+    "Speed": {
+      "description": "`fast` 0.75×, `default`, `slow` 1.35× (07 §2).",
+      "type": "string",
+      "enum": [
+        "fast",
+        "default",
+        "slow"
+      ]
+    },
+    "Timing": {
+      "description": "When a node is on screen, beat-relative.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BeatTime"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "until": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BeatTime"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "BeatTime": {
+      "description": "`b07+120ms`, `b07.word(3).stress-2f`, `b07.end`.",
+      "type": "object",
+      "properties": {
+        "beat": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "point": {
+          "$ref": "#/$defs/BeatPoint"
+        },
+        "offsets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Offset"
+          }
+        }
+      },
+      "required": [
+        "beat",
+        "point"
+      ]
+    },
+    "BeatPoint": {
+      "description": "A named point inside a beat.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "point": {
+              "type": "string",
+              "const": "start"
+            }
+          },
+          "required": [
+            "point"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "point": {
+              "type": "string",
+              "const": "end"
+            }
+          },
+          "required": [
+            "point"
+          ]
+        },
+        {
+          "description": "The beat's emphasis peak (02 §4 `peak`).",
+          "type": "object",
+          "properties": {
+            "point": {
+              "type": "string",
+              "const": "peak"
+            }
+          },
+          "required": [
+            "point"
+          ]
+        },
+        {
+          "description": "The n-th spoken word of the beat (1-based).",
+          "type": "object",
+          "properties": {
+            "point": {
+              "type": "string",
+              "const": "word"
+            },
+            "n": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "at": {
+              "$ref": "#/$defs/WordPoint"
+            }
+          },
+          "required": [
+            "point",
+            "n",
+            "at"
+          ]
+        }
+      ]
+    },
+    "WordPoint": {
+      "description": "Where inside a word a time points.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "start",
+            "end"
+          ]
+        },
+        {
+          "description": "The stressed syllable's onset (from the phoneme grid, 02 §2 stage 3).",
+          "type": "string",
+          "const": "stress"
+        }
+      ]
+    },
+    "Offset": {
+      "description": "A signed offset.",
+      "type": "object",
+      "properties": {
+        "negative": {
+          "type": "boolean"
+        },
+        "dur": {
+          "$ref": "#/$defs/Dur"
+        }
+      },
+      "required": [
+        "negative",
+        "dur"
+      ]
+    },
+    "Motion": {
+      "description": "One motion with its start time.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/MotionKind"
+        },
+        "at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BeatTime"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    },
+    "MotionKind": {
+      "description": "The only ways to animate (01 §6).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "motion": {
+              "type": "string",
+              "const": "animate"
+            },
+            "prop": {
+              "$ref": "#/$defs/AnimProp"
+            },
+            "from": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AnimValue"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "to": {
+              "$ref": "#/$defs/AnimValue"
+            },
+            "ease": {
+              "$ref": "#/$defs/Ease"
+            },
+            "over": {
+              "$ref": "#/$defs/Dur"
+            }
+          },
+          "required": [
+            "motion",
+            "prop",
+            "to",
+            "ease",
+            "over"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "motion": {
+              "type": "string",
+              "const": "spring"
+            },
+            "prop": {
+              "$ref": "#/$defs/AnimProp"
+            },
+            "to": {
+              "$ref": "#/$defs/AnimValue"
+            },
+            "stiffness": {
+              "type": "number",
+              "format": "double"
+            },
+            "damping": {
+              "type": "number",
+              "format": "double"
+            },
+            "mass": {
+              "type": "number",
+              "format": "double"
+            },
+            "velocity": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "motion",
+            "prop",
+            "to",
+            "stiffness",
+            "damping",
+            "mass",
+            "velocity"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "motion": {
+              "type": "string",
+              "const": "wiggle"
+            },
+            "prop": {
+              "$ref": "#/$defs/AnimProp"
+            },
+            "freq": {
+              "type": "number",
+              "format": "double"
+            },
+            "amp": {
+              "type": "number",
+              "format": "double"
+            },
+            "octaves": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "motion",
+            "prop",
+            "freq",
+            "amp",
+            "octaves"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "motion": {
+              "type": "string",
+              "const": "follow-path"
+            },
+            "path": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "orient": {
+              "$ref": "#/$defs/Orient"
+            },
+            "ease": {
+              "$ref": "#/$defs/Ease"
+            },
+            "over": {
+              "$ref": "#/$defs/Dur"
+            }
+          },
+          "required": [
+            "motion",
+            "path",
+            "orient",
+            "ease",
+            "over"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "motion": {
+              "type": "string",
+              "const": "track"
+            },
+            "prop": {
+              "$ref": "#/$defs/AnimProp"
+            },
+            "anchor": {
+              "$ref": "#/$defs/Anchor"
+            },
+            "lag": {
+              "type": "number",
+              "format": "double"
+            },
+            "stiffness": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "motion",
+            "prop",
+            "anchor",
+            "lag",
+            "stiffness"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "motion": {
+              "type": "string",
+              "const": "rig"
+            }
+          },
+          "$ref": "#/$defs/RigVerb",
+          "required": [
+            "motion"
+          ]
+        }
+      ]
+    },
+    "AnimProp": {
+      "description": "Properties an animation may drive (01 §6, the Q1 set plus engine-internal and vector props).",
+      "type": "string",
+      "enum": [
+        "position",
+        "rotation",
+        "tilt",
+        "scale",
+        "opacity",
+        "size",
+        "focus",
+        "blur",
+        "glow",
+        "reveal",
+        "trim",
+        "dash",
+        "morph",
+        "taper",
+        "fill"
+      ]
+    },
+    "AnimValue": {
+      "description": "An animation endpoint: a number, a relative offset (`+0.06`), or an anchor/zone.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "num"
+            },
+            "v": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "kind",
+            "v"
+          ]
+        },
+        {
+          "description": "Offsets in frame heights relative to the node's resting placement.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "rel"
+            },
+            "dx": {
+              "type": "number",
+              "format": "double"
+            },
+            "dy": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "kind",
+            "dx",
+            "dy"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "anchor"
+            },
+            "anchor": {
+              "$ref": "#/$defs/Anchor"
+            }
+          },
+          "required": [
+            "kind",
+            "anchor"
+          ]
+        }
+      ]
+    },
+    "Orient": {
+      "description": "Path orientation for path follow.",
+      "type": "string",
+      "enum": [
+        "tangent",
+        "fixed"
+      ]
+    },
+    "PointRef": {
+      "description": "A named pivot or socket in a part set's manifest (`lid.hinge`, `head.eye-socket`).",
+      "type": "string"
+    },
+    "FillRef": {
+      "description": "A fill reference in a rig verb: a palette token or `material:<name>`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "token"
+            },
+            "token": {
+              "$ref": "#/$defs/Token"
+            }
+          },
+          "required": [
+            "kind",
+            "token"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "material"
+            },
+            "name": {
+              "$ref": "#/$defs/Name"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ]
+        }
+      ]
+    },
+    "MaskEdge": {
+      "description": "A mask-fill edge.",
+      "type": "string",
+      "enum": [
+        "clean",
+        "cloud"
+      ]
+    },
+    "Axis": {
+      "description": "A wipe axis.",
+      "type": "string",
+      "enum": [
+        "x",
+        "y"
+      ]
+    },
+    "RigVerb": {
+      "description": "The five one-line rig verbs (01 §6). Pivots and sockets are manifest names, never coordinates.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "verb": {
+              "type": "string",
+              "const": "hinge"
+            },
+            "pivot": {
+              "$ref": "#/$defs/PointRef"
+            },
+            "angle": {
+              "type": "number",
+              "format": "double"
+            },
+            "ease": {
+              "$ref": "#/$defs/Ease"
+            }
+          },
+          "required": [
+            "verb",
+            "pivot",
+            "angle",
+            "ease"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "verb": {
+              "type": "string",
+              "const": "float"
+            },
+            "amp": {
+              "type": "number",
+              "format": "double"
+            },
+            "freq": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "verb",
+            "amp",
+            "freq"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "verb": {
+              "type": "string",
+              "const": "snap_to_socket"
+            },
+            "from": {
+              "$ref": "#/$defs/PointRef"
+            },
+            "to": {
+              "$ref": "#/$defs/PointRef"
+            },
+            "ease": {
+              "$ref": "#/$defs/Ease"
+            }
+          },
+          "required": [
+            "verb",
+            "from",
+            "to",
+            "ease"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "verb": {
+              "type": "string",
+              "const": "mask_fill"
+            },
+            "gradient": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/FillRef"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "level": {
+              "$ref": "#/$defs/Range"
+            },
+            "edge": {
+              "$ref": "#/$defs/MaskEdge"
+            },
+            "ease": {
+              "$ref": "#/$defs/Ease"
+            }
+          },
+          "required": [
+            "verb",
+            "gradient",
+            "level",
+            "edge",
+            "ease"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "verb": {
+              "type": "string",
+              "const": "split_wipe"
+            },
+            "axis": {
+              "$ref": "#/$defs/Axis"
+            },
+            "at": {
+              "type": "number",
+              "format": "double"
+            },
+            "a": {
+              "$ref": "#/$defs/FillRef"
+            },
+            "b": {
+              "$ref": "#/$defs/FillRef"
+            },
+            "ease": {
+              "$ref": "#/$defs/Ease"
+            }
+          },
+          "required": [
+            "verb",
+            "axis",
+            "at",
+            "a",
+            "b",
+            "ease"
+          ]
+        }
+      ]
+    }
+  }
+}

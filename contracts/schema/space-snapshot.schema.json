@@ -1,0 +1,1423 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SpaceSnapshot",
+  "description": "A space snapshot, sent on (re)subscribe after a gap over [`SNAPSHOT_GAP`].",
+  "type": "object",
+  "properties": {
+    "space": {
+      "$ref": "#/$defs/SpaceId"
+    },
+    "at_seq": {
+      "description": "The snapshot is consistent as of this seq; the tail follows from here.",
+      "$ref": "#/$defs/Seq"
+    },
+    "name": {
+      "type": "string"
+    },
+    "template": {
+      "$ref": "#/$defs/TemplateRef"
+    },
+    "run": {
+      "$ref": "#/$defs/RunState"
+    },
+    "open_gates": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Gate"
+      }
+    },
+    "storyboard": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Storyboard"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "indexing": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/IndexProgress"
+      }
+    },
+    "open_findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Finding"
+      }
+    },
+    "messages": {
+      "description": "The chat transcript tail, already coalesced per message.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ChatMessage"
+      }
+    },
+    "poster": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FrameUri"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "space",
+    "at_seq",
+    "name",
+    "template",
+    "run",
+    "open_gates",
+    "indexing",
+    "open_findings",
+    "messages"
+  ],
+  "$defs": {
+    "SpaceId": {
+      "description": "A space (`arthur-ep12-k3f9`).",
+      "type": "string"
+    },
+    "Seq": {
+      "description": "A monotonic per-space sequence number (the canonical log's own sequence, 03 §14).\nExported to TypeScript as `number`: 2^53 events per space is beyond any real session.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "TemplateRef": {
+      "description": "`@template:arthur`, `@template:arthur@3` or `@raw`.",
+      "type": "string"
+    },
+    "RunState": {
+      "description": "The state of a space's run slot. A space has at most one active run.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "idle"
+            }
+          },
+          "required": [
+            "state"
+          ]
+        },
+        {
+          "description": "Executing verbs, building the next request.",
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "running"
+            },
+            "run": {
+              "$ref": "#/$defs/RunId"
+            },
+            "turn": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "state",
+            "run",
+            "turn"
+          ]
+        },
+        {
+          "description": "Model tokens arriving.",
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "streaming"
+            },
+            "run": {
+              "$ref": "#/$defs/RunId"
+            },
+            "turn": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "msg": {
+              "$ref": "#/$defs/MsgId"
+            }
+          },
+          "required": [
+            "state",
+            "run",
+            "turn",
+            "msg"
+          ]
+        },
+        {
+          "description": "Suspended on a gate: no worker, no open connection held.",
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "awaiting_approval"
+            },
+            "run": {
+              "$ref": "#/$defs/RunId"
+            },
+            "gate": {
+              "$ref": "#/$defs/GateId"
+            },
+            "turn": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "state",
+            "run",
+            "gate",
+            "turn"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "aborting"
+            },
+            "run": {
+              "$ref": "#/$defs/RunId"
+            },
+            "reason": {
+              "$ref": "#/$defs/AbortReason"
+            }
+          },
+          "required": [
+            "state",
+            "run",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "compacting"
+            },
+            "run": {
+              "$ref": "#/$defs/RunId"
+            },
+            "turn": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "tier": {
+              "$ref": "#/$defs/CompactionTier"
+            }
+          },
+          "required": [
+            "state",
+            "run",
+            "turn",
+            "tier"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "failed"
+            },
+            "run": {
+              "$ref": "#/$defs/RunId"
+            },
+            "error": {
+              "$ref": "#/$defs/RunError"
+            },
+            "recoverable": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "state",
+            "run",
+            "error",
+            "recoverable"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "done"
+            },
+            "run": {
+              "$ref": "#/$defs/RunId"
+            },
+            "outcome": {
+              "$ref": "#/$defs/Outcome"
+            }
+          },
+          "required": [
+            "state",
+            "run",
+            "outcome"
+          ]
+        }
+      ]
+    },
+    "RunId": {
+      "description": "One run: a user request carried to an outcome (03 §10).",
+      "type": "string"
+    },
+    "MsgId": {
+      "description": "One assistant message.",
+      "type": "string"
+    },
+    "GateId": {
+      "description": "A persisted approval gate (03 §12).",
+      "type": "string"
+    },
+    "AbortReason": {
+      "description": "Why a run is aborting.",
+      "oneOf": [
+        {
+          "description": "The user pressed stop.",
+          "type": "string",
+          "const": "user"
+        },
+        {
+          "description": "The user switched the main model mid-run.",
+          "type": "string",
+          "const": "provider_switch"
+        },
+        {
+          "description": "The space was closed or deleted.",
+          "type": "string",
+          "const": "space_closed"
+        },
+        {
+          "description": "The harness shut down cleanly.",
+          "type": "string",
+          "const": "shutdown"
+        }
+      ]
+    },
+    "CompactionTier": {
+      "description": "Compaction tiers (03 §13).",
+      "oneOf": [
+        {
+          "description": "Micro-pruning of old tool results (> 60% of the window).",
+          "type": "string",
+          "const": "tier1"
+        },
+        {
+          "description": "Structured handoff summary (> 80% after tier 1, a provider switch, a rebuild).",
+          "type": "string",
+          "const": "tier2"
+        }
+      ]
+    },
+    "RunError": {
+      "description": "Why a run failed.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "Code": {
+      "description": "Every code cue can emit. Serialized as its string form (`E_SLOP_LINEAR`).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "F_COLLISION",
+            "F_PLACEMENT",
+            "F_DEAD",
+            "F_OFFBEAT",
+            "F_CAPTION_GAP",
+            "F_CONTRAST",
+            "F_UNSEATED",
+            "F_REPEAT",
+            "F_TRANSITION_REPEAT",
+            "F_BACKDROP_REPEAT",
+            "F_DRIFT",
+            "F_AUDIO",
+            "F_SAFE",
+            "F_WEAK",
+            "F_TASTE_MISSING",
+            "F_TASTE_ORPHANED",
+            "R_ILLEGAL_TRANSITION",
+            "R_PROVIDER_UNAVAILABLE",
+            "R_RETRIES_EXHAUSTED",
+            "R_APP_CLOSED"
+          ]
+        },
+        {
+          "description": "The KDL text does not parse.",
+          "type": "string",
+          "const": "E_PARSE"
+        },
+        {
+          "description": "A node kind outside the closed set (01 §2).",
+          "type": "string",
+          "const": "E_UNKNOWN_NODE"
+        },
+        {
+          "description": "A property the node kind does not define.",
+          "type": "string",
+          "const": "E_UNKNOWN_ATTR"
+        },
+        {
+          "description": "A mandatory property is absent.",
+          "type": "string",
+          "const": "E_MISSING_FIELD"
+        },
+        {
+          "description": "A property has the wrong type or a value outside its set.",
+          "type": "string",
+          "const": "E_BAD_VALUE"
+        },
+        {
+          "description": "The document header is missing or malformed.",
+          "type": "string",
+          "const": "E_HEADER"
+        },
+        {
+          "description": "A node id is not `<beat>.<role>[.<n>]`.",
+          "type": "string",
+          "const": "E_NODE_ID"
+        },
+        {
+          "description": "A node id is used twice.",
+          "type": "string",
+          "const": "E_DUP_ID"
+        },
+        {
+          "description": "A beat id is malformed or a node sits in a beat its id does not name.",
+          "type": "string",
+          "const": "E_BEAT_ID"
+        },
+        {
+          "description": "Two cameras in one beat.",
+          "type": "string",
+          "const": "E_CAMERA_DUP"
+        },
+        {
+          "description": "A time expression does not parse.",
+          "type": "string",
+          "const": "E_TIME_EXPR"
+        },
+        {
+          "description": "An absolute time outside canvas.",
+          "type": "string",
+          "const": "E_ABSOLUTE_TIME"
+        },
+        {
+          "description": "A component expression does not parse or names an unknown symbol.",
+          "type": "string",
+          "const": "E_EXPR"
+        },
+        {
+          "description": "A component layer names a slot the component does not declare.",
+          "type": "string",
+          "const": "E_SLOT_UNKNOWN"
+        },
+        {
+          "description": "A component layer names a dial the component does not declare.",
+          "type": "string",
+          "const": "E_DIAL_UNKNOWN"
+        },
+        {
+          "description": "The sfx lane is reserved until v1.5 (01 §11).",
+          "type": "string",
+          "const": "E_SFX_RESERVED"
+        },
+        {
+          "description": "A transition kind outside the motivated set, or a generic crossfade.",
+          "type": "string",
+          "const": "E_TRANSITION_KIND"
+        },
+        {
+          "description": "Linear easing on a visible spatial property.",
+          "type": "string",
+          "const": "E_SLOP_LINEAR"
+        },
+        {
+          "description": "A raw bézier, CSS easing or cubic-bezier() string instead of a named curve.",
+          "type": "string",
+          "const": "E_SLOP_RAW_CURVE"
+        },
+        {
+          "description": "A plate without a light.",
+          "type": "string",
+          "const": "E_SLOP_UNLIT"
+        },
+        {
+          "description": "A prop without a contact shadow and without a reason.",
+          "type": "string",
+          "const": "E_SLOP_UNSHADOWED"
+        },
+        {
+          "description": "A part (or a component's art layer) without a material.",
+          "type": "string",
+          "const": "E_SLOP_UNMATERIALED"
+        },
+        {
+          "description": "A camera or hold without ambient drift and without a reason.",
+          "type": "string",
+          "const": "E_SLOP_FROZEN"
+        },
+        {
+          "description": "Text without a font role.",
+          "type": "string",
+          "const": "E_SLOP_NO_ROLE"
+        },
+        {
+          "description": "A hex colour outside style.cue.",
+          "type": "string",
+          "const": "E_SLOP_HEX"
+        },
+        {
+          "description": "A font family name outside style.cue.",
+          "type": "string",
+          "const": "E_SLOP_FONT_NAME"
+        },
+        {
+          "description": "Raw coordinates outside canvas.",
+          "type": "string",
+          "const": "E_SLOP_RAW_COORD"
+        },
+        {
+          "description": "A 2D layer without a depth.",
+          "type": "string",
+          "const": "E_SLOP_NO_DEPTH"
+        },
+        {
+          "description": "A transition that references no object or motion.",
+          "type": "string",
+          "const": "E_SLOP_UNMOTIVATED"
+        },
+        {
+          "description": "A freehand path in canvas (> 12 segments, no generator).",
+          "type": "string",
+          "const": "E_CANVAS_FREEHAND"
+        },
+        {
+          "description": "An anchor not tracked in the beat.",
+          "type": "string",
+          "const": "E_UNRESOLVED_ANCHOR"
+        },
+        {
+          "description": "A font role the template does not map.",
+          "type": "string",
+          "const": "E_ROLE_MISSING"
+        },
+        {
+          "description": "A palette token the template does not define.",
+          "type": "string",
+          "const": "E_TOKEN_MISSING"
+        },
+        {
+          "description": "A material the template does not define.",
+          "type": "string",
+          "const": "E_MATERIAL_MISSING"
+        },
+        {
+          "description": "A curve not in the library or not allowed by the template.",
+          "type": "string",
+          "const": "E_CURVE_MISSING"
+        },
+        {
+          "description": "A resource that does not resolve.",
+          "type": "string",
+          "const": "E_RES_MISSING"
+        },
+        {
+          "description": "A beat reference that does not exist in the index.",
+          "type": "string",
+          "const": "E_BEAT_MISSING"
+        },
+        {
+          "description": "A component that is not enabled in this space.",
+          "type": "string",
+          "const": "E_NOT_ENABLED"
+        },
+        {
+          "description": "The matte is unstable for `side=\"behind\"` in this span (01 §15).",
+          "type": "string",
+          "const": "E_MATTE_UNSTABLE"
+        },
+        {
+          "description": "No font in the stack covers a glyph (01 §14).",
+          "type": "string",
+          "const": "E_GLYPH_MISSING"
+        },
+        {
+          "description": "A hero reference that is not the locked hero (06 §2).",
+          "type": "string",
+          "const": "E_HERO_MISMATCH"
+        },
+        {
+          "description": "A part name not present in the part set manifest.",
+          "type": "string",
+          "const": "E_PART_MISSING"
+        },
+        {
+          "description": "A pivot or socket not present in the part set manifest.",
+          "type": "string",
+          "const": "E_PIVOT_MISSING"
+        },
+        {
+          "description": "A fallback font was used for a run (01 §14).",
+          "type": "string",
+          "const": "W_FONT_FALLBACK"
+        },
+        {
+          "description": "A window longer than hold_max with nothing moving (01 §4).",
+          "type": "string",
+          "const": "W_DEAD_HOLD"
+        },
+        {
+          "description": "Two non-raw archetypes back to back (05 §3).",
+          "type": "string",
+          "const": "W_STORY_BACK_TO_BACK"
+        },
+        {
+          "description": "A non-raw archetype on a beat with headroom < 0.3.",
+          "type": "string",
+          "const": "W_STORY_LOW_HEADROOM"
+        },
+        {
+          "description": "The same resource used twice in a storyboard.",
+          "type": "string",
+          "const": "W_STORY_RES_REPEAT"
+        },
+        {
+          "description": "A dial value was clamped into range.",
+          "type": "string",
+          "const": "W_DIAL_CLAMPED"
+        },
+        {
+          "description": "style.cue header fails its schema.",
+          "type": "string",
+          "const": "E_STYLE_SCHEMA"
+        },
+        {
+          "description": "style.cue is not `+++ toml +++ markdown`.",
+          "type": "string",
+          "const": "E_STYLE_FRAME"
+        },
+        {
+          "description": "style.cue body over 250 words.",
+          "type": "string",
+          "const": "E_STYLE_BODY_LENGTH"
+        },
+        {
+          "description": "A measurable value (hex, px, ms, font, curve) in the body.",
+          "type": "string",
+          "const": "E_STYLE_BODY_MEASURABLE"
+        },
+        {
+          "description": "A palette token referenced in the header but not defined in [palette].",
+          "type": "string",
+          "const": "E_STYLE_TOKEN"
+        },
+        {
+          "description": "A provider manifest fails its schema.",
+          "type": "string",
+          "const": "E_MANIFEST_SCHEMA"
+        },
+        {
+          "description": "models.lock.toml fails its schema.",
+          "type": "string",
+          "const": "E_LOCK_SCHEMA"
+        },
+        {
+          "description": "A taste patch stores an absolute value (04 §6).",
+          "type": "string",
+          "const": "E_PATCH_ABSOLUTE"
+        },
+        {
+          "description": "A taste patch target is wrong for its scope.",
+          "type": "string",
+          "const": "E_PATCH_TARGET"
+        },
+        {
+          "description": "An argument failed its schema.",
+          "type": "string",
+          "const": "E_ARGS"
+        },
+        {
+          "description": "The same invalid call a third time.",
+          "type": "string",
+          "const": "E_REPEATED"
+        },
+        {
+          "description": "The index layer is not ready.",
+          "type": "string",
+          "const": "E_INDEX_PENDING"
+        },
+        {
+          "description": "A dial outside its range (clamped and applied).",
+          "type": "string",
+          "const": "E_DIAL_RANGE"
+        },
+        {
+          "description": "The verb hit its deadline and rolled back.",
+          "type": "string",
+          "const": "E_TIMEOUT"
+        },
+        {
+          "description": "The user aborted.",
+          "type": "string",
+          "const": "E_ABORTED"
+        },
+        {
+          "description": "The target of a verb does not exist.",
+          "type": "string",
+          "const": "E_NOT_FOUND"
+        },
+        {
+          "description": "The storyboard is not approved yet, so the build cannot start.",
+          "type": "string",
+          "const": "E_STORYBOARD_NOT_APPROVED"
+        },
+        {
+          "description": "An archetype the template does not have.",
+          "type": "string",
+          "const": "E_STORY_ARCHETYPE"
+        },
+        {
+          "description": "A storyboard idea empty or longer than 14 words.",
+          "type": "string",
+          "const": "E_STORY_IDEA"
+        },
+        {
+          "description": "`ask` outside manual mode, or a verb not allowed in this mode.",
+          "type": "string",
+          "const": "E_MODE"
+        },
+        {
+          "description": "The document would not compile after the verb; nothing was applied.",
+          "type": "string",
+          "const": "E_COMPILE"
+        },
+        {
+          "description": "A conflicting concurrent change; nothing was applied.",
+          "type": "string",
+          "const": "E_CONFLICT"
+        },
+        {
+          "description": "An action outside the space needs the user.",
+          "type": "string",
+          "const": "E_PERMISSION"
+        },
+        {
+          "description": "A provider-side failure surfaced to the model.",
+          "type": "string",
+          "const": "E_PROVIDER"
+        },
+        {
+          "description": "An internal invariant broke; the transaction rolled back.",
+          "type": "string",
+          "const": "E_INTERNAL"
+        }
+      ]
+    },
+    "Outcome": {
+      "description": "How a run ended well.",
+      "oneOf": [
+        {
+          "description": "The model ended its turn.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "completed"
+            },
+            "summary": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "summary"
+          ]
+        },
+        {
+          "description": "The final render passed the critic or shipped with open findings listed.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "exported"
+            },
+            "video": {
+              "type": "string"
+            },
+            "open_findings": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "video",
+            "open_findings"
+          ]
+        }
+      ]
+    },
+    "Gate": {
+      "description": "A persisted question. No timeout; survives restarts.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/GateId"
+        },
+        "run": {
+          "$ref": "#/$defs/RunId"
+        },
+        "kind": {
+          "$ref": "#/$defs/GateKind"
+        },
+        "question": {
+          "type": "string"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GateOption"
+          }
+        },
+        "call": {
+          "description": "The tool call that opened the gate, when one did.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CallId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "created_seq": {
+          "$ref": "#/$defs/Seq"
+        },
+        "resolved": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GateAnswer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "run",
+        "kind",
+        "question",
+        "options",
+        "created_seq"
+      ]
+    },
+    "GateKind": {
+      "description": "What suspended the run (03 §12).",
+      "oneOf": [
+        {
+          "description": "Manual-mode `ask`.",
+          "type": "string",
+          "const": "ask"
+        },
+        {
+          "description": "Manual-mode storyboard approval.",
+          "type": "string",
+          "const": "storyboard_review"
+        },
+        {
+          "description": "ACP `session/request_permission`.",
+          "type": "string",
+          "const": "permission"
+        },
+        {
+          "description": "Deleting a space, exporting outside `exports/`, overwriting a committed patch.",
+          "type": "string",
+          "const": "destructive"
+        },
+        {
+          "description": "A taste → template merge review (04 §6).",
+          "type": "string",
+          "const": "merge"
+        }
+      ]
+    },
+    "GateOption": {
+      "description": "One option tile.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ]
+    },
+    "CallId": {
+      "description": "One verb call; verbs are idempotent per call id (05 §1).",
+      "type": "string"
+    },
+    "GateAnswer": {
+      "description": "The user's answer.",
+      "type": "object",
+      "properties": {
+        "chosen": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "chosen"
+      ]
+    },
+    "Storyboard": {
+      "description": "A whole storyboard.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/StoryKind"
+        },
+        "status": {
+          "$ref": "#/$defs/StoryStatus"
+        },
+        "space": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "heroes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Locked"
+          }
+        },
+        "motifs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Locked"
+          }
+        },
+        "accent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Accent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "beats": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StoryLine"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "status",
+        "beats"
+      ]
+    },
+    "StoryKind": {
+      "description": "A reel storyboard or a motion-graphics film storyboard.",
+      "type": "string",
+      "enum": [
+        "reel",
+        "motion-graphics"
+      ]
+    },
+    "StoryStatus": {
+      "description": "Draft or approved. `approved` lets the build start.",
+      "type": "string",
+      "enum": [
+        "draft",
+        "approved"
+      ]
+    },
+    "Locked": {
+      "description": "A declared hero or motif (06 §2, Hero Lock).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "ref": {
+          "$ref": "#/$defs/AssetRef"
+        },
+        "role": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "ref"
+      ]
+    },
+    "Name": {
+      "description": "A component, effect, archetype, look, material, light preset or curve name.",
+      "type": "string"
+    },
+    "AssetRef": {
+      "description": "An Asset Registry reference (06 §4).",
+      "type": "string"
+    },
+    "Accent": {
+      "description": "The film's accent thread (06 §2).",
+      "type": "object",
+      "properties": {
+        "token": {
+          "$ref": "#/$defs/Token"
+        },
+        "thread": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "token",
+        "thread"
+      ]
+    },
+    "Token": {
+      "description": "A palette token (`ink`, `accent`, `accent-2`). Hex lives only in `style.cue`.",
+      "type": "string"
+    },
+    "StoryLine": {
+      "description": "One beat of the plan.",
+      "type": "object",
+      "properties": {
+        "beat": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "archetype": {
+          "description": "From the template, or `raw`.",
+          "$ref": "#/$defs/Name"
+        },
+        "idea": {
+          "description": "≤ 14 words: what the viewer sees. Empty only for `raw` beats.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "res": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StoryRes"
+          }
+        },
+        "hero": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transition_in": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TransitionKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ladder": {
+          "description": "Motion-graphics metaphor-ladder rung (06 §2).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "beat",
+        "archetype"
+      ]
+    },
+    "BeatId": {
+      "description": "A beat: one thought, the universal key (00 invariant 4). `b07`, `b07a`.",
+      "type": "string"
+    },
+    "StoryRes": {
+      "description": "A resource or locked asset reference on a storyboard line.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ResRef"
+        },
+        {
+          "$ref": "#/$defs/AssetRef"
+        }
+      ]
+    },
+    "ResRef": {
+      "description": "A Resource DB reference: `@res:<kind>/<slug>`, `@res:<id>`, or a template glob `@res:<kind>/*`.\nThe compiler resolves it through the DB, never through file paths (04 §4).",
+      "type": "string"
+    },
+    "TransitionKind": {
+      "description": "Motivated transitions (01 §7). There is no crossfade.",
+      "type": "string",
+      "enum": [
+        "whip",
+        "rack-bridge",
+        "flash",
+        "punch-through",
+        "panel-slide",
+        "tape-wipe",
+        "object-carry",
+        "hard-cut",
+        "match-move"
+      ]
+    },
+    "IndexProgress": {
+      "description": "Progress of one index job.",
+      "type": "object",
+      "properties": {
+        "job": {
+          "$ref": "#/$defs/JobId"
+        },
+        "media_name": {
+          "type": "string"
+        },
+        "stages": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/StageId"
+              },
+              {
+                "$ref": "#/$defs/StageState"
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "pct": {
+          "type": "number",
+          "format": "double"
+        },
+        "eta_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "required": [
+        "job",
+        "media_name",
+        "stages",
+        "pct"
+      ]
+    },
+    "JobId": {
+      "description": "A long job (render, index, canvas art).",
+      "type": "string"
+    },
+    "StageId": {
+      "description": "The eight index stages (02 §2).",
+      "type": "string",
+      "enum": [
+        "probe-proxy",
+        "asr",
+        "align",
+        "prosody",
+        "shots-motion",
+        "person-geometry",
+        "eyes",
+        "beat-build"
+      ]
+    },
+    "StageState": {
+      "description": "A stage's state in a job.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "pending"
+            }
+          },
+          "required": [
+            "state"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "running"
+            },
+            "pct": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "state",
+            "pct"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "done"
+            }
+          },
+          "required": [
+            "state"
+          ]
+        },
+        {
+          "description": "Waiting on a model download or the network; never a failure (02 §2).",
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "deferred"
+            },
+            "waiting_for": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "waiting_for"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "failed"
+            },
+            "error": {
+              "type": "string"
+            },
+            "attempts": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "state",
+            "error",
+            "attempts"
+          ]
+        }
+      ]
+    },
+    "Finding": {
+      "description": "One finding (09 §6). Always addressed by beat, with a fix hint naming a verb.",
+      "type": "object",
+      "properties": {
+        "gate": {
+          "$ref": "#/$defs/GateNo"
+        },
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "beat": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "node": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "span": {
+          "description": "Seconds on the output timeline.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "reason": {
+          "type": "string"
+        },
+        "fix_hint": {
+          "description": "e.g. `tune b07.keyword {zone: top-right}`.",
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/FindingSeverity"
+        }
+      },
+      "required": [
+        "gate",
+        "code",
+        "beat",
+        "reason",
+        "fix_hint",
+        "severity"
+      ]
+    },
+    "GateNo": {
+      "description": "Which gate produced a finding.",
+      "oneOf": [
+        {
+          "description": "Analytic, from the document + index.",
+          "type": "string",
+          "const": "analytic"
+        },
+        {
+          "description": "Pairwise eyes review.",
+          "type": "string",
+          "const": "eyes"
+        },
+        {
+          "description": "Taste patches re-applied and verified.",
+          "type": "string",
+          "const": "taste"
+        }
+      ]
+    },
+    "NodeId": {
+      "description": "A stable node id `<beat>.<role>[.<n>]` (00 invariant 5).",
+      "type": "string"
+    },
+    "FindingSeverity": {
+      "description": "`fail` (gates 1 and 3) or `weak` (gate 2).",
+      "type": "string",
+      "enum": [
+        "fail",
+        "weak"
+      ]
+    },
+    "ChatMessage": {
+      "description": "A coalesced chat message (for snapshots; live updates arrive as deltas).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/MsgId"
+        },
+        "role": {
+          "$ref": "#/$defs/ChatRole"
+        },
+        "text": {
+          "type": "string"
+        },
+        "done": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "text",
+        "done"
+      ]
+    },
+    "ChatRole": {
+      "description": "Who wrote a chat message.",
+      "type": "string",
+      "enum": [
+        "user",
+        "assistant"
+      ]
+    },
+    "FrameUri": {
+      "description": "A frame the model can look at: `cue://frame/<hash>.webp`. Frames never travel inline.",
+      "type": "string"
+    }
+  }
+}

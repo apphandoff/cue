@@ -1,0 +1,4 @@
+parts "x" version=1 {
+    part "lid" z=0 texture="a" silhouette="b"
+    part "lid" z=1 texture="c" silhouette="d"
+}

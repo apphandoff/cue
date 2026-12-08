@@ -1,0 +1,4 @@
+technique "x" source="tut_1@00:05-00:01" {
+    sees "a"
+    motion "b"
+}

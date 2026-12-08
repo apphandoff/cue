@@ -1,0 +1,1799 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VerbCall",
+  "description": "A fully typed verb call, as the executor receives it after schema validation.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "verb": {
+          "type": "string",
+          "const": "clone"
+        },
+        "args": {
+          "$ref": "#/$defs/CloneArgs"
+        }
+      },
+      "required": [
+        "verb",
+        "args"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "verb": {
+          "type": "string",
+          "const": "index"
+        },
+        "args": {
+          "$ref": "#/$defs/IndexArgs"
+        }
+      },
+      "required": [
+        "verb",
+        "args"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "verb": {
+          "type": "string",
+          "const": "look"
+        },
+        "args": {
+          "$ref": "#/$defs/LookArgs"
+        }
+      },
+      "required": [
+        "verb",
+        "args"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "verb": {
+          "type": "string",
+          "const": "find"
+        },
+        "args": {
+          "$ref": "#/$defs/FindArgs"
+        }
+      },
+      "required": [
+        "verb",
+        "args"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "verb": {
+          "type": "string",
+          "const": "storyboard"
+        },
+        "args": {
+          "$ref": "#/$defs/StoryboardArgs"
+        }
+      },
+      "required": [
+        "verb",
+        "args"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "verb": {
+          "type": "string",
+          "const": "place"
+        },
+        "args": {
+          "$ref": "#/$defs/PlaceArgs"
+        }
+      },
+      "required": [
+        "verb",
+        "args"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "verb": {
+          "type": "string",
+          "const": "tune"
+        },
+        "args": {
+          "$ref": "#/$defs/TuneArgs"
+        }
+      },
+      "required": [
+        "verb",
+        "args"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "verb": {
+          "type": "string",
+          "const": "canvas"
+        },
+        "args": {
+          "$ref": "#/$defs/CanvasArgs"
+        }
+      },
+      "required": [
+        "verb",
+        "args"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "verb": {
+          "type": "string",
+          "const": "render"
+        },
+        "args": {
+          "$ref": "#/$defs/RenderArgs"
+        }
+      },
+      "required": [
+        "verb",
+        "args"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "verb": {
+          "type": "string",
+          "const": "ask"
+        },
+        "args": {
+          "$ref": "#/$defs/AskArgs"
+        }
+      },
+      "required": [
+        "verb",
+        "args"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "verb": {
+          "type": "string",
+          "const": "history"
+        },
+        "args": {
+          "$ref": "#/$defs/HistoryArgs"
+        }
+      },
+      "required": [
+        "verb",
+        "args"
+      ]
+    }
+  ],
+  "$defs": {
+    "CloneArgs": {
+      "type": "object",
+      "properties": {
+        "template": {
+          "$ref": "#/$defs/TemplateRef"
+        },
+        "name": {
+          "type": "string"
+        },
+        "media": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MediaRef"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "template",
+        "name"
+      ]
+    },
+    "TemplateRef": {
+      "description": "`@template:arthur`, `@template:arthur@3` or `@raw`.",
+      "type": "string"
+    },
+    "MediaRef": {
+      "description": "Media in the content-addressed blob store or the space's `media/` folder.",
+      "type": "string"
+    },
+    "IndexArgs": {
+      "type": "object",
+      "properties": {
+        "media": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MediaRef"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "media"
+      ]
+    },
+    "LookArgs": {
+      "type": "object",
+      "properties": {
+        "q": {
+          "$ref": "#/$defs/LookQuery"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "q"
+      ]
+    },
+    "LookQuery": {
+      "description": "What to look at.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LookBeats"
+        },
+        {
+          "$ref": "#/$defs/LookBeat"
+        },
+        {
+          "$ref": "#/$defs/LookFrames"
+        },
+        {
+          "$ref": "#/$defs/LookSheet"
+        },
+        {
+          "$ref": "#/$defs/LookRender"
+        },
+        {
+          "$ref": "#/$defs/LookSpill"
+        }
+      ]
+    },
+    "LookBeats": {
+      "type": "object",
+      "properties": {
+        "beats": {
+          "$ref": "#/$defs/BeatSel"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "beats"
+      ]
+    },
+    "BeatSel": {
+      "description": "`\"all\"` or a list of beats.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AllBeats"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BeatId"
+          }
+        }
+      ]
+    },
+    "AllBeats": {
+      "description": "The literal `\"all\"`.",
+      "type": "string",
+      "enum": [
+        "all"
+      ]
+    },
+    "BeatId": {
+      "description": "A beat: one thought, the universal key (00 invariant 4). `b07`, `b07a`.",
+      "type": "string"
+    },
+    "LookBeat": {
+      "type": "object",
+      "properties": {
+        "beat": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "detail": {
+          "$ref": "#/$defs/BeatDetail"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "beat",
+        "detail"
+      ]
+    },
+    "BeatDetail": {
+      "type": "string",
+      "enum": [
+        "zones",
+        "tracks",
+        "words"
+      ]
+    },
+    "LookFrames": {
+      "type": "object",
+      "properties": {
+        "frames": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FrameAt"
+          }
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameSize"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "frames"
+      ]
+    },
+    "FrameAt": {
+      "description": "A frame target: a beat or `\"<seconds>s\"`.",
+      "type": "string"
+    },
+    "FrameSize": {
+      "type": "string",
+      "enum": [
+        "s",
+        "m"
+      ]
+    },
+    "LookSheet": {
+      "type": "object",
+      "properties": {
+        "sheet": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BeatId"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sheet"
+      ]
+    },
+    "LookRender": {
+      "type": "object",
+      "properties": {
+        "render": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "draft": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "render"
+      ]
+    },
+    "LookSpill": {
+      "type": "object",
+      "properties": {
+        "spill": {
+          "$ref": "#/$defs/SpillUri"
+        },
+        "range": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "spill"
+      ]
+    },
+    "SpillUri": {
+      "description": "A spilled verb result (03 §12).",
+      "type": "string"
+    },
+    "FindArgs": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "opts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FindOpts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "query"
+      ]
+    },
+    "FindOpts": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "n": {
+          "description": "≤ 12.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "alpha": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "aspect": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Aspect"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ResKind": {
+      "description": "Resource kinds (04 §4).",
+      "type": "string",
+      "enum": [
+        "painting",
+        "texture",
+        "plate",
+        "prop",
+        "broll",
+        "font",
+        "lut",
+        "music",
+        "part-set",
+        "component",
+        "illustration"
+      ]
+    },
+    "Aspect": {
+      "type": "string",
+      "enum": [
+        "portrait",
+        "landscape",
+        "square"
+      ]
+    },
+    "StoryboardArgs": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/StoryboardOp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "op"
+      ]
+    },
+    "StoryboardOp": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StoryWrite"
+        },
+        {
+          "$ref": "#/$defs/StorySet"
+        },
+        {
+          "$ref": "#/$defs/StoryStatusOp"
+        }
+      ]
+    },
+    "StoryWrite": {
+      "type": "object",
+      "properties": {
+        "write": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StoryLine"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "write"
+      ]
+    },
+    "StoryLine": {
+      "description": "One beat of the plan.",
+      "type": "object",
+      "properties": {
+        "beat": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "archetype": {
+          "description": "From the template, or `raw`.",
+          "$ref": "#/$defs/Name"
+        },
+        "idea": {
+          "description": "≤ 14 words: what the viewer sees. Empty only for `raw` beats.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "res": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StoryRes"
+          }
+        },
+        "hero": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transition_in": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TransitionKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ladder": {
+          "description": "Motion-graphics metaphor-ladder rung (06 §2).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "beat",
+        "archetype"
+      ]
+    },
+    "Name": {
+      "description": "A component, effect, archetype, look, material, light preset or curve name.",
+      "type": "string"
+    },
+    "StoryRes": {
+      "description": "A resource or locked asset reference on a storyboard line.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ResRef"
+        },
+        {
+          "$ref": "#/$defs/AssetRef"
+        }
+      ]
+    },
+    "ResRef": {
+      "description": "A Resource DB reference: `@res:<kind>/<slug>`, `@res:<id>`, or a template glob `@res:<kind>/*`.\nThe compiler resolves it through the DB, never through file paths (04 §4).",
+      "type": "string"
+    },
+    "AssetRef": {
+      "description": "An Asset Registry reference (06 §4).",
+      "type": "string"
+    },
+    "TransitionKind": {
+      "description": "Motivated transitions (01 §7). There is no crossfade.",
+      "type": "string",
+      "enum": [
+        "whip",
+        "rack-bridge",
+        "flash",
+        "punch-through",
+        "panel-slide",
+        "tape-wipe",
+        "object-carry",
+        "hard-cut",
+        "match-move"
+      ]
+    },
+    "StorySet": {
+      "type": "object",
+      "properties": {
+        "set": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "line": {
+          "$ref": "#/$defs/StoryLine"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "set",
+        "line"
+      ]
+    },
+    "StoryStatusOp": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/StoryStatus"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ]
+    },
+    "StoryStatus": {
+      "description": "Draft or approved. `approved` lets the build start.",
+      "type": "string",
+      "enum": [
+        "draft",
+        "approved"
+      ]
+    },
+    "PlaceArgs": {
+      "type": "object",
+      "properties": {
+        "beat": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "component": {
+          "$ref": "#/$defs/Name"
+        },
+        "slots": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SlotArg"
+          }
+        },
+        "at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlaceAt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "look": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "speed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Speed"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "beat",
+        "component",
+        "slots"
+      ]
+    },
+    "SlotArg": {
+      "description": "A slot value: text or a resource.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ResRef"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "PlaceAt": {
+      "type": "object",
+      "properties": {
+        "anchor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Anchor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "side": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Side"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "zone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "band": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Band"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Anchor": {
+      "description": "A tracked anchor name from the index (02 §6) or a free zone (`zone:best`).",
+      "type": "string"
+    },
+    "Side": {
+      "description": "Which side of the subject matte a node composites on (01 §3, 07 §4).",
+      "type": "string",
+      "enum": [
+        "behind",
+        "front"
+      ]
+    },
+    "Band": {
+      "description": "Named depth bands (01 §3). Templates and verbs never type raw z.",
+      "type": "string",
+      "enum": [
+        "far",
+        "back",
+        "subject",
+        "front",
+        "air"
+      ]
+    },
+    "Speed": {
+      "description": "`fast` 0.75×, `default`, `slow` 1.35× (07 §2).",
+      "type": "string",
+      "enum": [
+        "fast",
+        "default",
+        "slow"
+      ]
+    },
+    "TuneArgs": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/TuneTarget"
+        },
+        "dials": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/DialValue"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "dials"
+      ]
+    },
+    "TuneTarget": {
+      "description": "What `tune` changes: a node, a beat, `camera:<beat>`, `transition:<beat>` or `timeline`.",
+      "type": "string"
+    },
+    "DialValue": {
+      "description": "A dial value.",
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SlotArg"
+          }
+        }
+      ]
+    },
+    "CanvasArgs": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/CanvasOp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "op"
+      ]
+    },
+    "CanvasOp": {
+      "description": "One canvas operation (05 §4). Each op has a distinct required key.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CanvasNew"
+        },
+        {
+          "$ref": "#/$defs/CanvasDraw"
+        },
+        {
+          "$ref": "#/$defs/CanvasImport"
+        },
+        {
+          "$ref": "#/$defs/CanvasTrace"
+        },
+        {
+          "$ref": "#/$defs/CanvasArt"
+        },
+        {
+          "$ref": "#/$defs/CanvasParts"
+        },
+        {
+          "$ref": "#/$defs/CanvasRig"
+        },
+        {
+          "$ref": "#/$defs/CanvasMaterial"
+        },
+        {
+          "$ref": "#/$defs/CanvasAnimate"
+        },
+        {
+          "$ref": "#/$defs/CanvasLight"
+        },
+        {
+          "$ref": "#/$defs/CanvasCamera"
+        },
+        {
+          "$ref": "#/$defs/CanvasSlot"
+        },
+        {
+          "$ref": "#/$defs/CanvasDial"
+        },
+        {
+          "$ref": "#/$defs/CanvasPreview"
+        },
+        {
+          "$ref": "#/$defs/CanvasSave"
+        }
+      ]
+    },
+    "CanvasNew": {
+      "description": "New component, optionally forked from any kit primitive or component.",
+      "type": "object",
+      "properties": {
+        "new": {
+          "$ref": "#/$defs/Name"
+        },
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "new"
+      ]
+    },
+    "CanvasDraw": {
+      "type": "object",
+      "properties": {
+        "draw": {
+          "$ref": "#/$defs/DrawSpec"
+        },
+        "layer": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "draw",
+        "layer"
+      ]
+    },
+    "DrawSpec": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/DrawKind"
+        },
+        "spec": {
+          "description": "A named generator with dials, or ≤ 12 segments; validated by the canvas compiler."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "spec"
+      ]
+    },
+    "DrawKind": {
+      "type": "string",
+      "enum": [
+        "shape",
+        "text",
+        "path"
+      ]
+    },
+    "CanvasImport": {
+      "description": "Existing vector art → Vello paths; never an inline string.",
+      "type": "object",
+      "properties": {
+        "import": {
+          "$ref": "#/$defs/ResRef"
+        },
+        "layer": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "import",
+        "layer"
+      ]
+    },
+    "CanvasTrace": {
+      "type": "object",
+      "properties": {
+        "trace": {
+          "$ref": "#/$defs/ResRef"
+        },
+        "layer": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/TraceMode"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "trace",
+        "layer",
+        "mode"
+      ]
+    },
+    "TraceMode": {
+      "type": "string",
+      "enum": [
+        "ink",
+        "outline"
+      ]
+    },
+    "CanvasArt": {
+      "description": "Half 2: generate + decompose (v1.0).",
+      "type": "object",
+      "properties": {
+        "art": {
+          "$ref": "#/$defs/ArtSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "art"
+      ]
+    },
+    "ArtSpec": {
+      "type": "object",
+      "properties": {
+        "subject": {
+          "type": "string"
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "material": {
+          "$ref": "#/$defs/Name"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "subject",
+        "parts",
+        "material"
+      ]
+    },
+    "CanvasParts": {
+      "description": "Half 2: decompose existing art into a part set.",
+      "type": "object",
+      "properties": {
+        "parts": {
+          "$ref": "#/$defs/PartsSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "parts"
+      ]
+    },
+    "PartsSpec": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/ResRef"
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "parts"
+      ]
+    },
+    "CanvasRig": {
+      "type": "object",
+      "properties": {
+        "rig": {
+          "$ref": "#/$defs/RigSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "rig"
+      ]
+    },
+    "RigSpec": {
+      "description": "`{ part } & RigVerb`.",
+      "type": "object",
+      "properties": {
+        "part": {
+          "type": "string"
+        },
+        "hinge": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HingeSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "float": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FloatSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "snap_to_socket": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SnapSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mask_fill": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MaskFillSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "split_wipe": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SplitWipeSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "part"
+      ]
+    },
+    "HingeSpec": {
+      "description": "Rig verbs as canvas sends them (05 §4).",
+      "type": "object",
+      "properties": {
+        "pivot": {
+          "type": "string"
+        },
+        "angle": {
+          "type": "number",
+          "format": "double"
+        },
+        "curve": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "spring": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "pivot",
+        "angle"
+      ]
+    },
+    "FloatSpec": {
+      "type": "object",
+      "properties": {
+        "amp": {
+          "type": "number",
+          "format": "double"
+        },
+        "freq": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "amp",
+        "freq"
+      ]
+    },
+    "SnapSpec": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "curve": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to"
+      ]
+    },
+    "MaskFillSpec": {
+      "type": "object",
+      "properties": {
+        "gradient": {
+          "type": "string"
+        },
+        "level": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "edge": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EdgeKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "curve": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "gradient",
+        "level"
+      ]
+    },
+    "EdgeKind": {
+      "type": "string",
+      "enum": [
+        "clean",
+        "cloud"
+      ]
+    },
+    "SplitWipeSpec": {
+      "type": "object",
+      "properties": {
+        "axis": {
+          "$ref": "#/$defs/WipeAxis"
+        },
+        "at": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "a": {
+          "type": "string"
+        },
+        "b": {
+          "type": "string"
+        },
+        "curve": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "axis",
+        "a",
+        "b"
+      ]
+    },
+    "WipeAxis": {
+      "type": "string",
+      "enum": [
+        "x",
+        "y"
+      ]
+    },
+    "CanvasMaterial": {
+      "type": "object",
+      "properties": {
+        "material": {
+          "$ref": "#/$defs/Name"
+        },
+        "layer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "material"
+      ]
+    },
+    "CanvasAnimate": {
+      "type": "object",
+      "properties": {
+        "animate": {
+          "$ref": "#/$defs/AnimateSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "animate"
+      ]
+    },
+    "AnimateSpec": {
+      "type": "object",
+      "properties": {
+        "layer": {
+          "type": "string"
+        },
+        "prop": {
+          "$ref": "#/$defs/AnimProp"
+        },
+        "curve": {
+          "$ref": "#/$defs/Name"
+        },
+        "from": true,
+        "to": true,
+        "over": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "layer",
+        "prop",
+        "curve",
+        "from",
+        "to",
+        "over"
+      ]
+    },
+    "AnimProp": {
+      "description": "Properties an animation may drive (01 §6, the Q1 set plus engine-internal and vector props).",
+      "type": "string",
+      "enum": [
+        "position",
+        "rotation",
+        "tilt",
+        "scale",
+        "opacity",
+        "size",
+        "focus",
+        "blur",
+        "glow",
+        "reveal",
+        "trim",
+        "dash",
+        "morph",
+        "taper",
+        "fill"
+      ]
+    },
+    "CanvasLight": {
+      "type": "object",
+      "properties": {
+        "light": {
+          "$ref": "#/$defs/Name"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "light"
+      ]
+    },
+    "CanvasCamera": {
+      "type": "object",
+      "properties": {
+        "camera": {
+          "$ref": "#/$defs/CameraSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "camera"
+      ]
+    },
+    "CameraSpec": {
+      "type": "object",
+      "properties": {
+        "rig": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "rig"
+      ],
+      "additionalProperties": true
+    },
+    "CanvasSlot": {
+      "type": "object",
+      "properties": {
+        "slot": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/CanvasSlotKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "slot",
+        "kind"
+      ]
+    },
+    "CanvasSlotKind": {
+      "description": "Slot kinds canvas may declare.",
+      "type": "string",
+      "enum": [
+        "text",
+        "number",
+        "numbers",
+        "media",
+        "colour",
+        "path-set",
+        "part-set",
+        "node",
+        "list-text",
+        "list-media"
+      ]
+    },
+    "CanvasDial": {
+      "type": "object",
+      "properties": {
+        "dial": {
+          "type": "string"
+        },
+        "range": {
+          "type": "string"
+        },
+        "default": true
+      },
+      "additionalProperties": false,
+      "required": [
+        "dial",
+        "range",
+        "default"
+      ]
+    },
+    "CanvasPreview": {
+      "type": "object",
+      "properties": {
+        "preview": {
+          "$ref": "#/$defs/PreviewSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "preview"
+      ]
+    },
+    "PreviewSpec": {
+      "type": "object",
+      "properties": {
+        "beat": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BeatId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "CanvasSave": {
+      "type": "object",
+      "properties": {
+        "save": {
+          "$ref": "#/$defs/SaveSpec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "save"
+      ]
+    },
+    "SaveSpec": {
+      "type": "object",
+      "properties": {
+        "enable_in_space": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "enable_in_space"
+      ]
+    },
+    "RenderArgs": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/RenderMode"
+        },
+        "beats": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BeatId"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "mode"
+      ]
+    },
+    "RenderMode": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "final"
+      ]
+    },
+    "AskArgs": {
+      "type": "object",
+      "properties": {
+        "question": {
+          "type": "string"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AskOption"
+          }
+        },
+        "kind": {
+          "$ref": "#/$defs/AskKind"
+        },
+        "beat": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BeatId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "question",
+        "options",
+        "kind"
+      ]
+    },
+    "AskOption": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "thumb": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameUri"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label"
+      ]
+    },
+    "FrameUri": {
+      "description": "A frame the model can look at: `cue://frame/<hash>.webp`. Frames never travel inline.",
+      "type": "string"
+    },
+    "AskKind": {
+      "type": "string",
+      "enum": [
+        "single",
+        "multi",
+        "scene-pick"
+      ]
+    },
+    "HistoryArgs": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/HistoryOp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "op"
+      ]
+    },
+    "HistoryOp": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HistUndo"
+        },
+        {
+          "$ref": "#/$defs/HistBranch"
+        },
+        {
+          "$ref": "#/$defs/HistCheckout"
+        },
+        {
+          "$ref": "#/$defs/HistCompare"
+        }
+      ]
+    },
+    "HistUndo": {
+      "type": "object",
+      "properties": {
+        "undo": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "undo"
+      ]
+    },
+    "HistBranch": {
+      "type": "object",
+      "properties": {
+        "branch": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "branch"
+      ]
+    },
+    "HistCheckout": {
+      "type": "object",
+      "properties": {
+        "checkout": {
+          "$ref": "#/$defs/HistoryRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "checkout"
+      ]
+    },
+    "HistoryRef": {
+      "description": "A history branch or snapshot ref.",
+      "type": "string"
+    },
+    "HistCompare": {
+      "type": "object",
+      "properties": {
+        "compare": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HistoryRef"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "beat": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BeatId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "compare"
+      ]
+    }
+  }
+}

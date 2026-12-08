@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TuneArgs",
+  "type": "object",
+  "properties": {
+    "target": {
+      "$ref": "#/$defs/TuneTarget"
+    },
+    "dials": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/DialValue"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "target",
+    "dials"
+  ],
+  "$defs": {
+    "TuneTarget": {
+      "description": "What `tune` changes: a node, a beat, `camera:<beat>`, `transition:<beat>` or `timeline`.",
+      "type": "string"
+    },
+    "DialValue": {
+      "description": "A dial value.",
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SlotArg"
+          }
+        }
+      ]
+    },
+    "SlotArg": {
+      "description": "A slot value: text or a resource.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ResRef"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "ResRef": {
+      "description": "A Resource DB reference: `@res:<kind>/<slug>`, `@res:<id>`, or a template glob `@res:<kind>/*`.\nThe compiler resolves it through the DB, never through file paths (04 §4).",
+      "type": "string"
+    }
+  }
+}

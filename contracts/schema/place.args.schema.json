@@ -1,0 +1,160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PlaceArgs",
+  "type": "object",
+  "properties": {
+    "beat": {
+      "$ref": "#/$defs/BeatId"
+    },
+    "component": {
+      "$ref": "#/$defs/Name"
+    },
+    "slots": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/SlotArg"
+      }
+    },
+    "at": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PlaceAt"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "look": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Name"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "speed": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Speed"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "beat",
+    "component",
+    "slots"
+  ],
+  "$defs": {
+    "BeatId": {
+      "description": "A beat: one thought, the universal key (00 invariant 4). `b07`, `b07a`.",
+      "type": "string"
+    },
+    "Name": {
+      "description": "A component, effect, archetype, look, material, light preset or curve name.",
+      "type": "string"
+    },
+    "SlotArg": {
+      "description": "A slot value: text or a resource.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ResRef"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "ResRef": {
+      "description": "A Resource DB reference: `@res:<kind>/<slug>`, `@res:<id>`, or a template glob `@res:<kind>/*`.\nThe compiler resolves it through the DB, never through file paths (04 §4).",
+      "type": "string"
+    },
+    "PlaceAt": {
+      "type": "object",
+      "properties": {
+        "anchor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Anchor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "side": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Side"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "zone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "band": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Band"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Anchor": {
+      "description": "A tracked anchor name from the index (02 §6) or a free zone (`zone:best`).",
+      "type": "string"
+    },
+    "Side": {
+      "description": "Which side of the subject matte a node composites on (01 §3, 07 §4).",
+      "type": "string",
+      "enum": [
+        "behind",
+        "front"
+      ]
+    },
+    "Band": {
+      "description": "Named depth bands (01 §3). Templates and verbs never type raw z.",
+      "type": "string",
+      "enum": [
+        "far",
+        "back",
+        "subject",
+        "front",
+        "air"
+      ]
+    },
+    "Speed": {
+      "description": "`fast` 0.75×, `default`, `slow` 1.35× (07 §2).",
+      "type": "string",
+      "enum": [
+        "fast",
+        "default",
+        "slow"
+      ]
+    }
+  }
+}

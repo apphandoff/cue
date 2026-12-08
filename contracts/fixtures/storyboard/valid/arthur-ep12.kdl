@@ -1,0 +1,8 @@
+storyboard space="arthur-ep12" status="approved" {
+    beat "b01" archetype="behind-word" key="nobody" idea="NOBODY in huge gold serif behind him as he leans in"
+    beat "b02" archetype="raw"
+    beat "b03" archetype="painting-cutaway" res="@res:paintings/wanderer" idea="lone figure on a cliff: the creator nobody watches" transition_in="rack-bridge"
+    beat "b04" archetype="raw"
+    beat "b05" archetype="counter-geometry" key="3 seconds" idea="odometer rolls to 3, thin line sweeps under"
+    beat "b06" archetype="illustration" idea="a thumb scrolling past a phone, drawn in one ink line"
+}

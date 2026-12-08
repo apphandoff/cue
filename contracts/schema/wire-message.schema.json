@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WireMessage",
+  "description": "One projected message.",
+  "type": "object",
+  "properties": {
+    "role": {
+      "$ref": "#/$defs/WireRole"
+    },
+    "blocks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/WireBlock"
+      }
+    },
+    "cache_breakpoint": {
+      "description": "A prompt-cache breakpoint after this message (end of prefix, end of summary).",
+      "type": "boolean",
+      "default": false
+    }
+  },
+  "required": [
+    "role",
+    "blocks"
+  ],
+  "$defs": {
+    "WireRole": {
+      "description": "A projected role.",
+      "type": "string",
+      "enum": [
+        "system",
+        "user",
+        "assistant",
+        "tool"
+      ]
+    },
+    "WireBlock": {
+      "description": "A projected content block.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "text"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "tool_use"
+            },
+            "id": {
+              "$ref": "#/$defs/CallId"
+            },
+            "name": {
+              "type": "string"
+            },
+            "input": true
+          },
+          "required": [
+            "type",
+            "id",
+            "name",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "tool_result"
+            },
+            "id": {
+              "$ref": "#/$defs/CallId"
+            },
+            "content": {
+              "type": "string"
+            },
+            "is_error": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "content",
+            "is_error"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "image"
+            },
+            "uri": {
+              "$ref": "#/$defs/FrameUri"
+            }
+          },
+          "required": [
+            "type",
+            "uri"
+          ]
+        }
+      ]
+    },
+    "CallId": {
+      "description": "One verb call; verbs are idempotent per call id (05 §1).",
+      "type": "string"
+    },
+    "FrameUri": {
+      "description": "A frame the model can look at: `cue://frame/<hash>.webp`. Frames never travel inline.",
+      "type": "string"
+    }
+  }
+}

@@ -1,0 +1,42 @@
+# contracts changelog
+
+Frozen means frozen, not unchangeable (11 §5). Every change to a contract is an amendment in one
+change set: bump `cue-contracts`'s version, regenerate this folder (`cargo xtask contracts`),
+update the golden fixtures, update every dependent crate, re-run every affected acceptance suite,
+and record it here and in `STATE.md`.
+
+## 1.0.0 — P1 freeze
+
+First freeze of every cross-crate and cross-process contract:
+
+- **traits** (`traits.rs`): `Compiler`, `Renderer`, `PreviewSink`, `MediaDecoder`, `MediaEncoder`,
+  `IndexStage` (+ `IndexReader`, `ProgressSink`), `EyesProvider`, `ImageGenProvider`,
+  `MainProvider` (+ `TurnSink`), `ResourceStore`, `TasteStore`, `CriticGate`, each with a typed
+  error enum.
+- **documents** (KDL v2): `scene.kdl`, `storyboard.kdl`, components / effect manifests,
+  `parts.kdl`, taste patches, `technique` result specs — real parsers + validators that reject
+  every slop type at the schema (`E_SLOP_*`, `E_CANVAS_FREEHAND`).
+- **TOML**: `style.cue` header + ≤ 250-word body linter, provider manifests, `models.lock.toml`.
+- **verbs**: the 11 verb argument/result types, the `VerbResult<T>` envelope, `VerbError`,
+  `VerbCall::decode/validate`, the byte-stable MCP tool list (`catalog/tools.json`).
+- **run harness**: `RunState` / `RunEvent` / `Effect` and the pure `transition` table,
+  `on_restart`, gates; canonical log events with a sha256 hash chain, idempotent
+  `orphan_repairs`, wire projection types, `ProjectionPolicy`, the tier-1 stub and tier-2
+  `HandoffSummary`.
+- **IPC**: the seq-numbered `CueEvent` stream, `SpaceSnapshot`, the resume rule (`accept`),
+  35 Tauri commands (`COMMANDS`, generated as `CueCommands` in TypeScript).
+- **catalogs**: every compile error, warning, schema error, verb error, critic finding and run
+  code (`catalog/codes.json`).
+
+Decisions recorded with this freeze (each where the spec was silent):
+
+- `NodeBody` is tagged by `node` (its `light` and `transition` payloads carry their own `kind`).
+- Gates may open from `Streaming` as well as `Running`: ACP agents execute MCP verbs while their
+  turn streams (03 §12), so `ask` suspends a streaming turn.
+- `split_wipe at=<number>` is the divider position; a string `at` is the start time.
+- Part names and pivots allow `snake_case` (`head_base`), as 05 §4 writes them.
+- The `style.cue` body linter flags single-word library curve names (`glide`, `signature`) only
+  inside code spans, because they are ordinary English words; hyphenated curve names and the
+  template's own `[motion] curves` are always flagged.
+- `u64`/`i64` wire values (seq, ticks, timestamps, byte counts) export to TypeScript as `number`
+  (all stay below 2^53); `serde_json::Value` exports as `unknown`.

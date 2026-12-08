@@ -1,0 +1,6 @@
+component "x" version=1 {
+    slots {
+        label kind="text"
+    }
+    layer "t" text role="caption" slot="slot.title" zone="best"
+}

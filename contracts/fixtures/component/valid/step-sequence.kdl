@@ -1,0 +1,22 @@
+component "step-sequence" version=2 {
+    effect category="list" use-when="the speaker walks through numbered steps or a short list"
+    slots {
+        items kind="list<text>" min=2 max=5
+        key kind="list<text>" per="items" optional=#true
+        big kind="number" default="auto"
+    }
+    anchors primary="subject.chest" allow="subject.torso" "zone" "frame.center"
+    sides "behind" "front"
+    dials {
+        per-item range="1.2s..3.5s" default="beat"
+        size range="0.4..1.0" default=0.7
+        tone kind="enum" values="light" "dark" default="light"
+    }
+    looks "glide" "signature" "domino" "smart-overshoot"
+    speed default="default"
+
+    layer "big" text role="display" slot="slot.big" side="behind" anchor="subject.chest" scale=2.6 opacity=0.9 tint="accent"
+    repeat n="len(slot.items)" stagger="dial.per-item" {
+        layer "line" text role="caption" slot="slot.items[i]" highlight="slot.key[i]" side="front" zone="best"
+    }
+}

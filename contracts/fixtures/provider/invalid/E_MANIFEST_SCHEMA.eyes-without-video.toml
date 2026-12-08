@@ -1,0 +1,12 @@
+[provider]
+id = "x"
+kind = "acp"
+command = "x"
+auth = ["oauth"]
+roles = ["eyes"]
+vision = "image"
+models = ["m"]
+default_eyes_model = "m"
+
+[limits]
+retry = { max = 1, backoff_ms = [500] }

@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HistoryArgs",
+  "type": "object",
+  "properties": {
+    "op": {
+      "$ref": "#/$defs/HistoryOp"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "op"
+  ],
+  "$defs": {
+    "HistoryOp": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HistUndo"
+        },
+        {
+          "$ref": "#/$defs/HistBranch"
+        },
+        {
+          "$ref": "#/$defs/HistCheckout"
+        },
+        {
+          "$ref": "#/$defs/HistCompare"
+        }
+      ]
+    },
+    "HistUndo": {
+      "type": "object",
+      "properties": {
+        "undo": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "undo"
+      ]
+    },
+    "HistBranch": {
+      "type": "object",
+      "properties": {
+        "branch": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "branch"
+      ]
+    },
+    "HistCheckout": {
+      "type": "object",
+      "properties": {
+        "checkout": {
+          "$ref": "#/$defs/HistoryRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "checkout"
+      ]
+    },
+    "HistoryRef": {
+      "description": "A history branch or snapshot ref.",
+      "type": "string"
+    },
+    "HistCompare": {
+      "type": "object",
+      "properties": {
+        "compare": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HistoryRef"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "beat": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BeatId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "compare"
+      ]
+    },
+    "BeatId": {
+      "description": "A beat: one thought, the universal key (00 invariant 4). `b07`, `b07a`.",
+      "type": "string"
+    }
+  }
+}

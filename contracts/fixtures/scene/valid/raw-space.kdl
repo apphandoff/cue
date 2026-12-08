@@ -1,0 +1,10 @@
+cue version=1 canvas="1080x1920" fps=29.97 template="@raw"
+
+timeline {
+    source "take_1" media="media:takes/take_1.mov" in="00:00:00.000" out="00:01:00.000"
+}
+
+beat "b01" {
+    camera "b01.cam" rig="truck" dir="right" amount=0.08 curve="signature" drift="none" reason="locked-off tripod look for the reveal"
+    plate "b01.wall" res="@asset:plate/brown-grid" z="far" light="none"
+}

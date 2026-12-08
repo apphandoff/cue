@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ModelsLock",
+  "description": "The lock file.",
+  "type": "object",
+  "properties": {
+    "model": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LockedModel"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "model"
+  ],
+  "$defs": {
+    "LockedModel": {
+      "description": "One pinned model.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "stage": {
+          "description": "The index stage (`index.6`) or subsystem (`canvas`, `critic`, `res`) that loads it.",
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "bytes": {
+          "description": "Exported to TypeScript as `number` (models are far below 2^53 bytes).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sha256": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "urls": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "license": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "version",
+        "stage",
+        "required",
+        "bytes",
+        "sha256",
+        "urls",
+        "license"
+      ]
+    },
+    "ContentHash": {
+      "description": "A content hash (sha256, lowercase hex).",
+      "type": "string"
+    }
+  }
+}

@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Gate",
+  "description": "A persisted question. No timeout; survives restarts.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "$ref": "#/$defs/GateId"
+    },
+    "run": {
+      "$ref": "#/$defs/RunId"
+    },
+    "kind": {
+      "$ref": "#/$defs/GateKind"
+    },
+    "question": {
+      "type": "string"
+    },
+    "options": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/GateOption"
+      }
+    },
+    "call": {
+      "description": "The tool call that opened the gate, when one did.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CallId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "created_seq": {
+      "$ref": "#/$defs/Seq"
+    },
+    "resolved": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GateAnswer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "run",
+    "kind",
+    "question",
+    "options",
+    "created_seq"
+  ],
+  "$defs": {
+    "GateId": {
+      "description": "A persisted approval gate (03 §12).",
+      "type": "string"
+    },
+    "RunId": {
+      "description": "One run: a user request carried to an outcome (03 §10).",
+      "type": "string"
+    },
+    "GateKind": {
+      "description": "What suspended the run (03 §12).",
+      "oneOf": [
+        {
+          "description": "Manual-mode `ask`.",
+          "type": "string",
+          "const": "ask"
+        },
+        {
+          "description": "Manual-mode storyboard approval.",
+          "type": "string",
+          "const": "storyboard_review"
+        },
+        {
+          "description": "ACP `session/request_permission`.",
+          "type": "string",
+          "const": "permission"
+        },
+        {
+          "description": "Deleting a space, exporting outside `exports/`, overwriting a committed patch.",
+          "type": "string",
+          "const": "destructive"
+        },
+        {
+          "description": "A taste → template merge review (04 §6).",
+          "type": "string",
+          "const": "merge"
+        }
+      ]
+    },
+    "GateOption": {
+      "description": "One option tile.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ]
+    },
+    "CallId": {
+      "description": "One verb call; verbs are idempotent per call id (05 §1).",
+      "type": "string"
+    },
+    "Seq": {
+      "description": "A monotonic per-space sequence number (the canonical log's own sequence, 03 §14).\nExported to TypeScript as `number`: 2^53 events per space is beyond any real session.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "GateAnswer": {
+      "description": "The user's answer.",
+      "type": "object",
+      "properties": {
+        "chosen": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "chosen"
+      ]
+    }
+  }
+}

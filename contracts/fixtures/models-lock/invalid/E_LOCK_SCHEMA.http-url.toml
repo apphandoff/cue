@@ -1,0 +1,20 @@
+# fixture: schema shape only; the real lock is written when P3 pins each model
+[[model]]
+id       = "matte-rvm"
+version  = "1.0.3"
+stage    = "index.6"
+required = true
+bytes    = 15200000
+sha256   = "3b1f0c9a8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a3928170615243f"
+urls     = ["https://models.example.org/rvm_mobilenetv3_fp16.onnx", "https://mirror.example.org/rvm_mobilenetv3_fp16.onnx"]
+license  = "GPL-3.0"
+
+[[model]]
+id       = "asr-whisper-turbo"
+version  = "3.0.0"
+stage    = "index.2"
+required = true
+bytes    = 1620000000
+sha256   = "9a8b7c6d5e4f30211f2e3d4c5b6a79880f1e2d3c4b5a69788796a5b4c3d2e1f0"
+urls     = ["http://models.example.org/whisper-large-v3-turbo.onnx"]
+license  = "MIT"

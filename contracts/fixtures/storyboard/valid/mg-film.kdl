@@ -1,0 +1,8 @@
+storyboard kind="motion-graphics" status="draft" {
+    hero "scream" ref="@asset:hero/scream-painting" role="the one object every scene revolves around"
+    motif "red-tape" ref="@asset:motif/red-tape"
+    accent token="accent" thread="underline, tape, glitch"
+    beat "b01" archetype="diorama" idea="a painter at an easel, painting the hero" ladder=2 hero="@asset:hero/scream-painting"
+    beat "b02" archetype="type-breather" key="1892" idea="odometer rolls to 1892 under a picture light"
+    beat "b03" archetype="annotated-artifact" idea="hero flies in tilted in a gold frame; OIL and PASTEL flank it" ladder=1 hero="@asset:hero/scream-painting"
+}

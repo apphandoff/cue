@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CompareAnswer",
+  "description": "Gate 2's JSON answer, schema-enforced.",
+  "type": "object",
+  "properties": {
+    "alive": {
+      "$ref": "#/$defs/Relative"
+    },
+    "craft": {
+      "$ref": "#/$defs/Relative"
+    },
+    "idea": {
+      "$ref": "#/$defs/IdeaGrade"
+    },
+    "matches_style": {
+      "type": "boolean"
+    },
+    "weakest_moment_s": {
+      "type": "number",
+      "format": "double"
+    },
+    "fix": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "alive",
+    "craft",
+    "idea",
+    "matches_style",
+    "weakest_moment_s",
+    "fix"
+  ],
+  "$defs": {
+    "Relative": {
+      "description": "A relative judgement versus the reference.",
+      "type": "string",
+      "enum": [
+        "weaker",
+        "equal",
+        "stronger"
+      ]
+    },
+    "IdeaGrade": {
+      "description": "Is the idea lazy or literal?",
+      "type": "string",
+      "enum": [
+        "lazy",
+        "fine",
+        "inspired"
+      ]
+    }
+  }
+}

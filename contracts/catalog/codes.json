@@ -1,0 +1,472 @@
+[
+  {
+    "code": "E_PARSE",
+    "kind": "compile",
+    "hint": "fix the KDL syntax at the reported line"
+  },
+  {
+    "code": "E_UNKNOWN_NODE",
+    "kind": "compile",
+    "hint": "use one of the closed node kinds: source matte plate prop part text shape group camera light component transition fx audio"
+  },
+  {
+    "code": "E_UNKNOWN_ATTR",
+    "kind": "compile",
+    "hint": "remove the property or use the one named in did_you_mean"
+  },
+  {
+    "code": "E_MISSING_FIELD",
+    "kind": "compile",
+    "hint": "add the mandatory property named in the error"
+  },
+  {
+    "code": "E_BAD_VALUE",
+    "kind": "compile",
+    "hint": "use one of the expected values"
+  },
+  {
+    "code": "E_HEADER",
+    "kind": "compile",
+    "hint": "start the document with: cue version=1 canvas=\"1080x1920\" fps=30 template=\"<id>@<version>\""
+  },
+  {
+    "code": "E_NODE_ID",
+    "kind": "compile",
+    "hint": "name nodes <beat>.<role>[.<n>], e.g. b07.keyword or b07.card.2"
+  },
+  {
+    "code": "E_DUP_ID",
+    "kind": "compile",
+    "hint": "give each node a unique id; use .<n> for repeats (b07.card.2)"
+  },
+  {
+    "code": "E_BEAT_ID",
+    "kind": "compile",
+    "hint": "beat ids are b<2+ digits>[a-z]{0,2} and a node's id starts with its beat"
+  },
+  {
+    "code": "E_CAMERA_DUP",
+    "kind": "compile",
+    "hint": "one camera per beat; tune the existing camera instead"
+  },
+  {
+    "code": "E_TIME_EXPR",
+    "kind": "compile",
+    "hint": "write times beat-relative: b07+120ms, b07.word(3).stress-2f, b07.end"
+  },
+  {
+    "code": "E_ABSOLUTE_TIME",
+    "kind": "compile",
+    "hint": "anchor the time to a beat (b07+400ms) or a word (b07.word(2).stress); absolute times exist only in canvas components"
+  },
+  {
+    "code": "E_EXPR",
+    "kind": "compile",
+    "hint": "expressions allow arithmetic, beat, slot.*, dial.*, len(slot.*) and numbers with units"
+  },
+  {
+    "code": "E_SLOT_UNKNOWN",
+    "kind": "compile",
+    "hint": "declare the slot in slots { … } or use a declared one"
+  },
+  {
+    "code": "E_DIAL_UNKNOWN",
+    "kind": "compile",
+    "hint": "declare the dial in dials { … } or use a declared one"
+  },
+  {
+    "code": "E_SFX_RESERVED",
+    "kind": "compile",
+    "hint": "sfx content arrives in v1.5 through the event bus; use lane=\"voice\" or lane=\"music\""
+  },
+  {
+    "code": "E_TRANSITION_KIND",
+    "kind": "compile",
+    "hint": "use a motivated transition: whip rack-bridge flash punch-through panel-slide tape-wipe object-carry hard-cut match-move"
+  },
+  {
+    "code": "E_SLOP_LINEAR",
+    "kind": "compile",
+    "hint": "use a named curve (glide, smart-overshoot, snap-settle) or a spring; linear exists only for opacity ramps under 3 frames"
+  },
+  {
+    "code": "E_SLOP_RAW_CURVE",
+    "kind": "compile",
+    "hint": "curves are names from the library; fit_curve makes new ones, models never write control points"
+  },
+  {
+    "code": "E_SLOP_UNLIT",
+    "kind": "compile",
+    "hint": "add light=\"<preset>\" (gallery-cone, window-soft …) or light=\"none\" explicitly"
+  },
+  {
+    "code": "E_SLOP_UNSHADOWED",
+    "kind": "compile",
+    "hint": "remove shadow=\"none\" (shadows are auto) or give reason=\"…\""
+  },
+  {
+    "code": "E_SLOP_UNMATERIALED",
+    "kind": "compile",
+    "hint": "add material=\"<entry from style.cue [materials]>\""
+  },
+  {
+    "code": "E_SLOP_FROZEN",
+    "kind": "compile",
+    "hint": "use drift=\"breath\" or give drift=\"none\" a reason=\"…\""
+  },
+  {
+    "code": "E_SLOP_NO_ROLE",
+    "kind": "compile",
+    "hint": "add role=\"<font role>\" (serif-accent, caption …)"
+  },
+  {
+    "code": "E_SLOP_HEX",
+    "kind": "compile",
+    "hint": "use a palette token (ink, paper, accent); hex lives only in style.cue [palette]"
+  },
+  {
+    "code": "E_SLOP_FONT_NAME",
+    "kind": "compile",
+    "hint": "use a font role (serif-accent, sans-bold); font names live only in style.cue [type]"
+  },
+  {
+    "code": "E_SLOP_RAW_COORD",
+    "kind": "compile",
+    "hint": "place by anchor, zone or depth band; raw coordinates exist only inside canvas components"
+  },
+  {
+    "code": "E_SLOP_NO_DEPTH",
+    "kind": "compile",
+    "hint": "give the layer z=\"<band>\" (far back subject front air) or an anchor/side"
+  },
+  {
+    "code": "E_SLOP_UNMOTIVATED",
+    "kind": "compile",
+    "hint": "add motive=\"camera|focus|exposure|<node id>|rhythm|motion\""
+  },
+  {
+    "code": "E_CANVAS_FREEHAND",
+    "kind": "compile",
+    "hint": "use art, parts or trace for figures; paths come from named generators"
+  },
+  {
+    "code": "E_UNRESOLVED_ANCHOR",
+    "kind": "compile",
+    "hint": "pick a tracked anchor (look{beat, detail:\"tracks\"}) or one of the alternatives"
+  },
+  {
+    "code": "E_ROLE_MISSING",
+    "kind": "compile",
+    "hint": "use a role from the template's [type] roles"
+  },
+  {
+    "code": "E_TOKEN_MISSING",
+    "kind": "compile",
+    "hint": "use a token from the template's [palette]"
+  },
+  {
+    "code": "E_MATERIAL_MISSING",
+    "kind": "compile",
+    "hint": "use an entry from the template's [materials]"
+  },
+  {
+    "code": "E_CURVE_MISSING",
+    "kind": "compile",
+    "hint": "use a curve from the template's [motion] curves"
+  },
+  {
+    "code": "E_RES_MISSING",
+    "kind": "compile",
+    "hint": "find a resource with find{query} and use its @res ref"
+  },
+  {
+    "code": "E_BEAT_MISSING",
+    "kind": "compile",
+    "hint": "use a beat id from look{beats:\"all\"}"
+  },
+  {
+    "code": "E_NOT_ENABLED",
+    "kind": "compile",
+    "hint": "use an enabled component, find one, or make one with canvas"
+  },
+  {
+    "code": "E_MATTE_UNSTABLE",
+    "kind": "compile",
+    "hint": "use side=\"front\" or zone:best for this span"
+  },
+  {
+    "code": "E_GLYPH_MISSING",
+    "kind": "compile",
+    "hint": "change the text or add a font that covers the character to the template"
+  },
+  {
+    "code": "E_HERO_MISMATCH",
+    "kind": "compile",
+    "hint": "reference the locked @asset:hero/… declared in the storyboard header"
+  },
+  {
+    "code": "E_PART_MISSING",
+    "kind": "compile",
+    "hint": "use a part name from the set's parts.kdl"
+  },
+  {
+    "code": "E_PIVOT_MISSING",
+    "kind": "compile",
+    "hint": "use a pivot or socket named in the set's parts.kdl"
+  },
+  {
+    "code": "W_FONT_FALLBACK",
+    "kind": "warning",
+    "hint": "the glyph rendered from a fallback font; add a covering font to the template to silence this"
+  },
+  {
+    "code": "W_DEAD_HOLD",
+    "kind": "warning",
+    "hint": "add drift, a float, a boil or a reveal in this window"
+  },
+  {
+    "code": "W_STORY_BACK_TO_BACK",
+    "kind": "warning",
+    "hint": "let one of the two beats stay raw"
+  },
+  {
+    "code": "W_STORY_LOW_HEADROOM",
+    "kind": "warning",
+    "hint": "this beat has little room; consider raw, the index reasons say why"
+  },
+  {
+    "code": "W_STORY_RES_REPEAT",
+    "kind": "warning",
+    "hint": "pick a different resource for one of the beats"
+  },
+  {
+    "code": "W_DIAL_CLAMPED",
+    "kind": "warning",
+    "hint": "the value was clamped; pick a value inside the dial's range"
+  },
+  {
+    "code": "E_STYLE_SCHEMA",
+    "kind": "schema",
+    "hint": "fix the style.cue header field named in the error"
+  },
+  {
+    "code": "E_STYLE_FRAME",
+    "kind": "schema",
+    "hint": "style.cue is a TOML header between +++ lines followed by the markdown body"
+  },
+  {
+    "code": "E_STYLE_BODY_LENGTH",
+    "kind": "schema",
+    "hint": "cut the body to ≤ 250 words; anything measurable belongs in the header"
+  },
+  {
+    "code": "E_STYLE_BODY_MEASURABLE",
+    "kind": "schema",
+    "hint": "move the value into the header section named in the error"
+  },
+  {
+    "code": "E_STYLE_TOKEN",
+    "kind": "schema",
+    "hint": "define the token in [palette] or use a defined one"
+  },
+  {
+    "code": "E_MANIFEST_SCHEMA",
+    "kind": "schema",
+    "hint": "fix the provider manifest field named in the error"
+  },
+  {
+    "code": "E_LOCK_SCHEMA",
+    "kind": "schema",
+    "hint": "fix the models.lock.toml entry named in the error"
+  },
+  {
+    "code": "E_PATCH_ABSOLUTE",
+    "kind": "compile",
+    "hint": "patches store offsets in frame heights and times as word(n) or beat±ms"
+  },
+  {
+    "code": "E_PATCH_TARGET",
+    "kind": "compile",
+    "hint": "space patches target node ids; template patches target roles or archetypes"
+  },
+  {
+    "code": "E_ARGS",
+    "kind": "verb",
+    "hint": "fix the named path; did_you_mean is usually right"
+  },
+  {
+    "code": "E_REPEATED",
+    "kind": "verb",
+    "hint": "change approach"
+  },
+  {
+    "code": "E_INDEX_PENDING",
+    "kind": "verb",
+    "hint": "work on something else; index.ready will arrive"
+  },
+  {
+    "code": "E_DIAL_RANGE",
+    "kind": "verb",
+    "hint": "accept or pick another dial"
+  },
+  {
+    "code": "E_TIMEOUT",
+    "kind": "verb",
+    "hint": "retry once with a smaller scope"
+  },
+  {
+    "code": "E_ABORTED",
+    "kind": "verb",
+    "hint": "stop; wait for the user"
+  },
+  {
+    "code": "E_NOT_FOUND",
+    "kind": "verb",
+    "hint": "look at the space (look{beats:\"all\"}) and use an existing id"
+  },
+  {
+    "code": "E_STORYBOARD_NOT_APPROVED",
+    "kind": "verb",
+    "hint": "storyboard{status:\"approved\"} (manual mode: ask the user first)"
+  },
+  {
+    "code": "E_STORY_ARCHETYPE",
+    "kind": "verb",
+    "hint": "use an archetype from clone's archetype list, or raw"
+  },
+  {
+    "code": "E_STORY_IDEA",
+    "kind": "verb",
+    "hint": "write the idea in 1–14 words: what the viewer sees"
+  },
+  {
+    "code": "E_MODE",
+    "kind": "verb",
+    "hint": "this verb is only valid in manual mode"
+  },
+  {
+    "code": "E_COMPILE",
+    "kind": "verb",
+    "hint": "fix the compile errors listed in check.errors"
+  },
+  {
+    "code": "E_CONFLICT",
+    "kind": "verb",
+    "hint": "re-read the target and retry"
+  },
+  {
+    "code": "E_PERMISSION",
+    "kind": "verb",
+    "hint": "the user must approve this through the gate"
+  },
+  {
+    "code": "E_PROVIDER",
+    "kind": "verb",
+    "hint": "retry later or continue with other work"
+  },
+  {
+    "code": "E_INTERNAL",
+    "kind": "verb",
+    "hint": "nothing was applied; report the call id"
+  },
+  {
+    "code": "F_COLLISION",
+    "kind": "finding",
+    "hint": "move the text to a free zone: tune <node> {zone: best}"
+  },
+  {
+    "code": "F_PLACEMENT",
+    "kind": "finding",
+    "hint": "anchor the text inside a free zone or behind the subject"
+  },
+  {
+    "code": "F_DEAD",
+    "kind": "finding",
+    "hint": "add camera drift, a float or a reveal across the window"
+  },
+  {
+    "code": "F_OFFBEAT",
+    "kind": "finding",
+    "hint": "retime the hit onto the cited stressed syllable"
+  },
+  {
+    "code": "F_CAPTION_GAP",
+    "kind": "finding",
+    "hint": "re-sync the caption to the word grid"
+  },
+  {
+    "code": "F_CONTRAST",
+    "kind": "finding",
+    "hint": "change tone or zone so contrast reaches 4.5:1 (3:1 for display)"
+  },
+  {
+    "code": "F_UNSEATED",
+    "kind": "finding",
+    "hint": "give the prop its contact shadow"
+  },
+  {
+    "code": "F_REPEAT",
+    "kind": "finding",
+    "hint": "use a different resource or declare it as the hero"
+  },
+  {
+    "code": "F_TRANSITION_REPEAT",
+    "kind": "finding",
+    "hint": "pick a different motivated transition"
+  },
+  {
+    "code": "F_BACKDROP_REPEAT",
+    "kind": "finding",
+    "hint": "change the backdrop of one of the adjacent beats"
+  },
+  {
+    "code": "F_DRIFT",
+    "kind": "finding",
+    "hint": "make the beat's nodes match its storyboard archetype"
+  },
+  {
+    "code": "F_AUDIO",
+    "kind": "finding",
+    "hint": "lower the music or the master so true peak ≤ −1 dBTP and voice leads by ≥ 9 dB"
+  },
+  {
+    "code": "F_SAFE",
+    "kind": "finding",
+    "hint": "move the node out of the platform UI zones"
+  },
+  {
+    "code": "F_WEAK",
+    "kind": "finding",
+    "hint": "apply the eyes' fix through tune or place"
+  },
+  {
+    "code": "F_TASTE_MISSING",
+    "kind": "finding",
+    "hint": "re-apply the committed taste patch; never undo it"
+  },
+  {
+    "code": "F_TASTE_ORPHANED",
+    "kind": "finding",
+    "hint": "the user must re-attach or drop the orphaned patch"
+  },
+  {
+    "code": "R_ILLEGAL_TRANSITION",
+    "kind": "run",
+    "hint": "the event is not legal in the current run state"
+  },
+  {
+    "code": "R_PROVIDER_UNAVAILABLE",
+    "kind": "run",
+    "hint": "switch the main model or wait"
+  },
+  {
+    "code": "R_RETRIES_EXHAUSTED",
+    "kind": "run",
+    "hint": "the provider kept failing; resume when it returns"
+  },
+  {
+    "code": "R_APP_CLOSED",
+    "kind": "run",
+    "hint": "the app closed mid-run; resume to continue"
+  }
+]

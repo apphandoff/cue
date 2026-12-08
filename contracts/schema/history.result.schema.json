@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HistoryResult",
+  "type": "object",
+  "properties": {
+    "head": {
+      "$ref": "#/$defs/HistoryRef"
+    },
+    "branches": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "diff": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "head",
+    "branches"
+  ],
+  "$defs": {
+    "HistoryRef": {
+      "description": "A history branch or snapshot ref.",
+      "type": "string"
+    }
+  }
+}

@@ -1,0 +1,12 @@
+[provider]
+id       = "deepseek"
+kind     = "native"
+endpoint = "https://api.deepseek.com/v1"
+auth     = ["api_key"]
+roles    = ["main"]
+vision   = "none"
+models   = ["deepseek-v4"]
+context_tokens = 128000
+
+[limits]
+retry = { max = 4, backoff_ms = [500, 2000, 8000, 30000] }

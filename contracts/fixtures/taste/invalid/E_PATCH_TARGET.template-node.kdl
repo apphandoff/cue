@@ -1,0 +1,4 @@
+patch "p1" scope="template" {
+    target "b07.keyword"
+    set size="0.5"
+}

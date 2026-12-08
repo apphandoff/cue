@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "description": "App settings (10 §4 `/settings/:tab`). Keys never live here: they are in the OS keychain.",
+  "type": "object",
+  "properties": {
+    "main_provider": {
+      "$ref": "#/$defs/ProviderId"
+    },
+    "main_model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "eyes_order": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ProviderId"
+      }
+    },
+    "image_provider": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProviderId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "mode_pin": {
+      "description": "Manual for the first 3 projects, then auto, unless pinned (10 §7).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "preview_max_height": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "library_dir": {
+      "type": "string"
+    },
+    "cache_dir": {
+      "type": "string"
+    },
+    "developer_mode": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "main_provider",
+    "eyes_order",
+    "preview_max_height",
+    "library_dir",
+    "cache_dir",
+    "developer_mode"
+  ],
+  "$defs": {
+    "ProviderId": {
+      "description": "A provider id from a manifest (`antigravity`).",
+      "type": "string"
+    }
+  }
+}

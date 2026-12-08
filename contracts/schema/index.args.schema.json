@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "IndexArgs",
+  "type": "object",
+  "properties": {
+    "media": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MediaRef"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "media"
+  ],
+  "$defs": {
+    "MediaRef": {
+      "description": "Media in the content-addressed blob store or the space's `media/` folder.",
+      "type": "string"
+    }
+  }
+}

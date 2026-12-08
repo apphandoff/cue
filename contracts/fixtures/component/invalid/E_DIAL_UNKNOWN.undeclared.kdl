@@ -1,0 +1,6 @@
+component "x" version=1 {
+    dials {
+        speed range="0.5..2" default=1
+    }
+    layer "bg" plate res="@res:textures/paper" z="back" light="window-soft" opacity="dial.alpha"
+}

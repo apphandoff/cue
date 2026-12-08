@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PartSet",
+  "description": "A whole part set manifest.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "$ref": "#/$defs/Name"
+    },
+    "version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "parts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PartDecl"
+      }
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "parts"
+  ],
+  "$defs": {
+    "Name": {
+      "description": "A component, effect, archetype, look, material, light preset or curve name.",
+      "type": "string"
+    },
+    "PartDecl": {
+      "description": "One piece of the set.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/PartName"
+        },
+        "z": {
+          "description": "Stacking order inside the set.",
+          "type": "integer",
+          "format": "int32"
+        },
+        "texture": {
+          "description": "Premultiplied rgba16f texture or Vello path set, relative to the set folder.",
+          "type": "string"
+        },
+        "normal": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "silhouette": {
+          "type": "string"
+        },
+        "movable": {
+          "description": "The region hidden behind this part is pre-filled (inpainted) in the parts beneath it.",
+          "type": "boolean",
+          "default": false
+        },
+        "pivots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PartPoint"
+          }
+        },
+        "sockets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PartPoint"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "z",
+        "texture",
+        "silhouette"
+      ]
+    },
+    "PartName": {
+      "description": "A named piece of a part set (`head_base`, `lid`), 05 §4.",
+      "type": "string"
+    },
+    "PartPoint": {
+      "description": "A named point on a part.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/PartName"
+        },
+        "at": {
+          "description": "Part-local, normalised (0..1, 0..1).",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "angle": {
+          "description": "Seat angle in degrees (sockets).",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        }
+      },
+      "required": [
+        "name",
+        "at"
+      ]
+    }
+  }
+}

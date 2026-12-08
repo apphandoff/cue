@@ -1,0 +1,223 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Storyboard",
+  "description": "A whole storyboard.",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "$ref": "#/$defs/StoryKind"
+    },
+    "status": {
+      "$ref": "#/$defs/StoryStatus"
+    },
+    "space": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "heroes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Locked"
+      }
+    },
+    "motifs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Locked"
+      }
+    },
+    "accent": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Accent"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "beats": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/StoryLine"
+      }
+    }
+  },
+  "required": [
+    "kind",
+    "status",
+    "beats"
+  ],
+  "$defs": {
+    "StoryKind": {
+      "description": "A reel storyboard or a motion-graphics film storyboard.",
+      "type": "string",
+      "enum": [
+        "reel",
+        "motion-graphics"
+      ]
+    },
+    "StoryStatus": {
+      "description": "Draft or approved. `approved` lets the build start.",
+      "type": "string",
+      "enum": [
+        "draft",
+        "approved"
+      ]
+    },
+    "Locked": {
+      "description": "A declared hero or motif (06 §2, Hero Lock).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "ref": {
+          "$ref": "#/$defs/AssetRef"
+        },
+        "role": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "ref"
+      ]
+    },
+    "Name": {
+      "description": "A component, effect, archetype, look, material, light preset or curve name.",
+      "type": "string"
+    },
+    "AssetRef": {
+      "description": "An Asset Registry reference (06 §4).",
+      "type": "string"
+    },
+    "Accent": {
+      "description": "The film's accent thread (06 §2).",
+      "type": "object",
+      "properties": {
+        "token": {
+          "$ref": "#/$defs/Token"
+        },
+        "thread": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "token",
+        "thread"
+      ]
+    },
+    "Token": {
+      "description": "A palette token (`ink`, `accent`, `accent-2`). Hex lives only in `style.cue`.",
+      "type": "string"
+    },
+    "StoryLine": {
+      "description": "One beat of the plan.",
+      "type": "object",
+      "properties": {
+        "beat": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "archetype": {
+          "description": "From the template, or `raw`.",
+          "$ref": "#/$defs/Name"
+        },
+        "idea": {
+          "description": "≤ 14 words: what the viewer sees. Empty only for `raw` beats.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "res": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StoryRes"
+          }
+        },
+        "hero": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transition_in": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TransitionKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ladder": {
+          "description": "Motion-graphics metaphor-ladder rung (06 §2).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "beat",
+        "archetype"
+      ]
+    },
+    "BeatId": {
+      "description": "A beat: one thought, the universal key (00 invariant 4). `b07`, `b07a`.",
+      "type": "string"
+    },
+    "StoryRes": {
+      "description": "A resource or locked asset reference on a storyboard line.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ResRef"
+        },
+        {
+          "$ref": "#/$defs/AssetRef"
+        }
+      ]
+    },
+    "ResRef": {
+      "description": "A Resource DB reference: `@res:<kind>/<slug>`, `@res:<id>`, or a template glob `@res:<kind>/*`.\nThe compiler resolves it through the DB, never through file paths (04 §4).",
+      "type": "string"
+    },
+    "TransitionKind": {
+      "description": "Motivated transitions (01 §7). There is no crossfade.",
+      "type": "string",
+      "enum": [
+        "whip",
+        "rack-bridge",
+        "flash",
+        "punch-through",
+        "panel-slide",
+        "tape-wipe",
+        "object-carry",
+        "hard-cut",
+        "match-move"
+      ]
+    }
+  }
+}

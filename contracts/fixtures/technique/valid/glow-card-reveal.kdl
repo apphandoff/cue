@@ -1,0 +1,9 @@
+technique "glow-card-reveal" source="tut_8f1a@03:12-05:40" verdict="composable" {
+    sees "a frosted card rises out of blur, its edge glows once, the text resolves after the card settles"
+    motion "card y: fitted snap-settle 14f; blur 40→0 over 10f; glow pulse on settle"
+    taught "precomp + Fast Box Blur + Deep Glow + adjustment layer + 3 nulls"
+}
+technique "mosaic-trail" source="tut_8f1a@06:01-07:15" verdict="hack" {
+    sees "the subject leaves a trail of pixel mosaics behind a fast move"
+    motion "trail decays over 8f, mosaic cells 1/40 of frame height"
+}

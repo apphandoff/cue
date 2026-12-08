@@ -1,0 +1,21 @@
+cue version=1 canvas="1080x1920" fps=30 template="arthur@3"
+
+timeline {
+    source "clip_a" media="blob:6934481d1e1fafb82dcd56cb29356a0e0a55b4c496e8e2d301493da4fc4c63c8" in="00:00:01.200" out="00:00:58.400"
+    cut grid="words" pacing="snappy"
+}
+
+beat "b06" archetype="raw" {
+    camera "b06.cam" rig="push" amount=0.03 curve="glide" drift="breath"
+}
+
+beat "b07" span="b07" archetype="painting-cutaway" cites="the problem is attention" {
+    camera "b07.cam" rig="push" amount=0.06 curve="glide" drift="breath"
+    plate "b07.bg" res="@res:paintings/wanderer" z=-8 light="gallery-cone"
+    matte "b07.subject" of="clip_a.person" z=0
+    text "b07.keyword" role="serif-accent" slot="attention" anchor="subject.chest" side="behind" \
+        in="rack-focus" out="float" look="smart-overshoot" size=0.62
+}
+
+transition "b07.in" kind="rack-bridge" from="b06" to="b07" motive="focus"
+audio "b06.music" lane="music" media="blob:7d72be040ff78a61d22bde25a57bc5b196d4e8ef7b0c127f5e4babfb758b55e7" gain=-12

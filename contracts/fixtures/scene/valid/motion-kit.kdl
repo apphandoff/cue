@@ -1,0 +1,40 @@
+cue version=1 canvas="1080x1920" fps=30 template="arthur@3"
+
+timeline {
+    source "clip_a" media="blob:6934481d1e1fafb82dcd56cb29356a0e0a55b4c496e8e2d301493da4fc4c63c8" in="00:00:01.200" out="00:00:58.400"
+    cut grid="words" pacing="snappy"
+}
+
+beat "b05" archetype="counter-geometry" cites="three seconds" {
+    camera "b05.cam" rig="follow" anchor="subject.head" lag=0.12 stiffness=140 drift="breath"
+    light "b05.key" kind="cone" preset="dark-spot" aim="subject.head" angle=38 softness=0.6 warmth=3200
+    component "b05.counter" use="counter-geometry" anchor="zone:best" look="counter-sweep" speed="fast" {
+        slots number="3" label="seconds"
+        dials size=0.7
+    }
+    shape "b05.underline" generator="line" stroke="accent" width=3 trim="0..1" z="front" {
+        animate prop="trim" from=0 to=1 curve="glide" over="12f" at="b05.word(2).stress-2f"
+        animate prop="opacity" from=0 to=1 curve="linear" over="2f" at="b05.start"
+    }
+    shape "b05.ring" generator="ring" radius=0.2 stroke="ink" dash="4,2" ticks=24 z="back" boil=0.3 {
+        wiggle prop="rotation" freq=0.4 amp=0.05 octaves=2
+    }
+    shape "b05.path" generator="s-curve" stroke="accent" width=6 taper="0.2..1" z="front" {
+        spring prop="scale" to=1 stiffness=220 damping=18 mass=1 velocity=2
+    }
+    text "b05.tag" role="caption" slot="per second" zone="best" in="float" out="fade" {
+        track anchor="subject.hand.r" lag=0.06
+        follow-path path="b05.path" orient="tangent" over="1.2s" constant-speed=#true reason="the ride reads as a conveyor"
+    }
+    group "b05.cards" anchor="subject.torso" band="front" {
+        prop "b05.card" res="@res:props/torn-photo" z="front" shadow="auto"
+        prop "b05.card.2" res="@res:props/torn-photo-b" z="front+0.2" shadow="none" reason="pinned flat to the glass"
+    }
+    fx "b05.glow" kind="halation" amount=0.4
+}
+
+transition "b05.out" kind="whip" from="b05" to="b06" motive="camera" dir="left"
+
+beat "b06" archetype="raw" {
+    camera "b06.cam" rig="whip" dir="left"
+}

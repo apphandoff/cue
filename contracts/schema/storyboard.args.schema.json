@@ -1,0 +1,187 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StoryboardArgs",
+  "type": "object",
+  "properties": {
+    "op": {
+      "$ref": "#/$defs/StoryboardOp"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "op"
+  ],
+  "$defs": {
+    "StoryboardOp": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StoryWrite"
+        },
+        {
+          "$ref": "#/$defs/StorySet"
+        },
+        {
+          "$ref": "#/$defs/StoryStatusOp"
+        }
+      ]
+    },
+    "StoryWrite": {
+      "type": "object",
+      "properties": {
+        "write": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StoryLine"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "write"
+      ]
+    },
+    "StoryLine": {
+      "description": "One beat of the plan.",
+      "type": "object",
+      "properties": {
+        "beat": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "archetype": {
+          "description": "From the template, or `raw`.",
+          "$ref": "#/$defs/Name"
+        },
+        "idea": {
+          "description": "≤ 14 words: what the viewer sees. Empty only for `raw` beats.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "res": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StoryRes"
+          }
+        },
+        "hero": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transition_in": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TransitionKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ladder": {
+          "description": "Motion-graphics metaphor-ladder rung (06 §2).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "beat",
+        "archetype"
+      ]
+    },
+    "BeatId": {
+      "description": "A beat: one thought, the universal key (00 invariant 4). `b07`, `b07a`.",
+      "type": "string"
+    },
+    "Name": {
+      "description": "A component, effect, archetype, look, material, light preset or curve name.",
+      "type": "string"
+    },
+    "StoryRes": {
+      "description": "A resource or locked asset reference on a storyboard line.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ResRef"
+        },
+        {
+          "$ref": "#/$defs/AssetRef"
+        }
+      ]
+    },
+    "ResRef": {
+      "description": "A Resource DB reference: `@res:<kind>/<slug>`, `@res:<id>`, or a template glob `@res:<kind>/*`.\nThe compiler resolves it through the DB, never through file paths (04 §4).",
+      "type": "string"
+    },
+    "AssetRef": {
+      "description": "An Asset Registry reference (06 §4).",
+      "type": "string"
+    },
+    "TransitionKind": {
+      "description": "Motivated transitions (01 §7). There is no crossfade.",
+      "type": "string",
+      "enum": [
+        "whip",
+        "rack-bridge",
+        "flash",
+        "punch-through",
+        "panel-slide",
+        "tape-wipe",
+        "object-carry",
+        "hard-cut",
+        "match-move"
+      ]
+    },
+    "StorySet": {
+      "type": "object",
+      "properties": {
+        "set": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "line": {
+          "$ref": "#/$defs/StoryLine"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "set",
+        "line"
+      ]
+    },
+    "StoryStatusOp": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/StoryStatus"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ]
+    },
+    "StoryStatus": {
+      "description": "Draft or approved. `approved` lets the build start.",
+      "type": "string",
+      "enum": [
+        "draft",
+        "approved"
+      ]
+    }
+  }
+}

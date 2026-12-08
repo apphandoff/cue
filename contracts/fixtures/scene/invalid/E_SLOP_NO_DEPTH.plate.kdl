@@ -1,0 +1,10 @@
+cue version=1 canvas="1080x1920" fps=30 template="arthur@3"
+
+timeline {
+    source "clip_a" media="blob:6934481d1e1fafb82dcd56cb29356a0e0a55b4c496e8e2d301493da4fc4c63c8" in="00:00:01.200" out="00:00:58.400"
+    cut grid="words" pacing="snappy"
+}
+
+beat "b07" {
+    plate "b07.bg" res="@res:paintings/wanderer" light="gallery-cone"
+}

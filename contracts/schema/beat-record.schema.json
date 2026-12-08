@@ -1,0 +1,396 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BeatRecord",
+  "description": "One compact beat record.",
+  "type": "object",
+  "properties": {
+    "beat": {
+      "$ref": "#/$defs/BeatId"
+    },
+    "t": {
+      "$ref": "#/$defs/SecSpan"
+    },
+    "shot": {
+      "type": "string"
+    },
+    "speaker": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0
+    },
+    "words": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/WordRec"
+      }
+    },
+    "pause_before_ms": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "default": 0
+    },
+    "peak": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Peak"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "energy": {
+      "$ref": "#/$defs/Energy"
+    },
+    "breath": {
+      "$ref": "#/$defs/Breath"
+    },
+    "subject": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SubjectRec"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "free": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FreeZone"
+      }
+    },
+    "busy": {
+      "$ref": "#/$defs/Busy"
+    },
+    "headroom": {
+      "$ref": "#/$defs/Headroom"
+    },
+    "eyes": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EyesRec"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "matte_unstable": {
+      "description": "Spans where the matte is unstable (`side=\"behind\"` refused, 01 §15).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SecSpan"
+      }
+    },
+    "anchors": {
+      "description": "Anchors tracked with enough confidence to be offered.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Anchor"
+      }
+    }
+  },
+  "required": [
+    "beat",
+    "t",
+    "shot",
+    "words",
+    "energy",
+    "breath",
+    "free",
+    "busy",
+    "headroom"
+  ],
+  "$defs": {
+    "BeatId": {
+      "description": "A beat: one thought, the universal key (00 invariant 4). `b07`, `b07a`.",
+      "type": "string"
+    },
+    "SecSpan": {
+      "description": "A span in seconds on the source (records are for reading, not identity: beats are keys).",
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "number",
+          "format": "double"
+        },
+        "end": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ]
+    },
+    "WordRec": {
+      "description": "One spoken word with its timing and stress.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/WordId"
+        },
+        "text": {
+          "type": "string"
+        },
+        "t": {
+          "$ref": "#/$defs/SecSpan"
+        },
+        "stress_st": {
+          "description": "Pitch excursion of the stressed syllable in semitones, when stressed.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "stress_at": {
+          "description": "Onset of the stressed syllable (phoneme grid, 02 stage 3).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "pause_after": {
+          "description": "A clause break (` · `) follows this word.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "t"
+      ]
+    },
+    "WordId": {
+      "description": "An index word id. Word ids never change for a media hash (04 §6).",
+      "type": "string"
+    },
+    "Peak": {
+      "description": "Emphasis peak.",
+      "type": "object",
+      "properties": {
+        "word": {
+          "$ref": "#/$defs/WordId"
+        },
+        "at": {
+          "type": "number",
+          "format": "double"
+        },
+        "strength": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "word",
+        "at",
+        "strength"
+      ]
+    },
+    "Energy": {
+      "description": "Energy shape over a beat.",
+      "type": "string",
+      "enum": [
+        "flat",
+        "rise",
+        "hit",
+        "release",
+        "rise→hit",
+        "hit→release"
+      ]
+    },
+    "Breath": {
+      "description": "Breath after the beat.",
+      "type": "object",
+      "properties": {
+        "after": {
+          "type": "boolean"
+        },
+        "dramatic": {
+          "description": "A pause worth keeping (the cut keeps up to 300 ms).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "after",
+        "dramatic"
+      ]
+    },
+    "SubjectRec": {
+      "description": "The subject in this beat.",
+      "type": "object",
+      "properties": {
+        "framing": {
+          "$ref": "#/$defs/Framing"
+        },
+        "face_h": {
+          "description": "Face height as a fraction of frame height.",
+          "type": "number",
+          "format": "double"
+        },
+        "pos": {
+          "description": "`center-left`, `right` …",
+          "type": "string"
+        },
+        "moving": {
+          "description": "`sway-left slow`, `still` …",
+          "type": "string"
+        }
+      },
+      "required": [
+        "framing",
+        "face_h",
+        "pos",
+        "moving"
+      ]
+    },
+    "Framing": {
+      "description": "Shot framing.",
+      "type": "string",
+      "enum": [
+        "ECU",
+        "CU",
+        "MCU",
+        "MS",
+        "WS"
+      ]
+    },
+    "FreeZone": {
+      "description": "A stable free zone (02 §6).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Named by position: `top-right`, `right`, `lower-third`.",
+          "type": "string"
+        },
+        "area_pct": {
+          "description": "Percent of frame area.",
+          "type": "number",
+          "format": "double"
+        },
+        "rect": {
+          "description": "Normalised [x, y, w, h], origin top-left (index data, never authored).",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "contrast_light": {
+          "description": "Mean contrast ratio available for light and for dark text.",
+          "type": "number",
+          "format": "double"
+        },
+        "contrast_dark": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "name",
+        "area_pct",
+        "rect",
+        "contrast_light",
+        "contrast_dark"
+      ]
+    },
+    "Busy": {
+      "description": "How busy the frame is.",
+      "type": "object",
+      "properties": {
+        "bg": {
+          "$ref": "#/$defs/Level"
+        },
+        "motion": {
+          "$ref": "#/$defs/Level"
+        },
+        "contrast_at_free": {
+          "$ref": "#/$defs/Level"
+        }
+      },
+      "required": [
+        "bg",
+        "motion",
+        "contrast_at_free"
+      ]
+    },
+    "Level": {
+      "description": "Low / medium / high.",
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "Headroom": {
+      "description": "Editability: a number always shipped with its reasons (02 §5).",
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "number",
+          "format": "double"
+        },
+        "reasons": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "reasons"
+      ]
+    },
+    "EyesRec": {
+      "description": "The eyes layer: one field among many.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/EyesSource"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "text"
+      ]
+    },
+    "EyesSource": {
+      "description": "Where the eyes field came from.",
+      "oneOf": [
+        {
+          "description": "The eyes provider (Gemini by default).",
+          "type": "string",
+          "const": "provider"
+        },
+        {
+          "description": "Local detectors, queued for upgrade.",
+          "type": "string",
+          "const": "local"
+        },
+        {
+          "description": "The eyes call failed after its repair retry.",
+          "type": "string",
+          "const": "failed"
+        }
+      ]
+    },
+    "Anchor": {
+      "description": "A tracked anchor name from the index (02 §6) or a free zone (`zone:best`).",
+      "type": "string"
+    }
+  }
+}

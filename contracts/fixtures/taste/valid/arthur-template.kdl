@@ -1,0 +1,9 @@
+patch "p101" commit="c020" scope="template" status="active" {
+    target "role:serif-accent"
+    set scale="0.9"
+    why "key words were shouting"
+}
+patch "p102" commit="c021" scope="template" {
+    target "archetype:painting-cutaway"
+    set curve="glide"
+}

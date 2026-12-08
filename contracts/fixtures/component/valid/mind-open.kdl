@@ -1,0 +1,22 @@
+component "mind-open" version=1 origin="canvas" {
+    slots {
+        art kind="part-set" parts="head_base,lid,brain"
+        label kind="text" optional=#true
+    }
+    dials {
+        open range="10..60" default=38
+        hover range="0..0.04" default=0.015
+        speed range="0.6..1.6" default=1.0
+    }
+    anchors "zone" "frame.center"
+
+    layer "head" part set="@res:parts/calm-head" name="head_base" material="chalk-ink" z="subject"
+    layer "lid" part set="@res:parts/calm-head" name="lid" material="chalk-ink" z="subject+0.01" {
+        hinge pivot="lid.hinge" angle=-38 curve="smart-overshoot"
+    }
+    layer "brain" part set="@res:parts/calm-head" name="brain" material="chalk-ink" z="subject" {
+        float amp=0.015 freq=0.45
+    }
+    layer "label" text role="caption" slot="slot.label" zone="best" in="float"
+    camera rig="push" amount=0.04 drift="breath"
+}

@@ -1,0 +1,19 @@
+patch "p031" commit="c007" scope="space" status="active" {
+    target "b07.keyword"
+    anchor word="w0142"
+    set position.y="+0.06"
+    set size="0.58"
+    why "keep key words above the shoulder line"
+}
+patch "p032" commit="c007" scope="space" status="orphaned" {
+    target "b12.bg"
+    anchor word="w0310"
+    set res="@res:paintings/the-monk"
+}
+patch "p033" commit="c008" scope="space" status="active" {
+    target "b05.counter"
+    anchor word="w0090"
+    set at="b05.word(2).stress-2f"
+    set look="counter-sweep"
+    set slot.label="seconds"
+}

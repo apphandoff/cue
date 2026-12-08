@@ -1,0 +1,631 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TasteLayer",
+  "description": "A taste file: patches in commit order.",
+  "type": "object",
+  "properties": {
+    "patches": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Patch"
+      }
+    }
+  },
+  "required": [
+    "patches"
+  ],
+  "$defs": {
+    "Patch": {
+      "description": "One taste patch.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/PatchId"
+        },
+        "commit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommitId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/PatchScope"
+        },
+        "status": {
+          "$ref": "#/$defs/PatchStatus"
+        },
+        "target": {
+          "$ref": "#/$defs/PatchTarget"
+        },
+        "anchor_word": {
+          "description": "The word the node cites, captured at commit (index word ids never change).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WordId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PatchSet"
+          }
+        },
+        "why": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "scope",
+        "status",
+        "target",
+        "sets"
+      ]
+    },
+    "PatchId": {
+      "description": "A taste patch id (`p031`).",
+      "type": "string"
+    },
+    "CommitId": {
+      "description": "A taste commit id (`c007`).",
+      "type": "string"
+    },
+    "PatchScope": {
+      "description": "Where a patch applies.",
+      "type": "string",
+      "enum": [
+        "space",
+        "template"
+      ]
+    },
+    "PatchStatus": {
+      "description": "Patch lifecycle (04 §6).",
+      "type": "string",
+      "enum": [
+        "active",
+        "orphaned",
+        "dropped"
+      ]
+    },
+    "PatchTarget": {
+      "description": "What a patch targets: a stable node id (space scope) or a role/archetype (template scope).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "node"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            }
+          },
+          "required": [
+            "kind",
+            "node"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "role"
+            },
+            "role": {
+              "$ref": "#/$defs/Role"
+            }
+          },
+          "required": [
+            "kind",
+            "role"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "archetype"
+            },
+            "archetype": {
+              "$ref": "#/$defs/Name"
+            }
+          },
+          "required": [
+            "kind",
+            "archetype"
+          ]
+        }
+      ]
+    },
+    "NodeId": {
+      "description": "A stable node id `<beat>.<role>[.<n>]` (00 invariant 5).",
+      "type": "string"
+    },
+    "Role": {
+      "description": "A font role (`serif-accent`, `caption`). Font names live only in `style.cue`.",
+      "type": "string"
+    },
+    "Name": {
+      "description": "A component, effect, archetype, look, material, light preset or curve name.",
+      "type": "string"
+    },
+    "WordId": {
+      "description": "An index word id. Word ids never change for a media hash (04 §6).",
+      "type": "string"
+    },
+    "PatchSet": {
+      "description": "A relative change. Each variant can only hold relative values.",
+      "oneOf": [
+        {
+          "description": "Offset in frame heights from the anchored rest position.",
+          "type": "object",
+          "properties": {
+            "prop": {
+              "type": "string",
+              "const": "position"
+            },
+            "axis": {
+              "$ref": "#/$defs/Axis2"
+            },
+            "delta": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "prop",
+            "axis",
+            "delta"
+          ]
+        },
+        {
+          "description": "Size in frame heights (dimensionless, so a re-cut cannot shift it).",
+          "type": "object",
+          "properties": {
+            "prop": {
+              "type": "string",
+              "const": "size"
+            },
+            "value": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "prop",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "prop": {
+              "type": "string",
+              "const": "scale"
+            },
+            "value": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "prop",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "prop": {
+              "type": "string",
+              "const": "rotation"
+            },
+            "deg": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "prop",
+            "deg"
+          ]
+        },
+        {
+          "description": "A retime, beat-relative (`b07.word(2).stress`, `b07+120ms`).",
+          "type": "object",
+          "properties": {
+            "prop": {
+              "type": "string",
+              "const": "at"
+            },
+            "time": {
+              "$ref": "#/$defs/TimeRef"
+            }
+          },
+          "required": [
+            "prop",
+            "time"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "prop": {
+              "type": "string",
+              "const": "until"
+            },
+            "time": {
+              "$ref": "#/$defs/TimeRef"
+            }
+          },
+          "required": [
+            "prop",
+            "time"
+          ]
+        },
+        {
+          "description": "A named preset or curve swap.",
+          "type": "object",
+          "properties": {
+            "prop": {
+              "type": "string",
+              "const": "look"
+            },
+            "name": {
+              "$ref": "#/$defs/Name"
+            }
+          },
+          "required": [
+            "prop",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "prop": {
+              "type": "string",
+              "const": "in"
+            },
+            "name": {
+              "$ref": "#/$defs/Name"
+            }
+          },
+          "required": [
+            "prop",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "prop": {
+              "type": "string",
+              "const": "out"
+            },
+            "name": {
+              "$ref": "#/$defs/Name"
+            }
+          },
+          "required": [
+            "prop",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "prop": {
+              "type": "string",
+              "const": "curve"
+            },
+            "name": {
+              "$ref": "#/$defs/Name"
+            }
+          },
+          "required": [
+            "prop",
+            "name"
+          ]
+        },
+        {
+          "description": "A resource swap.",
+          "type": "object",
+          "properties": {
+            "prop": {
+              "type": "string",
+              "const": "res"
+            },
+            "res": {
+              "$ref": "#/$defs/ResRef"
+            }
+          },
+          "required": [
+            "prop",
+            "res"
+          ]
+        },
+        {
+          "description": "A text edit of a slot.",
+          "type": "object",
+          "properties": {
+            "prop": {
+              "type": "string",
+              "const": "slot"
+            },
+            "name": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "prop",
+            "name",
+            "text"
+          ]
+        },
+        {
+          "description": "Anchor re-attachment (edit-mode Alt-detach stores `frame`, 10 §5).",
+          "type": "object",
+          "properties": {
+            "prop": {
+              "type": "string",
+              "const": "anchor"
+            },
+            "anchor": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "prop",
+            "anchor"
+          ]
+        },
+        {
+          "description": "A dial value.",
+          "type": "object",
+          "properties": {
+            "prop": {
+              "type": "string",
+              "const": "dial"
+            },
+            "name": {
+              "type": "string"
+            },
+            "value": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "prop",
+            "name",
+            "value"
+          ]
+        }
+      ]
+    },
+    "Axis2": {
+      "description": "A 2D axis.",
+      "type": "string",
+      "enum": [
+        "x",
+        "y"
+      ]
+    },
+    "TimeRef": {
+      "description": "A time reference as written in a document.",
+      "oneOf": [
+        {
+          "description": "Beat-relative: re-anchors for free when the cut changes.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "beat"
+            }
+          },
+          "$ref": "#/$defs/BeatTime",
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "An absolute timeline time. Legal only in canvas components (01 §1).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "absolute"
+            },
+            "at": {
+              "$ref": "#/$defs/Dur"
+            }
+          },
+          "required": [
+            "kind",
+            "at"
+          ]
+        }
+      ]
+    },
+    "BeatId": {
+      "description": "A beat: one thought, the universal key (00 invariant 4). `b07`, `b07a`.",
+      "type": "string"
+    },
+    "BeatPoint": {
+      "description": "A named point inside a beat.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "point": {
+              "type": "string",
+              "const": "start"
+            }
+          },
+          "required": [
+            "point"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "point": {
+              "type": "string",
+              "const": "end"
+            }
+          },
+          "required": [
+            "point"
+          ]
+        },
+        {
+          "description": "The beat's emphasis peak (02 §4 `peak`).",
+          "type": "object",
+          "properties": {
+            "point": {
+              "type": "string",
+              "const": "peak"
+            }
+          },
+          "required": [
+            "point"
+          ]
+        },
+        {
+          "description": "The n-th spoken word of the beat (1-based).",
+          "type": "object",
+          "properties": {
+            "point": {
+              "type": "string",
+              "const": "word"
+            },
+            "n": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "at": {
+              "$ref": "#/$defs/WordPoint"
+            }
+          },
+          "required": [
+            "point",
+            "n",
+            "at"
+          ]
+        }
+      ]
+    },
+    "WordPoint": {
+      "description": "Where inside a word a time points.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "start",
+            "end"
+          ]
+        },
+        {
+          "description": "The stressed syllable's onset (from the phoneme grid, 02 §2 stage 3).",
+          "type": "string",
+          "const": "stress"
+        }
+      ]
+    },
+    "Offset": {
+      "description": "A signed offset.",
+      "type": "object",
+      "properties": {
+        "negative": {
+          "type": "boolean"
+        },
+        "dur": {
+          "$ref": "#/$defs/Dur"
+        }
+      },
+      "required": [
+        "negative",
+        "dur"
+      ]
+    },
+    "Dur": {
+      "description": "A duration as authored (`120ms`, `2f`, `1.2s`). Resolved to ticks once the fps is known.",
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "number",
+          "format": "double"
+        },
+        "unit": {
+          "$ref": "#/$defs/DurUnit"
+        }
+      },
+      "required": [
+        "value",
+        "unit"
+      ]
+    },
+    "DurUnit": {
+      "description": "The unit an author wrote a duration in.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "ms",
+            "s"
+          ]
+        },
+        {
+          "description": "Output frames.",
+          "type": "string",
+          "const": "f"
+        }
+      ]
+    },
+    "BeatTime": {
+      "description": "`b07+120ms`, `b07.word(3).stress-2f`, `b07.end`.",
+      "type": "object",
+      "properties": {
+        "beat": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "point": {
+          "$ref": "#/$defs/BeatPoint"
+        },
+        "offsets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Offset"
+          }
+        }
+      },
+      "required": [
+        "beat",
+        "point"
+      ]
+    },
+    "ResRef": {
+      "description": "A Resource DB reference: `@res:<kind>/<slug>`, `@res:<id>`, or a template glob `@res:<kind>/*`.\nThe compiler resolves it through the DB, never through file paths (04 §4).",
+      "type": "string"
+    }
+  }
+}

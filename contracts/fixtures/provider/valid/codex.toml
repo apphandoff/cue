@@ -1,0 +1,12 @@
+[provider]
+id      = "codex"
+kind    = "acp"
+command = "codex-acp"
+auth    = ["chatgpt", "openai-api-key"]
+roles   = ["main"]
+vision  = "image"
+models  = ["gpt-6-codex"]
+install_hint = "https://github.com/zed-industries/codex-acp"
+
+[limits]
+retry = { max = 3, backoff_ms = [500, 2000, 8000] }

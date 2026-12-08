@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CloneArgs",
+  "type": "object",
+  "properties": {
+    "template": {
+      "$ref": "#/$defs/TemplateRef"
+    },
+    "name": {
+      "type": "string"
+    },
+    "media": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MediaRef"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "template",
+    "name"
+  ],
+  "$defs": {
+    "TemplateRef": {
+      "description": "`@template:arthur`, `@template:arthur@3` or `@raw`.",
+      "type": "string"
+    },
+    "MediaRef": {
+      "description": "Media in the content-addressed blob store or the space's `media/` folder.",
+      "type": "string"
+    }
+  }
+}

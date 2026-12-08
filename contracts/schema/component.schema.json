@@ -1,0 +1,558 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ComponentDoc",
+  "description": "A validated component file.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "$ref": "#/$defs/Name"
+    },
+    "version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "origin": {
+      "$ref": "#/$defs/Origin"
+    },
+    "from": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Name"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "effect": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EffectMeta"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "slots": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SlotDecl"
+      }
+    },
+    "dials": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DialDecl"
+      }
+    },
+    "anchors": {
+      "$ref": "#/$defs/AnchorDecl"
+    },
+    "sides": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Side"
+      }
+    },
+    "looks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Name"
+      }
+    },
+    "speed": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Speed"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "layers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LayerDecl"
+      }
+    },
+    "has_camera": {
+      "type": "boolean",
+      "default": false
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "origin",
+    "slots",
+    "dials",
+    "anchors",
+    "layers"
+  ],
+  "$defs": {
+    "Name": {
+      "description": "A component, effect, archetype, look, material, light preset or curve name.",
+      "type": "string"
+    },
+    "Origin": {
+      "description": "Who authored the component.",
+      "type": "string",
+      "enum": [
+        "library",
+        "canvas",
+        "learned"
+      ]
+    },
+    "EffectMeta": {
+      "description": "The `effect` block of an effect manifest.",
+      "type": "object",
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/EffectCategory"
+        },
+        "use_when": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "category",
+        "use_when"
+      ]
+    },
+    "EffectCategory": {
+      "description": "Effect categories (07 §6).",
+      "type": "string",
+      "enum": [
+        "caption",
+        "emphasis",
+        "list",
+        "number",
+        "media",
+        "title"
+      ]
+    },
+    "SlotDecl": {
+      "description": "A declared slot.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SlotKind"
+        },
+        "optional": {
+          "type": "boolean",
+          "default": false
+        },
+        "min": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "per": {
+          "description": "`per=\"items\"`: one entry per entry of another list slot.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ]
+    },
+    "SlotKind": {
+      "description": "What a slot holds.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "text"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "number"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "A data series (`graph-line`).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "numbers"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "media"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "colour"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "`media|colour`: placeholder colour cards until media is set (07 §5).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "media-or-colour"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "path-set"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "part-set"
+            },
+            "parts": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Name"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "parts"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "node"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "list"
+            },
+            "of": {
+              "$ref": "#/$defs/SlotKind"
+            }
+          },
+          "required": [
+            "kind",
+            "of"
+          ]
+        }
+      ]
+    },
+    "DialDecl": {
+      "description": "A declared dial: typed, ranged, with a default (07 §2: out-of-range values clamp).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/DialKind"
+        },
+        "default": {
+          "$ref": "#/$defs/DialDefault"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "default"
+      ]
+    },
+    "DialKind": {
+      "description": "What a dial accepts.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "range"
+            },
+            "range": {
+              "$ref": "#/$defs/Range"
+            }
+          },
+          "required": [
+            "kind",
+            "range"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "token"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "enum"
+            },
+            "values": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "values"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "curve"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "Range": {
+      "description": "A numeric range `a..b` (dial ranges, mask levels). Units are kept as written.",
+      "type": "object",
+      "properties": {
+        "lo": {
+          "type": "number",
+          "format": "double"
+        },
+        "hi": {
+          "type": "number",
+          "format": "double"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "lo",
+        "hi"
+      ]
+    },
+    "DialDefault": {
+      "description": "A dial's default value.",
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "AnchorDecl": {
+      "description": "Where a component may attach.",
+      "type": "object",
+      "properties": {
+        "primary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Anchor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "allow": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "Anchor": {
+      "description": "A tracked anchor name from the index (02 §6) or a free zone (`zone:best`).",
+      "type": "string"
+    },
+    "Side": {
+      "description": "Which side of the subject matte a node composites on (01 §3, 07 §4).",
+      "type": "string",
+      "enum": [
+        "behind",
+        "front"
+      ]
+    },
+    "Speed": {
+      "description": "`fast` 0.75×, `default`, `slow` 1.35× (07 §2).",
+      "type": "string",
+      "enum": [
+        "fast",
+        "default",
+        "slow"
+      ]
+    },
+    "LayerDecl": {
+      "description": "One layer: its name, kind and source line. Layers are validated against the node schema;\ncue-doc instantiates them with slots and dials bound.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/NodeKind"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "repeat": {
+          "description": "Inside `repeat n=… stagger=…`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepeatDecl"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "line"
+      ]
+    },
+    "NodeKind": {
+      "description": "The closed set of node kinds. Nothing else can appear in a scene.",
+      "type": "string",
+      "enum": [
+        "matte",
+        "plate",
+        "prop",
+        "part",
+        "text",
+        "shape",
+        "group",
+        "camera",
+        "light",
+        "component",
+        "transition",
+        "fx",
+        "audio"
+      ]
+    },
+    "RepeatDecl": {
+      "description": "`repeat n=<expr> stagger=<expr> { layer … }`.",
+      "type": "object",
+      "properties": {
+        "n": {
+          "type": "string"
+        },
+        "stagger": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "n"
+      ]
+    }
+  }
+}

@@ -1,0 +1,12 @@
+[provider]
+id = "x"
+kind = "native"
+command = "x"
+endpoint = "https://api.example.com/v1"
+auth = ["api_key"]
+roles = ["main"]
+vision = "none"
+models = ["m"]
+
+[limits]
+retry = { max = 1, backoff_ms = [500] }

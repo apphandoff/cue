@@ -1,0 +1,319 @@
+//! `cargo xtask` — the build harness (11 §5).
+//!
+//! * `cargo xtask contracts [--check]` regenerates `contracts/` from `cue-contracts`, or fails
+//!   when the committed outputs drift from the Rust types.
+//! * `cargo xtask accept <phase>` runs a phase's automated acceptance suite against the real
+//!   crates and prints a pass/fail table for `STATE.md`.
+#![deny(clippy::todo, clippy::unimplemented)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::time::Instant;
+
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(name = "xtask", about = "cue build harness")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Regenerate the committed contract outputs (or verify them with --check).
+    Contracts {
+        #[arg(long)]
+        check: bool,
+    },
+    /// Run a phase's acceptance suite: p1, p2, …
+    Accept { phase: String },
+    /// Fail if any crate contains a stub marker (todo!, unimplemented!, "not implemented").
+    Lint,
+}
+
+fn root() -> PathBuf {
+    let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    here.parent().map_or(here.clone(), Path::to_path_buf)
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let ok = match cli.cmd {
+        Cmd::Contracts { check } => contracts(check),
+        Cmd::Accept { phase } => accept(&phase),
+        Cmd::Lint => lint().is_ok(),
+    };
+    if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+fn contracts(check: bool) -> bool {
+    let dir = root().join("contracts");
+    let files = match cue_contracts::export::generate() {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("contracts: generation failed: {e}");
+            return false;
+        }
+    };
+    if !check {
+        for (rel, body) in &files {
+            let p = dir.join(rel);
+            if let Some(parent) = p.parent()
+                && let Err(e) = fs::create_dir_all(parent)
+            {
+                eprintln!("contracts: {}: {e}", parent.display());
+                return false;
+            }
+            if let Err(e) = fs::write(&p, body) {
+                eprintln!("contracts: {}: {e}", p.display());
+                return false;
+            }
+        }
+        // remove generated files that no longer exist
+        for sub in ["schema", "catalog"] {
+            if let Ok(rd) = fs::read_dir(dir.join(sub)) {
+                for e in rd.flatten() {
+                    let rel = format!("{sub}/{}", e.file_name().to_string_lossy());
+                    if !files.contains_key(&rel) {
+                        let _ = fs::remove_file(e.path());
+                    }
+                }
+            }
+        }
+        println!("contracts: wrote {} files under contracts/", files.len());
+        return true;
+    }
+    let mut drift = 0;
+    for (rel, body) in &files {
+        let p = dir.join(rel);
+        match fs::read_to_string(&p) {
+            Ok(committed) if committed.replace("\r\n", "\n") == *body => {}
+            Ok(committed) => {
+                drift += 1;
+                eprintln!("contracts --check: {rel} drifted from the Rust types");
+                let diff = similar::TextDiff::from_lines(committed.as_str(), body.as_str());
+                for (i, line) in diff.unified_diff().context_radius(2).to_string().lines().enumerate() {
+                    if i >= 30 {
+                        eprintln!("  …");
+                        break;
+                    }
+                    eprintln!("  {line}");
+                }
+            }
+            Err(_) => {
+                drift += 1;
+                eprintln!("contracts --check: {rel} is missing (run `cargo xtask contracts`)");
+            }
+        }
+    }
+    for sub in ["schema", "catalog"] {
+        if let Ok(rd) = fs::read_dir(dir.join(sub)) {
+            for e in rd.flatten() {
+                let rel = format!("{sub}/{}", e.file_name().to_string_lossy());
+                if !files.contains_key(&rel) {
+                    drift += 1;
+                    eprintln!("contracts --check: {rel} is committed but no longer generated");
+                }
+            }
+        }
+    }
+    if drift == 0 {
+        println!("contracts --check: {} files match", files.len());
+        true
+    } else {
+        eprintln!("contracts --check: {drift} file(s) drifted; contract changes need an amendment (11 §5)");
+        false
+    }
+}
+
+const STUB_MARKERS: &[&str] = &["todo!(", "unimplemented!(", "panic!(\"not implemented", "not yet implemented"];
+
+fn lint() -> Result<(), ()> {
+    let mut bad = Vec::new();
+    let mut stack = vec![root().join("crates"), root().join("xtask").join("src")];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if p.file_name().is_some_and(|n| n != "target") {
+                    stack.push(p);
+                }
+            } else if p.extension().is_some_and(|x| x == "rs")
+                && let Ok(src) = fs::read_to_string(&p)
+            {
+                for (i, line) in src.lines().enumerate() {
+                    // the marker list itself is data, not a stub
+                    if line.contains("STUB_MARKERS") || line.trim_start().starts_with("const STUB") {
+                        continue;
+                    }
+                    if STUB_MARKERS.iter().any(|m| line.contains(m)) && !p.ends_with("xtask/src/main.rs") {
+                        bad.push(format!("{}:{}: {}", p.display(), i + 1, line.trim()));
+                    }
+                }
+            }
+        }
+    }
+    if bad.is_empty() {
+        println!("lint: no stub markers");
+        Ok(())
+    } else {
+        for b in &bad {
+            eprintln!("lint: stub marker: {b}");
+        }
+        Err(())
+    }
+}
+
+struct Step {
+    name: &'static str,
+    ok: bool,
+    detail: String,
+    secs: f64,
+}
+
+fn run(cmd: &mut Command) -> (bool, String) {
+    match cmd.output() {
+        Ok(o) => {
+            let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&o.stderr));
+            (o.status.success(), text)
+        }
+        Err(e) => (false, format!("could not start {:?}: {e}", cmd.get_program())),
+    }
+}
+
+fn cargo() -> Command {
+    let mut c = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    c.current_dir(root());
+    c
+}
+
+fn summarize_tests(out: &str) -> String {
+    let mut passed = 0u32;
+    let mut failed = 0u32;
+    for l in out.lines() {
+        if let Some(rest) = l.strip_prefix("test result: ") {
+            for part in rest.split(';') {
+                let part = part.trim();
+                let num = |s: &str| s.split_whitespace().next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+                if part.ends_with("passed") || part.starts_with("ok.") || part.starts_with("FAILED.") {
+                    let p = part.trim_start_matches("ok.").trim_start_matches("FAILED.").trim();
+                    if p.ends_with("passed") {
+                        passed += num(p);
+                    }
+                } else if part.ends_with("failed") {
+                    failed += num(part);
+                }
+            }
+        }
+    }
+    let first_fail: Vec<&str> =
+        out.lines().filter(|l| l.starts_with("test ") && l.ends_with("FAILED")).take(5).collect();
+    if first_fail.is_empty() {
+        format!("{passed} pass · {failed} fail")
+    } else {
+        format!("{passed} pass · {failed} fail · first: {}", first_fail.join(", "))
+    }
+}
+
+fn npm() -> Command {
+    // npm is a .cmd shim on Windows
+    if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "npm"]);
+        c
+    } else {
+        Command::new("npm")
+    }
+}
+
+fn ts_check() -> (bool, String) {
+    let dir = root().join("contracts").join("ts");
+    if !dir.join("node_modules").join("typescript").exists() {
+        let (ok, out) = run(npm().args(["install", "--no-audit", "--no-fund", "--silent"]).current_dir(&dir));
+        if !ok {
+            return (false, format!("npm install failed: {}", out.lines().last().unwrap_or_default()));
+        }
+    }
+    let (ok, out) = run(npm().args(["run", "--silent", "typecheck"]).current_dir(&dir));
+    let errors = out.lines().filter(|l| l.contains("error TS")).count();
+    if ok {
+        (true, "tsc --noEmit strict: 0 errors".into())
+    } else {
+        (
+            false,
+            format!(
+                "tsc: {errors} error(s); first: {}",
+                out.lines().find(|l| l.contains("error TS")).unwrap_or(out.lines().last().unwrap_or_default())
+            ),
+        )
+    }
+}
+
+fn accept(phase: &str) -> bool {
+    let started = Instant::now();
+    let mut steps: Vec<Step> = Vec::new();
+    let mut step = |name: &'static str, f: &mut dyn FnMut() -> (bool, String)| {
+        let t = Instant::now();
+        let (ok, detail) = f();
+        println!("[{}] {name}: {detail}", if ok { "pass" } else { "FAIL" });
+        steps.push(Step { name, ok, detail, secs: t.elapsed().as_secs_f64() });
+    };
+    match phase {
+        "p1" => {
+            step("stub lint", &mut || (lint().is_ok(), "todo!/unimplemented!/not-implemented markers".into()));
+            step("clippy -D warnings (cue-contracts, xtask)", &mut || {
+                let (ok, out) = run(cargo().args([
+                    "clippy",
+                    "-p",
+                    "cue-contracts",
+                    "-p",
+                    "xtask",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                ]));
+                let n = out.lines().filter(|l| l.starts_with("error") || l.starts_with("warning")).count();
+                (ok, if ok { "clean".into() } else { format!("{n} diagnostics") })
+            });
+            step("unit + golden + Run FSM property tests", &mut || {
+                let (ok, out) = run(cargo().args(["test", "-p", "cue-contracts", "--", "--test-threads=8"]));
+                (ok, summarize_tests(&out))
+            });
+            step("contracts --check", &mut || {
+                let ok = contracts(true);
+                (
+                    ok,
+                    if ok {
+                        "committed schemas, TS bindings and catalogs match".into()
+                    } else {
+                        "drift (see above)".into()
+                    },
+                )
+            });
+            step("TS bindings type-check", &mut ts_check);
+        }
+        other => {
+            let known = ["p2", "p3", "p4", "p5", "p6", "p7", "p8"];
+            let msg = if known.contains(&other) {
+                format!("phase {other} has no acceptance suite yet: its crates are not built (see STATE.md)")
+            } else {
+                format!("unknown phase {other:?}; phases are p1..p8")
+            };
+            step("phase", &mut || (false, msg.clone()));
+        }
+    }
+    let ok = steps.iter().all(|s| s.ok);
+    println!();
+    println!("accept {phase}: {} in {:.1}s", if ok { "PASS" } else { "FAIL" }, started.elapsed().as_secs_f64());
+    println!("| step | result | detail | time |");
+    println!("|---|---|---|---|");
+    for s in &steps {
+        println!("| {} | {} | {} | {:.1}s |", s.name, if s.ok { "pass" } else { "FAIL" }, s.detail, s.secs);
+    }
+    ok
+}

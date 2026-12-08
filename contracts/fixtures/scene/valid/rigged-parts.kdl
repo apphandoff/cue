@@ -1,0 +1,24 @@
+cue version=1 canvas="1080x1920" fps=30 template="arthur@3"
+
+timeline {
+    source "clip_a" media="blob:6934481d1e1fafb82dcd56cb29356a0e0a55b4c496e8e2d301493da4fc4c63c8" in="00:00:01.200" out="00:00:58.400"
+    cut grid="words" pacing="snappy"
+}
+
+beat "b11" archetype="illustration" {
+    camera "b11.cam" rig="tilt-settle" deg=6 drift="breath"
+    part "b11.head" set="@res:parts/calm-head" name="head_base" material="chalk-ink" z="subject"
+    part "b11.lid" set="@res:parts/calm-head" name="lid" material="chalk-ink" z="subject+0.01" {
+        hinge pivot="lid.hinge" angle=-38 curve="smart-overshoot" at="b11.word(2).stress"
+    }
+    part "b11.brain" set="@res:parts/calm-head" name="brain" material="chalk-ink" z="subject" {
+        float amp=0.015 freq=0.45
+    }
+    part "b11.cloud" set="@res:parts/calm-head" name="head_base" material="riso-blue" z="subject+0.02" {
+        mask_fill gradient="accent>paper" level="0..0.8" edge="cloud" curve="molten" at="b11.peak"
+    }
+    part "b11.split" set="@res:parts/blueprint-brain" name="brain" material="line-ink" z="subject+0.03" {
+        split_wipe axis="x" at=0.5 a="material:line-ink" b="accent" curve="glide"
+        snap_to_socket from="brain.tab" to="brain.socket" curve="snap-settle"
+    }
+}

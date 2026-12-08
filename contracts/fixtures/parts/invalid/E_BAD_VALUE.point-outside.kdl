@@ -1,0 +1,6 @@
+parts "x" version=1 {
+    part "a" z=0 texture="a" silhouette="a.png" {
+        pivot "hinge" at="1.4,0.2"
+    }
+    part "b" z=1 texture="b" silhouette="b.png"
+}

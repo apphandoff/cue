@@ -1,0 +1,3 @@
+technique "x" source="tut_1@00:01-00:05" {
+    motion "snaps"
+}

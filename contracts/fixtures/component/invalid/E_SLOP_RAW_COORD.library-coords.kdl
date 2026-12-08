@@ -1,0 +1,3 @@
+component "x" version=1 {
+    layer "t" text role="caption" slot="hello" x=0.3 zone="best"
+}

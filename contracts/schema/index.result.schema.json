@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "IndexResult",
+  "type": "object",
+  "properties": {
+    "job": {
+      "$ref": "#/$defs/JobId"
+    },
+    "eta_s": {
+      "type": "number",
+      "format": "double"
+    }
+  },
+  "required": [
+    "job",
+    "eta_s"
+  ],
+  "$defs": {
+    "JobId": {
+      "description": "A long job (render, index, canvas art).",
+      "type": "string"
+    }
+  }
+}

@@ -1,0 +1,211 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ProviderManifest",
+  "description": "A whole manifest.",
+  "type": "object",
+  "properties": {
+    "provider": {
+      "$ref": "#/$defs/ProviderSection"
+    },
+    "limits": {
+      "$ref": "#/$defs/Limits"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "provider",
+    "limits"
+  ],
+  "$defs": {
+    "ProviderSection": {
+      "description": "`[provider]`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ProviderId"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProviderKind"
+        },
+        "command": {
+          "description": "The CLI for `acp` providers.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "endpoint": {
+          "description": "The API base URL for `native` providers.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "auth": {
+          "description": "Auth methods, in the order setup offers them (ACP `authenticate` method ids or `api_key`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderRole"
+          }
+        },
+        "vision": {
+          "$ref": "#/$defs/Vision"
+        },
+        "models": {
+          "description": "Model ids are config, never code.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "default_model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default_eyes_model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default_eyes_effort": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Effort"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "install_hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "context_tokens": {
+          "description": "Context window of the default model in tokens (compaction thresholds, 03 §13).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "auth",
+        "roles",
+        "vision",
+        "models"
+      ]
+    },
+    "ProviderId": {
+      "description": "A provider id from a manifest (`antigravity`).",
+      "type": "string"
+    },
+    "ProviderKind": {
+      "description": "How cue reaches the provider.",
+      "oneOf": [
+        {
+          "description": "An agent CLI over the Agent Client Protocol (stdio).",
+          "type": "string",
+          "const": "acp"
+        },
+        {
+          "description": "cue's own loop against an OpenAI-compatible chat-completions API.",
+          "type": "string",
+          "const": "native"
+        }
+      ]
+    },
+    "ProviderRole": {
+      "description": "What a provider can serve.",
+      "type": "string",
+      "enum": [
+        "main",
+        "eyes",
+        "image"
+      ]
+    },
+    "Vision": {
+      "description": "What the provider's models can see.",
+      "type": "string",
+      "enum": [
+        "none",
+        "image",
+        "video"
+      ]
+    },
+    "Effort": {
+      "description": "Effort level for eyes calls.",
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "Limits": {
+      "description": "`[limits]`.",
+      "type": "object",
+      "properties": {
+        "eyes_concurrency": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 3
+        },
+        "retry": {
+          "$ref": "#/$defs/Retry"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "retry"
+      ]
+    },
+    "Retry": {
+      "description": "Retry policy.",
+      "type": "object",
+      "properties": {
+        "max": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "backoff_ms": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "max",
+        "backoff_ms"
+      ]
+    }
+  }
+}

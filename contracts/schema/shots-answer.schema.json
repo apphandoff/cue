@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ShotsAnswer",
+  "description": "Stage 7's JSON answer, schema-enforced.",
+  "type": "object",
+  "properties": {
+    "beats": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/BeatEyes"
+      }
+    },
+    "props": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PropSighting"
+      },
+      "default": []
+    },
+    "scene": {
+      "description": "≤ 12 words.",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "beats",
+    "scene"
+  ],
+  "$defs": {
+    "BeatEyes": {
+      "description": "Per-beat eyes notes.",
+      "type": "object",
+      "properties": {
+        "beat": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "gestures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Gesture"
+          },
+          "default": []
+        },
+        "expressions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "on_screen_text": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "beat"
+      ]
+    },
+    "BeatId": {
+      "description": "A beat: one thought, the universal key (00 invariant 4). `b07`, `b07a`.",
+      "type": "string"
+    },
+    "Gesture": {
+      "description": "A gesture seen on a word.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "beat": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "word": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "beat"
+      ]
+    },
+    "PropSighting": {
+      "description": "A prop held or shown, with a box on one named frame.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "beat": {
+          "$ref": "#/$defs/BeatId"
+        },
+        "frame_s": {
+          "type": "number",
+          "format": "double"
+        },
+        "rect": {
+          "description": "Normalised [x, y, w, h].",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 4,
+          "maxItems": 4
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "beat",
+        "frame_s",
+        "rect"
+      ]
+    }
+  }
+}

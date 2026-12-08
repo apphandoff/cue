@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TechniqueDoc",
+  "description": "A technique file holds one or more result specs.",
+  "type": "object",
+  "properties": {
+    "techniques": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Technique"
+      }
+    }
+  },
+  "required": [
+    "techniques"
+  ],
+  "$defs": {
+    "Technique": {
+      "description": "One result spec.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Name"
+        },
+        "source": {
+          "$ref": "#/$defs/TechniqueSource"
+        },
+        "sees": {
+          "description": "What the viewer sees.",
+          "type": "string"
+        },
+        "motion": {
+          "description": "How it moves, in measured terms.",
+          "type": "string"
+        },
+        "taught": {
+          "description": "The host-app recipe: recorded, never followed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verdict": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Verdict"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "sees",
+        "motion"
+      ]
+    },
+    "Name": {
+      "description": "A component, effect, archetype, look, material, light preset or curve name.",
+      "type": "string"
+    },
+    "TechniqueSource": {
+      "description": "Where in which tutorial the technique was taught: `tut_8f1a@03:12-05:40`.",
+      "type": "object",
+      "properties": {
+        "tutorial": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tutorial",
+        "from",
+        "to"
+      ]
+    },
+    "Verdict": {
+      "description": "The catalog-match verdict (08 §10 T5).",
+      "type": "string",
+      "enum": [
+        "native",
+        "composable",
+        "hack",
+        "out-of-scope"
+      ]
+    }
+  }
+}
