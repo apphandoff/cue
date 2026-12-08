@@ -23,6 +23,7 @@ unicode-script = "0.5"
 unicode-bidi = "0.3"
 png = "0.18"
 blake3 = "1.8"
+lz4_flex = { version = "0.11", default-features = false, features = ["safe-encode", "safe-decode", "std"] }
 toml.workspace = true
 
 [dev-dependencies]

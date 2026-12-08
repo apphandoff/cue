@@ -9,15 +9,25 @@ use std::path::Path;
 use std::time::Instant;
 
 use common::*;
+use cue_contracts::ids::ContentHash;
 use cue_contracts::ids::{MediaRef, ResRef};
 use cue_contracts::media::{CpuFrame, FrameDesc, PixelFormat};
 use cue_contracts::time::Ticks;
 use cue_core::compositor::{Engine, Media, load_png};
-use cue_core::solver::NoTracks;
+use cue_core::solver::{NoTracks, Tracks};
+use cue_core::tiles::InputIdentity;
 use cue_doc::compile::DocCompiler;
 use cue_doc::resolve::Ctx;
 
 struct FileMedia;
+
+impl InputIdentity for FileMedia {
+    fn media_identity(&self, _m: &MediaRef) -> Option<ContentHash> {
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/assets/footage/frame.png"))
+            .ok()
+            .map(|b| ContentHash::of(&b))
+    }
+}
 
 impl Media for FileMedia {
     fn footage(&self, _m: &MediaRef, _t: Ticks) -> Option<CpuFrame> {
@@ -66,6 +76,7 @@ fn two_renders_hash_identical_and_motion_is_alive() {
     let a = e.render(&ir, f, 270, 480, &FileMedia, &NoTracks).unwrap();
     let first = t0.elapsed();
     let t1 = Instant::now();
+    e.clear_tiles(); // a real second render, not a tile hit
     let b = e.render(&ir, f, 270, 480, &FileMedia, &NoTracks).unwrap();
     eprintln!("render 270x480: first {first:?}, warm {:?}", t1.elapsed());
     assert_eq!(a.hash, b.hash, "deterministic export: the same frame twice is bit-identical");
@@ -120,7 +131,12 @@ fn repeated_renders_are_bit_identical() {
     let mut e = engine();
     let ir = compile(&fixture("scene/valid/arthur-b07.kdl"));
     let f = b07_frame(&ir, 0.5);
-    let r: Vec<_> = (0..4).map(|_| e.render(&ir, f, 270, 480, &FileMedia, &NoTracks).unwrap()).collect();
+    let r: Vec<_> = (0..4)
+        .map(|_| {
+            e.clear_tiles();
+            e.render(&ir, f, 270, 480, &FileMedia, &NoTracks).unwrap()
+        })
+        .collect();
     for x in &r[1..] {
         let differ = r[0]
             .pixels
@@ -150,4 +166,52 @@ fn write_inspection_frames() {
         enc.set_depth(png::BitDepth::Eight);
         enc.write_header().unwrap().write_image_data(&fr.pixels.data).unwrap();
     }
+}
+
+/// The tile cache (01 §10): a frame renders once; the same frame again is a GPU-tier hit with
+/// identical pixels; a RAM tile survives the GPU tier being dropped; a disk tile survives the
+/// RAM tier; and an edit to one beat's node changes only that beat's frame keys.
+#[test]
+fn tile_cache_hits_and_edits_invalidate_only_their_beat() {
+    let mut e = engine();
+    let ir = compile(&fixture("scene/valid/arthur-b07.kdl"));
+    let f = b07_frame(&ir, 0.5);
+    e.tiles.keep_ram = true;
+    let dir = root().join("target/cue-tiles-test");
+    let _ = std::fs::remove_dir_all(&dir);
+    e.tiles.disk = Some(dir.clone());
+    let a = e.render(&ir, f, 270, 480, &FileMedia, &NoTracks).unwrap();
+    assert_eq!(e.tiles.stats.misses, 1);
+    let b = e.render(&ir, f, 270, 480, &FileMedia, &NoTracks).unwrap();
+    assert_eq!(e.tiles.stats.gpu_hits, 1, "second render of the same frame is a GPU tile");
+    assert_eq!(a.hash, b.hash);
+    e.tiles.clear_gpu(&mut e.pool);
+    let c = e.render(&ir, f, 270, 480, &FileMedia, &NoTracks).unwrap();
+    assert_eq!(e.tiles.stats.ram_hits, 1, "the RAM tier serves it once VRAM dropped it");
+    assert_eq!(a.hash, c.hash);
+    e.tiles.shrink_ram(0); // spill to disk
+    e.tiles.clear_gpu(&mut e.pool);
+    let d = e.render(&ir, f, 270, 480, &FileMedia, &NoTracks).unwrap();
+    assert_eq!(e.tiles.stats.disk_hits, 1, "the disk tier serves it once RAM spilled");
+    assert_eq!(a.hash, d.hash);
+    // an edit to one node of b07 (the keyword's size)
+    let src = fixture("scene/valid/arthur-b07.kdl");
+    assert!(src.contains("size=0.62"));
+    let ir2 = compile(&src.replace("size=0.62", "size=0.58"));
+    let fp = e.fingerprint.clone();
+    let tf = NoTracks.fingerprint();
+    let changed: Vec<i64> = (0..ir.frames)
+        .filter(|&i| {
+            cue_core::tiles::frame_key(&ir, i, 270, 480, &fp, &FileMedia, &tf)
+                != cue_core::tiles::frame_key(&ir2, i, 270, 480, &fp, &FileMedia, &tf)
+        })
+        .collect();
+    let tpf = ir.fps.ticks_per_frame();
+    let b07 = ir.beats.iter().find(|b| b.id.as_str() == "b07").unwrap().span;
+    let in_b07 = |i: i64| b07.contains(Ticks(i * tpf));
+    assert!(!changed.is_empty(), "the edit changes some frame keys");
+    assert!(changed.iter().all(|&i| in_b07(i)), "only b07's frames are invalidated");
+    let b07_frames = (0..ir.frames).filter(|&i| in_b07(i)).count();
+    assert_eq!(changed.len(), b07_frames, "every b07 frame is invalidated");
+    eprintln!("edit invalidated {} of {} frames (b07 only)", changed.len(), ir.frames);
 }

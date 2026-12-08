@@ -20,9 +20,11 @@ use crate::fonts::{FontLibrary, shape_line};
 use crate::gpu::{BufKey, BufLease, Gpu, GpuError, GpuPool, Lease, PoolKey};
 use crate::raster;
 use crate::solver::{CameraState, DEPTH_WARP, NodeState, Solver, Tracks, camera_distance};
+use crate::tiles::{FrameKey, InputIdentity, TileCache, TileFormat, frame_key};
 
-/// Footage, mattes and part textures: provided by `cue-media` and `cue-index`.
-pub trait Media {
+/// Footage, mattes and part textures: provided by `cue-media` and `cue-index`. Every media has
+/// an identity (`InputIdentity`) so the tile cache can key frames by their inputs.
+pub trait Media: InputIdentity {
     /// The source frame shown at source time `src_t`, RGBA8 straight alpha, sRGB.
     fn footage(&self, media: &MediaRef, src_t: Ticks) -> Option<CpuFrame>;
     /// The subject matte at `src_t`, R8 (02 stage 6).
@@ -86,8 +88,8 @@ pub struct Pending {
     nv12: bool,
     row: u32,
     size: u64,
-    readback: BufLease,
-    submission: wgpu::SubmissionIndex,
+    readback: Readback,
+    key: FrameKey,
     warnings: Vec<Diagnostic>,
     started: std::time::Instant,
     t_collect: std::time::Duration,
@@ -99,6 +101,15 @@ impl Pending {
     pub fn index(&self) -> i64 {
         self.index
     }
+}
+
+/// Where a pending frame's pixels come from.
+#[derive(Debug)]
+enum Readback {
+    /// A GPU readback in flight.
+    Gpu { buf: BufLease, submission: wgpu::SubmissionIndex },
+    /// A RAM/disk tile: no GPU work at all.
+    Ready(Vec<u8>),
 }
 
 /// Uniform slots are aligned to the device minimum (256 on every backend we run).
@@ -165,6 +176,10 @@ pub struct Engine {
     images: HashMap<ContentHash, (Lease, u32, u32)>,
     /// A 1×1 white R8 texture bound as the matte of cards without one.
     white: Lease,
+    /// The frame tile cache (01 §10).
+    pub tiles: TileCache,
+    /// Hash of everything in the engine that changes pixels: shaders, library, fonts, version.
+    pub fingerprint: ContentHash,
 }
 
 impl std::fmt::Debug for Engine {
@@ -323,6 +338,13 @@ fn rot(v: [f64; 3], rx: f64, ry: f64, rz: f64) -> [f64; 3] {
 }
 
 impl Engine {
+    /// Drop every cached frame tile from VRAM and RAM (a determinism re-render, a device
+    /// rebuild).
+    pub fn clear_tiles(&mut self) {
+        self.tiles.clear_gpu(&mut self.pool);
+        self.tiles.clear_ram();
+    }
+
     /// Create the engine. `library_dir` holds `curves/`, `fonts/` …
     pub fn new(library_dir: &Path) -> Result<Engine, EngineError> {
         let gpu = Gpu::new()?;
@@ -480,7 +502,10 @@ impl Engine {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(1), rows_per_image: Some(1) },
             wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
         );
+        let fingerprint = engine_fingerprint(library_dir);
         Ok(Engine {
+            tiles: TileCache::default(),
+            fingerprint,
             gpu,
             pool,
             lib: std::sync::Arc::new(lib),
@@ -651,6 +676,53 @@ impl Engine {
         let t_start = std::time::Instant::now();
         let tpf = ir.fps.ticks_per_frame();
         let t = Ticks(frame * tpf);
+        let key = frame_key(ir, frame, w, h, &self.fingerprint, media, &tracks.fingerprint());
+        let fmt = if nv12 { TileFormat::Nv12 } else { TileFormat::Rgba8 };
+        if let Some(out) = self.tiles.take_gpu(&key) {
+            let mut enc =
+                self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("cue.tile") });
+            let (rb, row, size, bufs) = self.record_readback(&mut enc, &out, w, h, nv12);
+            let submission = self.gpu.queue.submit([enc.finish()]);
+            rb.buffer.slice(..size).map_async(wgpu::MapMode::Read, |_| {});
+            for b in bufs {
+                self.pool.give_back_buffer(b);
+            }
+            self.tiles.put_gpu(key.clone(), out, &mut self.pool);
+            return Ok(Pending {
+                index: frame,
+                w,
+                h,
+                pts: t,
+                nv12,
+                row,
+                size,
+                readback: Readback::Gpu { buf: rb, submission },
+                key,
+                warnings: Vec::new(),
+                started: t_start,
+                t_collect: t_start.elapsed(),
+                t_record: t_start.elapsed(),
+            });
+        }
+        if let Some(data) = self.tiles.get_ram(&key, fmt) {
+            let size = data.len() as u64;
+            return Ok(Pending {
+                index: frame,
+                w,
+                h,
+                pts: t,
+                nv12,
+                row: w * 4,
+                size,
+                readback: Readback::Ready(data),
+                key,
+                warnings: Vec::new(),
+                started: t_start,
+                t_collect: t_start.elapsed(),
+                t_record: t_start.elapsed(),
+            });
+        }
+        self.tiles.miss();
         let aspect = f64::from(w) / f64::from(h);
         let lib = std::sync::Arc::clone(&self.lib);
         let solver = Solver { lib: &lib, aspect };
@@ -889,7 +961,7 @@ impl Engine {
         let mut enc =
             self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("cue.frame") });
         // one pooled uniform buffer per frame: card slots, then glue, then the NV12 dims
-        let slots = draws.len() as u64 + 2;
+        let slots = draws.len() as u64 + 1;
         let ubuf = self.pool.lease_buffer(
             &self.gpu.device,
             BufKey::new(slots * USTRIDE, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST),
@@ -978,7 +1050,6 @@ impl Engine {
         let goff = slot * USTRIDE;
         let gb = bytemuck::bytes_of(&gu);
         ubytes[goff as usize..goff as usize + gb.len()].copy_from_slice(gb);
-        slot += 1;
         let gbg = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.glue_bgl,
@@ -1016,16 +1087,60 @@ impl Engine {
             pass.set_bind_group(0, &gbg, &[]);
             pass.draw(0..3, 0..1);
         }
-        // readback (RGBA8 rows, or the packed NV12 planes from the output-transform pass)
-        let mut sbuf_lease = None;
-        let (rb, row, size) = if nv12 {
+        let (rb, row, size, rbufs) = self.record_readback(&mut enc, &out, w, h, nv12);
+        let t_record = t_start.elapsed();
+        self.gpu.queue.write_buffer(&ubuf.buffer, 0, &ubytes);
+        let submission = self.gpu.queue.submit([conv.finish(), enc.finish()]);
+        rb.buffer.slice(..size).map_async(wgpu::MapMode::Read, |_| {});
+        // every resource below is only touched again through the queue, which orders it after
+        // this submission, so the leases go back now and the next frame can reuse them
+        for (l, _, _) in temps {
+            self.pool.give_back(l);
+        }
+        self.pool.give_back(hdr);
+        self.tiles.put_gpu(key.clone(), out, &mut self.pool);
+        self.pool.give_back_buffer(ubuf);
+        for b in fbufs.into_iter().chain(rbufs) {
+            self.pool.give_back_buffer(b);
+        }
+        Ok(Pending {
+            index: frame,
+            w,
+            h,
+            pts: t,
+            nv12,
+            row,
+            size,
+            readback: Readback::Gpu { buf: rb, submission },
+            key,
+            warnings,
+            started: t_start,
+            t_collect,
+            t_record,
+        })
+    }
+
+    /// Record the readback of a glued output texture: RGBA8 rows, or the packed NV12 planes of
+    /// the output transform. Returns the readback buffer, its row pitch and size, and the
+    /// buffers to return to the pool after submission.
+    fn record_readback(
+        &mut self,
+        enc: &mut wgpu::CommandEncoder,
+        out: &Lease,
+        w: u32,
+        h: u32,
+        nv12: bool,
+    ) -> (BufLease, u32, u64, Vec<BufLease>) {
+        if nv12 {
             let total = u64::from(w) * u64::from(h) * 3 / 2;
             let y_words = (u64::from(w) * u64::from(h) / 4) as u32;
             let total_words = (total / 4) as u32;
             let dims: [u32; 4] = [w, h, y_words, total_words];
-            let doff = slot * USTRIDE;
-            let db = bytemuck::bytes_of(&dims);
-            ubytes[doff as usize..doff as usize + db.len()].copy_from_slice(db);
+            let ubuf = self.pool.lease_buffer(
+                &self.gpu.device,
+                BufKey::new(256, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST),
+            );
+            self.gpu.queue.write_buffer(&ubuf.buffer, 0, bytemuck::bytes_of(&dims));
             let sbuf = self.pool.lease_buffer(
                 &self.gpu.device,
                 BufKey::new(total, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC),
@@ -1038,8 +1153,8 @@ impl Engine {
                         binding: 0,
                         resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                             buffer: &ubuf.buffer,
-                            offset: doff,
-                            size: wgpu::BufferSize::new(db.len() as u64),
+                            offset: 0,
+                            size: wgpu::BufferSize::new(16),
                         }),
                     },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&out.view) },
@@ -1067,8 +1182,7 @@ impl Engine {
                 BufKey::new(total, wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ),
             );
             enc.copy_buffer_to_buffer(&sbuf.buffer, 0, &rb.buffer, 0, total);
-            sbuf_lease = Some(sbuf);
-            (rb, 0u32, total)
+            (rb, 0, total, vec![ubuf, sbuf])
         } else {
             let row = (w * 4).div_ceil(256) * 256;
             let size = u64::from(row) * u64::from(h);
@@ -1093,68 +1207,46 @@ impl Engine {
                 },
                 wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             );
-            (rb, row, size)
-        };
-        let t_record = t_start.elapsed();
-        self.gpu.queue.write_buffer(&ubuf.buffer, 0, &ubytes);
-        let submission = self.gpu.queue.submit([conv.finish(), enc.finish()]);
-        rb.buffer.slice(..size).map_async(wgpu::MapMode::Read, |_| {});
-        // every resource below is only touched again through the queue, which orders it after
-        // this submission, so the leases go back now and the next frame can reuse them
-        for (l, _, _) in temps {
-            self.pool.give_back(l);
+            (rb, row, size, Vec::new())
         }
-        self.pool.give_back(hdr);
-        self.pool.give_back(out);
-        self.pool.give_back_buffer(ubuf);
-        for b in fbufs {
-            self.pool.give_back_buffer(b);
-        }
-        if let Some(sb) = sbuf_lease {
-            self.pool.give_back_buffer(sb);
-        }
-        Ok(Pending {
-            index: frame,
-            w,
-            h,
-            pts: t,
-            nv12,
-            row,
-            size,
-            readback: rb,
-            submission,
-            warnings,
-            started: t_start,
-            t_collect,
-            t_record,
-        })
     }
 
     /// Wait for a submitted frame, read it back and hash it.
     pub fn collect(&mut self, p: Pending) -> Result<Frame, EngineError> {
         let prof = std::env::var_os("CUE_PROFILE").is_some();
         let t_wait = std::time::Instant::now();
-        self.gpu
-            .device
-            .poll(wgpu::PollType::Wait { submission_index: Some(p.submission.clone()), timeout: None })
-            .map_err(|e| EngineError::Gpu(GpuError::Readback(e.to_string())))?;
-        let waited = t_wait.elapsed();
         let (w, h, row, size) = (p.w, p.h, p.row, p.size);
-        let mut data = Vec::with_capacity(size as usize);
-        {
-            let slice = p.readback.buffer.slice(..size);
-            let mapped = slice.get_mapped_range().map_err(|e| EngineError::Gpu(GpuError::Readback(e.to_string())))?;
-            if p.nv12 {
-                data.extend_from_slice(&mapped[..size as usize]);
-            } else {
-                for y in 0..h {
-                    let s = (y * row) as usize;
-                    data.extend_from_slice(&mapped[s..s + (w * 4) as usize]);
+        let fmt = if p.nv12 { TileFormat::Nv12 } else { TileFormat::Rgba8 };
+        let (data, waited) = match p.readback {
+            Readback::Ready(data) => (data, t_wait.elapsed()),
+            Readback::Gpu { buf, submission } => {
+                self.gpu
+                    .device
+                    .poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None })
+                    .map_err(|e| EngineError::Gpu(GpuError::Readback(e.to_string())))?;
+                let waited = t_wait.elapsed();
+                let mut data = Vec::with_capacity(size as usize);
+                {
+                    let slice = buf.buffer.slice(..size);
+                    let mapped =
+                        slice.get_mapped_range().map_err(|e| EngineError::Gpu(GpuError::Readback(e.to_string())))?;
+                    if p.nv12 {
+                        data.extend_from_slice(&mapped[..size as usize]);
+                    } else {
+                        for y in 0..h {
+                            let s = (y * row) as usize;
+                            data.extend_from_slice(&mapped[s..s + (w * 4) as usize]);
+                        }
+                    }
                 }
+                buf.buffer.unmap();
+                self.pool.give_back_buffer(buf);
+                if self.tiles.keep_ram {
+                    self.tiles.put_ram(p.key.clone(), fmt, &data);
+                }
+                (data, waited)
             }
-        }
-        p.readback.buffer.unmap();
-        self.pool.give_back_buffer(p.readback);
+        };
         let copied = t_wait.elapsed();
         let hash = FrameHash::of(&data);
         if prof {
@@ -1423,6 +1515,12 @@ impl Engine {
 /// A `Media` that holds one footage frame (stills).
 struct OneFrame(CpuFrame);
 
+impl InputIdentity for OneFrame {
+    fn media_identity(&self, _m: &MediaRef) -> Option<ContentHash> {
+        Some(ContentHash::of(&self.0.data))
+    }
+}
+
 impl Media for OneFrame {
     fn footage(&self, _m: &MediaRef, _t: Ticks) -> Option<CpuFrame> {
         Some(self.0.clone())
@@ -1573,6 +1671,41 @@ fn card_uniform(d: &CardDraw, cam: &CameraState, aspect: f64, w: u32, h: u32) ->
     v[11] = [d.boil as f32, d.seed as f32, 0.0, 0.0];
     v[12] = [w as f32, h as f32, (d.seed & 0xffff) as f32, d.glow as f32];
     Some(CardU { clip, world, v })
+}
+
+/// Hash of everything in the engine that changes pixels: the crate version, the shaders and
+/// every file of the library (curves, looks, lights, fonts).
+fn engine_fingerprint(library_dir: &Path) -> ContentHash {
+    fn walk(dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let mut es: Vec<_> = rd.filter_map(Result::ok).map(|e| e.path()).collect();
+        es.sort();
+        for p in es {
+            if p.is_dir() {
+                walk(&p, out);
+            } else if let Ok(b) = std::fs::read(&p) {
+                out.push((p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), b));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(library_dir, &mut files);
+    let mut h = blake3::Hasher::new();
+    h.update(env!("CARGO_PKG_VERSION").as_bytes());
+    for src in [
+        include_str!("shaders/card.wgsl"),
+        include_str!("shaders/glue.wgsl"),
+        include_str!("shaders/nv12.wgsl"),
+        include_str!("shaders/yuv.wgsl"),
+    ] {
+        h.update(src.as_bytes());
+    }
+    for (name, bytes) in files {
+        h.update(name.as_bytes());
+        h.update(&(bytes.len() as u64).to_le_bytes());
+        h.update(&bytes);
+    }
+    ContentHash::of(h.finalize().as_bytes())
 }
 
 thread_local! {

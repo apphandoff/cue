@@ -9,16 +9,17 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::Instant;
 
 use cue_contracts::doc::node::Lane;
-use cue_contracts::ids::{MediaRef, ResRef};
+use cue_contracts::ids::{ContentHash, MediaRef, ResRef};
 use cue_contracts::media::{CpuFrame, EncodeSettings, RateControl, VideoCodec};
 use cue_contracts::time::Ticks;
 use cue_contracts::traits::{EncodeReport, MediaError};
 use cue_core::compositor::{Engine, Frame, Media, Pending, load_png};
 use cue_core::solver::Tracks;
+use cue_core::tiles::InputIdentity;
 use cue_doc::ir::Ir;
 
 use crate::audio::{MixSettings, RATE, Stereo, integrated_lufs, master, mix, true_peak_db};
-use crate::ff::{Mp4Writer, VideoReader, read_audio};
+use crate::ff::{Mp4Writer, RawPacket, VideoReader, read_audio};
 
 /// Resolves media refs and resources to files (the blob store and the Resource DB own this).
 pub trait Locator: Send + Sync {
@@ -26,6 +27,21 @@ pub trait Locator: Send + Sync {
     fn part_dir(&self, set: &ResRef) -> Option<PathBuf>;
     /// The subject matte for a media at a source time (index stage 6), R8.
     fn matte(&self, m: &MediaRef, src_t: Ticks) -> Option<CpuFrame>;
+    /// The media's identity: its content hash (blob refs carry it; the index records it for
+    /// space media). The tile cache keys frames by it.
+    fn identity(&self, m: &MediaRef) -> Option<ContentHash>;
+}
+
+/// A file identity without reading the file: a `blob:` ref is its own content hash; a space file
+/// is identified by `(path, length, mtime)` until the index has hashed its content.
+#[must_use]
+pub fn file_identity(m: &MediaRef, path: &Path) -> Option<ContentHash> {
+    if let Some(h) = m.as_str().strip_prefix("blob:") {
+        return Some(ContentHash::of(h.as_bytes()));
+    }
+    let md = std::fs::metadata(path).ok()?;
+    let mt = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    Some(ContentHash::of(format!("{}|{}|{mt}", path.display(), md.len()).as_bytes()))
 }
 
 /// `Media` for the compositor, backed by real decoders (one per media file).
@@ -44,6 +60,12 @@ impl<'l> FileSource<'l> {
     #[must_use]
     pub fn new(locator: &'l dyn Locator) -> Self {
         Self { locator, readers: Mutex::new(BTreeMap::new()) }
+    }
+}
+
+impl InputIdentity for FileSource<'_> {
+    fn media_identity(&self, m: &MediaRef) -> Option<ContentHash> {
+        self.locator.identity(m)
     }
 }
 
@@ -190,6 +212,12 @@ impl<'l> DecodeRing<'l> {
     }
 }
 
+impl InputIdentity for DecodeRing<'_> {
+    fn media_identity(&self, m: &MediaRef) -> Option<ContentHash> {
+        self.direct.media_identity(m)
+    }
+}
+
 impl Media for DecodeRing<'_> {
     fn footage(&self, m: &MediaRef, src_t: Ticks) -> Option<CpuFrame> {
         self.take_ring(m, src_t).or_else(|| self.direct.footage(m, src_t))
@@ -204,7 +232,17 @@ impl Media for DecodeRing<'_> {
 
 /// One unit of work for the encoder thread.
 enum EncodeMsg {
-    Video { frame: CpuFrame, idr: bool, index: i64 },
+    Video {
+        frame: CpuFrame,
+        idr: bool,
+        index: i64,
+    },
+    /// Stream-copy a cached closed GOP covering output frames `first..first+frames`.
+    Splice {
+        packets: Vec<RawPacket>,
+        first: i64,
+        frames: u32,
+    },
 }
 
 /// Lay a lane's source audio onto the output timeline through the cut (voice follows its
@@ -302,12 +340,73 @@ pub fn programme_audio(ir: &Ir, locator: &dyn Locator, mix_set: &MixSettings) ->
     Ok(Programme { audio, lufs, true_peak_db: tp })
 }
 
+/// What an export did, beyond the contract's report.
+#[derive(Debug, Clone)]
+pub struct ExportOutcome {
+    pub report: EncodeReport,
+    /// The determinism record: every frame's hash, in order.
+    pub hashes: Vec<String>,
+    /// Frames rendered and encoded this time.
+    pub rendered: u32,
+    /// Frames stream-copied from the encoded-GOP cache.
+    pub spliced: u32,
+}
+
+/// The encoded-GOP cache (01 §10): a closed GOP's packets and frame hashes, keyed by the frame
+/// keys of its frames and everything that shapes the bitstream (settings, encoder, driver). A
+/// re-export after a one-beat change re-renders only the GOPs that beat touches and splices
+/// the rest at their IDR boundaries.
+#[derive(Debug, Clone)]
+pub struct GopCache {
+    pub dir: PathBuf,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct GopEntry {
+    hashes: Vec<String>,
+    packets: Vec<RawPacket>,
+    lens: Vec<usize>,
+}
+
+impl GopCache {
+    fn key(settings: &EncodeSettings, encoder: &str, driver: &str, keys: &[ContentHash]) -> ContentHash {
+        let mut h = blake3::Hasher::new();
+        h.update(format!("{settings:?}|{encoder}|{driver}").as_bytes());
+        for k in keys {
+            h.update(k.as_str().as_bytes());
+        }
+        ContentHash::of(h.finalize().as_bytes())
+    }
+
+    fn load(&self, key: &ContentHash) -> Option<(Vec<String>, Vec<RawPacket>)> {
+        let meta = std::fs::read(self.dir.join(format!("{key}.json"))).ok()?;
+        let bin = std::fs::read(self.dir.join(format!("{key}.bin"))).ok()?;
+        let mut e: GopEntry = serde_json::from_slice(&meta).ok()?;
+        let mut at = 0usize;
+        for (p, n) in e.packets.iter_mut().zip(&e.lens) {
+            p.data = bin.get(at..at + n)?.to_vec();
+            at += n;
+        }
+        (at == bin.len()).then_some((e.hashes, e.packets))
+    }
+
+    fn store(&self, key: &ContentHash, hashes: Vec<String>, packets: Vec<RawPacket>) -> Result<(), MediaError> {
+        std::fs::create_dir_all(&self.dir).map_err(err)?;
+        let lens = packets.iter().map(|p| p.data.len()).collect();
+        let bin: Vec<u8> = packets.iter().flat_map(|p| p.data.iter().copied()).collect();
+        let meta = serde_json::to_vec(&GopEntry { hashes, packets, lens }).map_err(err)?;
+        // the payload first, the index last: a torn write is a miss, never a corrupt splice
+        std::fs::write(self.dir.join(format!("{key}.bin")), bin).map_err(err)?;
+        std::fs::write(self.dir.join(format!("{key}.json")), meta).map_err(err)
+    }
+}
+
+fn err(e: impl std::fmt::Display) -> MediaError {
+    MediaError::Io(e.to_string())
+}
+
 /// Render and encode a whole IR. Returns the report and the hash of every rendered frame (the
 /// determinism record: two exports compare frame hashes, not container bytes).
-///
-/// Four stages overlap (01 §10): the decode ring reads ahead, the GPU renders frame N+1 while
-/// frame N is read back, the encoder thread encodes frame N−1, and the programme audio is mixed
-/// and mastered on its own thread, joining the encode as soon as it is ready.
 pub fn export(
     ir: &Ir,
     engine: &mut Engine,
@@ -317,6 +416,26 @@ pub fn export(
     size: Option<(u32, u32)>,
     mix_set: &MixSettings,
 ) -> Result<(EncodeReport, Vec<String>), MediaError> {
+    export_with(ir, engine, locator, tracks, out, size, mix_set, None).map(|o| (o.report, o.hashes))
+}
+
+/// [`export`] with an encoded-GOP cache.
+///
+/// Four stages overlap (01 §10): the decode ring reads ahead, the GPU renders frame N+1 while
+/// frame N is read back, the encoder thread encodes frame N−1, and the programme audio is mixed
+/// and mastered on its own thread, joining the encode as soon as it is ready. GOPs whose frames
+/// are all unchanged since a cached export are stream-copied instead of rendered.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn export_with(
+    ir: &Ir,
+    engine: &mut Engine,
+    locator: &dyn Locator,
+    tracks: &dyn Tracks,
+    out: &Path,
+    size: Option<(u32, u32)>,
+    mix_set: &MixSettings,
+    gop_cache: Option<&GopCache>,
+) -> Result<ExportOutcome, MediaError> {
     let started = Instant::now();
     let prof = std::env::var_os("CUE_PROFILE").is_some();
     let (w, h) = size.unwrap_or((ir.canvas[0], ir.canvas[1]));
@@ -325,10 +444,16 @@ pub fn export(
     settings.height = h;
     let with_audio = ir.audio.iter().any(|a| locator.media(&a.media).is_some());
     let spf = (f64::from(RATE) / ir.fps.as_f64()) as usize;
-    let gop = i64::from(settings.gop);
-    let plan = footage_plan(ir);
-    let (hashes, enc_result, prog) = std::thread::scope(|scope| -> Result<_, MediaError> {
-        let ring = DecodeRing::start(scope, locator, plan, EXPORT_RING);
+    let gop = i64::from(settings.gop.max(1));
+    let n_gops = (ir.frames + gop - 1) / gop;
+    // frame keys: what the tile cache and the GOP cache agree a frame is
+    let ids = FileSource::new(locator);
+    let tracks_fp = tracks.fingerprint();
+    let fkeys: Vec<ContentHash> = (0..ir.frames)
+        .map(|f| cue_core::tiles::frame_key(ir, f, w, h, &engine.fingerprint, &ids, &tracks_fp))
+        .collect();
+    let driver = format!("{}|{}", engine.gpu.info.name, engine.gpu.info.driver_info);
+    let (outcome_hashes, enc_result, prog, rendered, spliced) = std::thread::scope(|scope| -> Result<_, MediaError> {
         let (atx, arx) = sync_channel::<Result<Programme, MediaError>>(1);
         let audio_job = scope.spawn(move || {
             let t = Instant::now();
@@ -340,15 +465,22 @@ pub fn export(
             p
         });
         let (etx, erx) = sync_channel::<EncodeMsg>(2);
+        let (btx, brx) = sync_channel::<String>(1);
         let settings_ref = &settings;
-        let encoder = scope.spawn(move || -> Result<(u32, String), MediaError> {
+        let record = gop_cache.is_some();
+        let encoder = scope.spawn(move || -> Result<(u32, String, Vec<RawPacket>), MediaError> {
             let t_open = Instant::now();
             let mut writer = Mp4Writer::create(out, settings_ref, with_audio)?;
+            if record {
+                writer.record = Some(Vec::new());
+            }
+            let _ = btx.send(writer.backend.clone());
             if prof {
                 eprintln!("cue.encode: open {:?}", t_open.elapsed());
             }
             let mut audio: Option<Stereo> = None;
             let mut audio_upto = 0usize; // output frames whose audio is pushed
+            let mut total = 0usize;
             let push_audio = |writer: &mut Mp4Writer, a: &Stereo, from: usize, to: usize| -> Result<(), MediaError> {
                 let a0 = (from * spf * 2).min(a.s.len());
                 let a1 = (to * spf * 2).min(a.s.len());
@@ -356,23 +488,37 @@ pub fn export(
             };
             let (mut busy, mut idle, mut n) = (std::time::Duration::ZERO, std::time::Duration::ZERO, 0u32);
             let mut t0 = Instant::now();
-            while let Ok(EncodeMsg::Video { frame, idr, index }) = erx.recv() {
+            while let Ok(msg) = erx.recv() {
                 idle += t0.elapsed();
                 let t1 = Instant::now();
-                writer.push_nv12(&frame, idr)?;
+                let upto = match msg {
+                    EncodeMsg::Video { frame, idr, index } => {
+                        writer.push_nv12_at(&frame, idr, index)?;
+                        n += 1;
+                        index as usize + 1
+                    }
+                    EncodeMsg::Splice { packets, first, frames } => {
+                        writer.push_encoded(packets);
+                        writer.count_spliced(frames);
+                        first as usize + frames as usize
+                    }
+                };
+                total = total.max(upto);
                 if with_audio {
                     if audio.is_none()
                         && let Ok(p) = arx.try_recv()
                     {
                         audio = Some(p?.audio);
                     }
-                    if let Some(a) = &audio {
-                        push_audio(&mut writer, a, audio_upto, index as usize + 1)?;
-                        audio_upto = index as usize + 1;
+                    // audio follows output order; frames arrive in order, so `upto` only grows
+                    if let Some(a) = &audio
+                        && upto > audio_upto
+                    {
+                        push_audio(&mut writer, a, audio_upto, upto)?;
+                        audio_upto = upto;
                     }
                 }
                 busy += t1.elapsed();
-                n += 1;
                 t0 = Instant::now();
             }
             if with_audio {
@@ -381,25 +527,77 @@ pub fn export(
                     audio = Some(p?.audio);
                 }
                 if let Some(a) = &audio {
-                    push_audio(&mut writer, a, audio_upto, n as usize)?;
+                    push_audio(&mut writer, a, audio_upto, total)?;
                 }
             }
             if prof && n > 0 {
                 eprintln!("cue.encode: {:?}/frame busy · {:?}/frame waiting for frames", busy / n, idle / n);
             }
-            writer.finish()
+            writer.finish_recorded()
         });
-        let mut hashes = Vec::with_capacity(ir.frames as usize);
-        let send = |fr: Frame, hashes: &mut Vec<String>| -> bool {
-            hashes.push(fr.hash.to_string());
+        // the encoder backend shapes the bitstream: wait for it before trusting the cache
+        let backend = brx.recv().ok();
+        // which GOPs splice from the cache
+        let mut cached: BTreeMap<i64, (Vec<String>, Vec<RawPacket>)> = BTreeMap::new();
+        let mut gkeys = Vec::with_capacity(n_gops as usize);
+        for g in 0..n_gops {
+            let (a, b) = ((g * gop) as usize, ((g + 1) * gop).min(ir.frames) as usize);
+            let k = GopCache::key(&settings, backend.as_deref().unwrap_or("?"), &driver, &fkeys[a..b]);
+            if let (Some(c), Some(_)) = (gop_cache, &backend)
+                && let Some(entry) = c.load(&k)
+                && entry.0.len() == b - a
+            {
+                cached.insert(g, entry);
+            }
+            gkeys.push(k);
+        }
+        let to_render = |f: i64| !cached.contains_key(&(f / gop));
+        let plan: Vec<(MediaRef, Ticks)> =
+            footage_plan(ir).into_iter().enumerate().filter(|(f, _)| to_render(*f as i64)).map(|(_, x)| x).collect();
+        let ring = DecodeRing::start(scope, locator, plan, EXPORT_RING);
+        let mut hashes: Vec<Option<String>> = vec![None; ir.frames as usize];
+        let send = |fr: Frame, hashes: &mut Vec<Option<String>>| -> bool {
             let index = fr.index;
+            if let Some(slot) = hashes.get_mut(index as usize) {
+                *slot = Some(fr.hash.to_string());
+            }
             let mut frame = fr.pixels;
             frame.desc.format = cue_contracts::media::PixelFormat::Nv12;
             etx.send(EncodeMsg::Video { frame, idr: index % gop == 0, index }).is_ok()
         };
         let mut in_flight: Option<Pending> = None;
         let mut render_err = None;
-        for f in 0..ir.frames {
+        let (mut rendered, mut spliced) = (0u32, 0u32);
+        let mut f = 0i64;
+        while f < ir.frames {
+            if let Some((hs, pkts)) = cached.get(&(f / gop)) {
+                // flush the pipeline so frames reach the encoder in order
+                if let Some(prev) = in_flight.take() {
+                    match engine.collect(prev) {
+                        Ok(fr) => {
+                            if !send(fr, &mut hashes) {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            render_err = Some(MediaError::Encode(e.to_string()));
+                            break;
+                        }
+                    }
+                }
+                for (i, hsh) in hs.iter().enumerate() {
+                    if let Some(slot) = hashes.get_mut(f as usize + i) {
+                        *slot = Some(hsh.clone());
+                    }
+                }
+                let frames = hs.len() as u32;
+                if etx.send(EncodeMsg::Splice { packets: pkts.clone(), first: f, frames }).is_err() {
+                    break;
+                }
+                spliced += frames;
+                f += i64::from(frames);
+                continue;
+            }
             let next = match engine.submit_nv12(ir, f, w, h, &ring, tracks) {
                 Ok(p) => p,
                 Err(e) => {
@@ -407,6 +605,7 @@ pub fn export(
                     break;
                 }
             };
+            rendered += 1;
             if let Some(prev) = in_flight.replace(next) {
                 match engine.collect(prev) {
                     Ok(fr) => {
@@ -420,6 +619,7 @@ pub fn export(
                     }
                 }
             }
+            f += 1;
         }
         if render_err.is_none()
             && let Some(last) = in_flight.take()
@@ -437,16 +637,35 @@ pub fn export(
         if let Some(e) = render_err {
             return Err(e);
         }
-        Ok((hashes, enc, prog))
+        let hashes: Vec<String> = hashes.into_iter().map(Option::unwrap_or_default).collect();
+        // store the GOPs rendered this time
+        if let (Some(c), Ok((_, _, recorded))) = (gop_cache, &enc) {
+            let mut by_gop: BTreeMap<i64, Vec<RawPacket>> = BTreeMap::new();
+            for p in recorded {
+                by_gop.entry(p.pts / gop).or_default().push(p.clone());
+            }
+            for (g, pkts) in by_gop {
+                if cached.contains_key(&g) {
+                    continue;
+                }
+                let (a, b) = ((g * gop) as usize, ((g + 1) * gop).min(ir.frames) as usize);
+                if let (Some(k), Some(hs)) = (gkeys.get(g as usize), hashes.get(a..b))
+                    && pkts.first().is_some_and(|p| p.key)
+                {
+                    c.store(k, hs.to_vec(), pkts)?;
+                }
+            }
+        }
+        Ok((hashes, enc, prog, rendered, spliced))
     })?;
-    let (frames, backend) = enc_result?;
+    let (frames, backend, _) = enc_result?;
     let prog = prog?;
     if prof {
-        eprintln!("cue.export: total {:?}", started.elapsed());
+        eprintln!("cue.export: total {:?} · rendered {rendered} · spliced {spliced}", started.elapsed());
     }
     let bytes = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
-    Ok((
-        EncodeReport {
+    Ok(ExportOutcome {
+        report: EncodeReport {
             path: out.display().to_string(),
             bytes,
             frames,
@@ -455,6 +674,8 @@ pub fn export(
             loudness_lufs: if prog.lufs.is_finite() { prog.lufs } else { -70.0 },
             true_peak_db: prog.true_peak_db,
         },
-        hashes,
-    ))
+        hashes: outcome_hashes,
+        rendered,
+        spliced,
+    })
 }

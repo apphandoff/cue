@@ -15,6 +15,8 @@ use crate::noise::fbm1;
 pub trait Tracks {
     /// Centre of the anchor's box at source time `src_t`, or `None` when absent.
     fn at(&self, anchor: &str, src_t: Ticks) -> Option<[f64; 2]>;
+    /// Identity of the tracking data (a tile-cache key input, 01 §10).
+    fn fingerprint(&self) -> cue_contracts::ids::ContentHash;
 }
 
 /// No tracking data: anchors fall back to their zone or the frame centre.
@@ -24,6 +26,9 @@ pub struct NoTracks;
 impl Tracks for NoTracks {
     fn at(&self, _anchor: &str, _src_t: Ticks) -> Option<[f64; 2]> {
         None
+    }
+    fn fingerprint(&self) -> cue_contracts::ids::ContentHash {
+        cue_contracts::ids::ContentHash::of(b"cue.tracks.none")
     }
 }
 

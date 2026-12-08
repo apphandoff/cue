@@ -365,6 +365,16 @@ pub fn read_audio(path: &Path) -> Result<Stereo, MediaError> {
     Ok(out)
 }
 
+/// One encoded video packet, in the encoder's time base (frame units).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RawPacket {
+    pub pts: i64,
+    pub dts: i64,
+    pub key: bool,
+    #[serde(skip)]
+    pub data: Vec<u8>,
+}
+
 /// The hardware encoders tried in order, then the MediaFoundation fallback.
 pub const H264_ENCODERS: [&str; 4] = ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf"];
 
@@ -382,6 +392,10 @@ pub struct Mp4Writer {
     apts: i64,
     abuf: Vec<f32>,
     pub backend: String,
+    /// When set, every encoded video packet is also kept here (the GOP splice cache).
+    pub record: Option<Vec<RawPacket>>,
+    /// Stream-copied packets waiting for the encoder's output to pass their dts.
+    copies: std::collections::VecDeque<RawPacket>,
 }
 
 impl std::fmt::Debug for Mp4Writer {
@@ -445,9 +459,14 @@ impl Mp4Writer {
                     opts.set("rc", "cbr");
                 }
                 RateControl::Cq { q } => {
-                    opts.set("rc", "vbr");
-                    opts.set("cq", &q.to_string());
+                    // constant QP: a closed GOP's bits depend only on its own frames, so a GOP
+                    // spliced from the cache is the GOP a fresh encode would write (01 §10)
+                    opts.set("rc", "constqp");
                     opts.set("qp", &q.to_string());
+                    opts.set("rc_mode", "CQP");
+                    opts.set("global_quality", &q.to_string());
+                    opts.set("qp_i", &q.to_string());
+                    opts.set("qp_p", &q.to_string());
                 }
             }
             if s.closed_gop {
@@ -503,12 +522,73 @@ impl Mp4Writer {
             Flags::BITEXACT | Flags::ACCURATE_RND | Flags::BICUBIC,
         )
         .map_err(err)?;
-        Ok(Mp4Writer { octx, venc, aenc, vst, ast, scaler, vtb, atb, frames: 0, apts: 0, abuf: Vec::new(), backend })
+        Ok(Mp4Writer {
+            octx,
+            venc,
+            aenc,
+            vst,
+            ast,
+            scaler,
+            vtb,
+            atb,
+            frames: 0,
+            apts: 0,
+            abuf: Vec::new(),
+            backend,
+            record: None,
+            copies: std::collections::VecDeque::new(),
+        })
+    }
+
+    fn write_copy(&mut self, c: &RawPacket) -> Result<(), MediaError> {
+        let mut p = ff::Packet::copy(&c.data);
+        p.set_pts(Some(c.pts));
+        p.set_dts(Some(c.dts));
+        p.set_duration(1);
+        if c.key {
+            p.set_flags(ff::packet::Flags::KEY);
+        }
+        p.set_stream(self.vst);
+        let otb = self.octx.stream(self.vst).map_or(self.vtb, |s| s.time_base());
+        p.rescale_ts(self.vtb, otb);
+        p.write_interleaved(&mut self.octx).map_err(err)
+    }
+
+    /// Write queued stream copies whose dts precede `before` (all of them for `None`).
+    fn flush_copies(&mut self, before: Option<i64>) -> Result<(), MediaError> {
+        while let Some(c) = self.copies.front() {
+            if before.is_some_and(|b| c.dts >= b) {
+                break;
+            }
+            if let Some(c) = self.copies.pop_front() {
+                self.write_copy(&c)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Splice previously encoded packets (a closed GOP) into the stream without re-encoding
+    /// (01 §10). They are written in dts order with the encoder's own output.
+    pub fn push_encoded(&mut self, pkts: Vec<RawPacket>) {
+        self.copies.extend(pkts);
+        self.copies.make_contiguous().sort_by_key(|c| c.dts);
     }
 
     fn drain_video(&mut self) -> Result<(), MediaError> {
         let mut p = ff::Packet::empty();
         while self.venc.receive_packet(&mut p).is_ok() {
+            self.flush_copies(p.dts())?;
+            if let Some(rec) = &mut self.record {
+                rec.push(RawPacket {
+                    pts: p.pts().unwrap_or(0),
+                    dts: p.dts().unwrap_or(0),
+                    key: p.is_key(),
+                    data: p.data().map(<[u8]>::to_vec).unwrap_or_default(),
+                });
+            }
+            // every frame lasts one frame: without it the MP4 muxer gives the last sample zero
+            // duration and its edit list discards the final frame
+            p.set_duration(1);
             p.set_stream(self.vst);
             let otb = self.octx.stream(self.vst).map_or(self.vtb, |s| s.time_base());
             p.rescale_ts(self.vtb, otb);
@@ -555,6 +635,12 @@ impl Mp4Writer {
     /// Encode one NV12 frame (Y plane then interleaved UV plane, tightly packed), as produced by
     /// the engine's GPU output transform: no CPU colour conversion on the export path.
     pub fn push_nv12(&mut self, f: &CpuFrame, force_idr: bool) -> Result<(), MediaError> {
+        let at = i64::from(self.frames);
+        self.push_nv12_at(f, force_idr, at)
+    }
+
+    /// Encode one NV12 frame at output frame index `index` (frames between spliced GOPs).
+    pub fn push_nv12_at(&mut self, f: &CpuFrame, force_idr: bool, index: i64) -> Result<(), MediaError> {
         let (w, h) = (f.desc.w as usize, f.desc.h as usize);
         if f.data.len() < w * h * 3 / 2 {
             return Err(MediaError::Encode("short NV12 frame".into()));
@@ -569,13 +655,18 @@ impl Mp4Writer {
         for y in 0..h / 2 {
             nv.data_mut(1)[y * uvs..y * uvs + w].copy_from_slice(&f.data[base + y * w..base + y * w + w]);
         }
-        nv.set_pts(Some(i64::from(self.frames)));
+        nv.set_pts(Some(index));
         if force_idr {
             nv.set_kind(ff::picture::Type::I);
         }
         self.venc.send_frame(&nv).map_err(|e| MediaError::Encode(e.to_string()))?;
         self.frames += 1;
         self.drain_video()
+    }
+
+    /// Count spliced frames into the frame total.
+    pub fn count_spliced(&mut self, n: u32) {
+        self.frames += n;
     }
 
     /// Convert RGBA8 to NV12 with swscale (reference conversion for tests and stills).
@@ -635,15 +726,21 @@ impl Mp4Writer {
     }
 
     /// Flush encoders and write the trailer.
-    pub fn finish(mut self) -> Result<(u32, String), MediaError> {
+    pub fn finish(self) -> Result<(u32, String), MediaError> {
+        self.finish_recorded().map(|(n, b, _)| (n, b))
+    }
+
+    /// Flush, write the trailer and hand back the recorded packets (when recording).
+    pub fn finish_recorded(mut self) -> Result<(u32, String, Vec<RawPacket>), MediaError> {
         self.venc.send_eof().map_err(err)?;
         self.drain_video()?;
+        self.flush_copies(None)?;
         self.flush_audio(true)?;
         if let Some(a) = &mut self.aenc {
             a.send_eof().map_err(err)?;
         }
         self.drain_audio()?;
         self.octx.write_trailer().map_err(err)?;
-        Ok((self.frames, self.backend))
+        Ok((self.frames, self.backend, self.record.take().unwrap_or_default()))
     }
 }

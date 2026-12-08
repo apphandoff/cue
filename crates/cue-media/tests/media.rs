@@ -91,6 +91,9 @@ impl Locator for Loc {
                 .join(set.as_str().strip_prefix("@res:")?),
         )
     }
+    fn identity(&self, m: &MediaRef) -> Option<cue_contracts::ids::ContentHash> {
+        cue_media::export::file_identity(m, &self.clip)
+    }
     fn matte(&self, _m: &MediaRef, _t: Ticks) -> Option<CpuFrame> {
         // the fixture's matte is one still (the index's per-frame matte arrives with P3); decode
         // it once, as the index's matte cache would
@@ -160,6 +163,24 @@ fn export_renders_encodes_and_is_deterministic() {
     );
     assert_eq!(i64::from(rep.frames), ir.frames);
     let info = probe(&a).unwrap();
+    // the last frame is a real sample (not discarded by the edit list)
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v",
+            "-count_frames",
+            "-show_entries",
+            "stream=nb_read_frames",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(&a)
+        .output()
+        .unwrap();
+    let decoded: i64 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+    assert_eq!(decoded, ir.frames, "every exported frame decodes, the last one included");
     let expect = ir.frames as f64 / ir.fps.as_f64();
     assert!((info.duration.as_secs_f64() - expect).abs() < 0.1, "{:?} vs {expect}", info.duration);
     assert_eq!(info.audio_rate, 48_000, "AAC audio muxed");
@@ -347,4 +368,69 @@ fn codec_without_hardware_profile_falls_back_to_software() {
         assert!(a.data == b.data, "frame {i}");
     }
     assert_eq!(auto.hw_frames, 0, "MPEG-4 Part 2 has no D3D11VA profile: decoded in software");
+}
+
+#[test]
+fn re_export_after_one_beat_edit_splices_unchanged_gops() {
+    use cue_media::export::{GopCache, export_with};
+    let loc = Loc { clip: clip() };
+    let (lib, style, records, res, reg) = (library(), style("arthur"), records(), FileRes::new(), registry(&[]));
+    let ctx = Ctx { lib: &lib, style: &style, records: &records, res: &res, registry: &reg };
+    let src = fixture("scene/valid/arthur-b07.kdl");
+    let ir = DocCompiler::new().compile_src(&src, &ctx, 0).unwrap().ir;
+    let ir2 = DocCompiler::new().compile_src(&src.replace("size=0.62", "size=0.58"), &ctx, 0).unwrap().ir;
+    let dir = root().join("target/cue-media-fixtures/gop-splice");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cache = GopCache { dir: dir.join("gops") };
+    let mut engine = Engine::new(&root().join("library")).unwrap();
+    let mix = MixSettings::default();
+    let size = Some((270, 480));
+    let first = export_with(&ir, &mut engine, &loc, &NoTracks, &dir.join("a.mp4"), size, &mix, Some(&cache)).unwrap();
+    assert_eq!((first.rendered, first.spliced), (ir.frames as u32, 0));
+    // the edited document: only the GOPs b07 touches render again
+    engine.clear_tiles();
+    let b = export_with(&ir2, &mut engine, &loc, &NoTracks, &dir.join("b.mp4"), size, &mix, Some(&cache)).unwrap();
+    let gop = i64::from(cue_media::export::export_settings(&ir).gop);
+    let tpf = ir.fps.ticks_per_frame();
+    let b07 = ir2.beats.iter().find(|x| x.id.as_str() == "b07").unwrap().span;
+    let touched: std::collections::BTreeSet<i64> =
+        (0..ir2.frames).filter(|f| b07.contains(Ticks(f * tpf))).map(|f| f / gop).collect();
+    let expect_rendered: i64 = touched.iter().map(|g| (gop).min(ir2.frames - g * gop)).sum();
+    eprintln!("re-export: rendered {} · spliced {} (b07 touches GOPs {touched:?})", b.rendered, b.spliced);
+    assert_eq!(i64::from(b.rendered), expect_rendered);
+    assert_eq!(i64::from(b.rendered + b.spliced), ir2.frames);
+    assert!(b.spliced > 0, "the GOPs before b07 are stream-copied");
+    // the spliced export's determinism record equals a from-scratch export of the edited doc
+    engine.clear_tiles();
+    let fresh = export_with(&ir2, &mut engine, &loc, &NoTracks, &dir.join("c.mp4"), size, &mix, None).unwrap();
+    assert_eq!(b.hashes, fresh.hashes);
+    // the spliced file is a valid stream: it decodes in full with the right length and audio
+    let info = probe(&dir.join("b.mp4")).unwrap();
+    assert!((info.duration.as_secs_f64() - ir2.frames as f64 / ir2.fps.as_f64()).abs() < 0.1);
+    assert_eq!(info.audio_rate, 48_000);
+    let decode_all = |p: &Path| -> Vec<Vec<u8>> {
+        let mut r = VideoReader::open_with(p, DecodePref::Software).unwrap();
+        (0..ir2.frames).map(|f| r.frame_at(Ticks(f * tpf)).unwrap().data).collect()
+    };
+    let (db, dc) = (decode_all(&dir.join("b.mp4")), decode_all(&dir.join("c.mp4")));
+    // the same document exported twice from scratch decodes bit-identically
+    engine.clear_tiles();
+    let again = export_with(&ir2, &mut engine, &loc, &NoTracks, &dir.join("d.mp4"), size, &mix, None).unwrap();
+    assert_eq!(again.hashes, fresh.hashes);
+    assert!(decode_all(&dir.join("d.mp4")) == dc, "a fresh export is deterministic down to the bitstream");
+    // spliced GOPs decode exactly as before; re-encoded ones carry the encoder's own state, so
+    // they match the fresh encode to within coding noise (Y PSNR)
+    let da = decode_all(&dir.join("a.mp4"));
+    let ny = 270 * 480;
+    for (f, (x, y)) in db.iter().zip(&dc).enumerate() {
+        let g = f as i64 / gop;
+        if !touched.contains(&g) {
+            assert!(*x == da[f], "frame {f}: a spliced GOP decodes exactly as in the export it came from");
+        }
+        let mse =
+            x[..ny].iter().zip(&y[..ny]).map(|(a, b)| (f64::from(*a) - f64::from(*b)).powi(2)).sum::<f64>() / ny as f64;
+        let psnr = if mse == 0.0 { f64::INFINITY } else { 10.0 * (255.0f64 * 255.0 / mse).log10() };
+        assert!(psnr > 40.0, "frame {f}: within coding noise of a fresh encode, PSNR {psnr:.1} dB");
+    }
 }

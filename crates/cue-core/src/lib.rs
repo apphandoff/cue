@@ -13,3 +13,4 @@ pub mod gpu;
 pub mod noise;
 pub mod raster;
 pub mod solver;
+pub mod tiles;
