@@ -1,4 +1,5 @@
-//! FFmpeg (8.1 LGPL) through `ffmpeg-next`: probe, frame-accurate decode to RGBA, audio decode
+//! FFmpeg (8.1 LGPL) through `ffmpeg-next`: probe, frame-accurate decode (BT.709 NV12 native or
+//! RGBA8), audio decode
 //! to 48 kHz stereo f32, and hardware encode (NVENC → QSV → AMF → MediaFoundation) to MP4
 //! with closed GOPs and AAC audio.
 
@@ -66,6 +67,20 @@ pub fn probe(path: &Path) -> Result<MediaInfo, MediaError> {
     })
 }
 
+/// Whether a decoded frame is BT.709 limited-range 8-bit 4:2:0 (unspecified matrices follow
+/// the player convention: HD and up is BT.709).
+fn nv12_native(f: &ff::frame::Video) -> bool {
+    let fmt_ok = matches!(f.format(), Pixel::NV12 | Pixel::YUV420P);
+    let even = f.width().is_multiple_of(2) && f.height().is_multiple_of(2);
+    let matrix_ok = match f.color_space() {
+        ff::color::Space::BT709 => true,
+        ff::color::Space::Unspecified => f.height() >= 720 || f.width() >= 1280,
+        _ => false,
+    };
+    let range_ok = !matches!(f.color_range(), ff::color::Range::JPEG);
+    fmt_ok && even && matrix_ok && range_ok
+}
+
 /// A frame-accurate video reader. Sequential reads decode forward; a backwards or far jump
 /// seeks to the preceding keyframe and decodes up to the target.
 pub struct VideoReader {
@@ -100,8 +115,41 @@ impl VideoReader {
         Ok(VideoReader { ictx, stream, dec, tb, scaler: None, last: None, pending: None, eof: false })
     }
 
-    fn convert_rgba(&mut self, f: &ff::frame::Video) -> Result<CpuFrame, MediaError> {
+    /// The native output of the reader: BT.709 limited-range 8-bit 4:2:0 sources (every HD
+    /// camera and phone clip) come out as tightly packed NV12 with no colour maths (a plane
+    /// repack), and the engine converts them on the GPU. Anything else (SD BT.601, full-range,
+    /// 10-bit, odd sizes, RGB codecs) is converted to RGBA8 by swscale, bit-exact.
+    fn convert(&mut self, f: &ff::frame::Video) -> Result<CpuFrame, MediaError> {
         let (w, h) = (f.width(), f.height());
+        let pts = Ticks::from_secs_f64(f.pts().unwrap_or(0) as f64 * self.tb);
+        if nv12_native(f) {
+            let (wu, hu) = (w as usize, h as usize);
+            let mut data = vec![0u8; wu * hu * 3 / 2];
+            let ys = f.stride(0);
+            let y = f.data(0);
+            for r in 0..hu {
+                data[r * wu..r * wu + wu].copy_from_slice(&y[r * ys..r * ys + wu]);
+            }
+            let base = wu * hu;
+            if f.format() == Pixel::NV12 {
+                let s1 = f.stride(1);
+                let uv = f.data(1);
+                for r in 0..hu / 2 {
+                    data[base + r * wu..base + r * wu + wu].copy_from_slice(&uv[r * s1..r * s1 + wu]);
+                }
+            } else {
+                let (s1, s2) = (f.stride(1), f.stride(2));
+                let (u, v) = (f.data(1), f.data(2));
+                for r in 0..hu / 2 {
+                    let row = &mut data[base + r * wu..base + r * wu + wu];
+                    let (ur, vr) = (&u[r * s1..r * s1 + wu / 2], &v[r * s2..r * s2 + wu / 2]);
+                    for (i, pair) in row.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                        *pair = [ur[i], vr[i]];
+                    }
+                }
+            }
+            return Ok(CpuFrame { desc: FrameDesc { w, h, format: PixelFormat::Nv12 }, stride: w, pts, data });
+        }
         let need = match &self.scaler {
             Some((_, sw, sh)) => *sw != w || *sh != h,
             None => true,
@@ -123,7 +171,6 @@ impl VideoReader {
         for y in 0..h as usize {
             data.extend_from_slice(&src[y * stride..y * stride + w as usize * 4]);
         }
-        let pts = Ticks::from_secs_f64(f.pts().unwrap_or(0) as f64 * self.tb);
         Ok(CpuFrame { desc: FrameDesc { w, h, format: PixelFormat::Rgba8 }, stride: w * 4, pts, data })
     }
 
@@ -155,7 +202,7 @@ impl VideoReader {
             match self.dec.receive_frame(&mut decoded) {
                 Ok(()) => {
                     let pts = decoded.pts().unwrap_or(0);
-                    let f = self.convert_rgba(&decoded)?;
+                    let f = self.convert(&decoded)?;
                     self.pending = Some((pts, f));
                     continue;
                 }

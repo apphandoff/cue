@@ -86,13 +86,38 @@ impl PoolKey {
     }
 }
 
+/// A buffer size class: `(size, usage)`. Sizes are rounded up to 64 KiB steps so per-frame
+/// buffers of slightly different sizes share a class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BufKey {
+    pub size: u64,
+    pub usage: wgpu::BufferUsages,
+}
+
+impl BufKey {
+    #[must_use]
+    pub fn new(size: u64, usage: wgpu::BufferUsages) -> BufKey {
+        BufKey { size: size.max(1).div_ceil(65_536) * 65_536, usage }
+    }
+}
+
+/// A pooled buffer lease.
+#[derive(Debug)]
+pub struct BufLease {
+    pub key: BufKey,
+    pub buffer: wgpu::Buffer,
+}
+
 /// The one allocator.
 #[derive(Debug, Default)]
 pub struct GpuPool {
     free: HashMap<PoolKey, Vec<(wgpu::Texture, wgpu::TextureView)>>,
+    free_bufs: HashMap<BufKey, Vec<wgpu::Buffer>>,
     pub leased_bytes: u64,
     pub pooled_bytes: u64,
     pub created: u64,
+    /// Allocation failures (the soak's acceptance is zero, 01 §13).
+    pub failures: u64,
 }
 
 impl GpuPool {
@@ -130,9 +155,89 @@ impl GpuPool {
         self.free.entry(l.key).or_default().push((l.texture, l.view));
     }
 
-    /// Drop pooled (idle) textures: the first step of the pressure ladder (01 §13).
+    /// Lease a buffer of a size class.
+    pub fn lease_buffer(&mut self, device: &wgpu::Device, key: BufKey) -> BufLease {
+        let buffer = match self.free_bufs.get_mut(&key).and_then(Vec::pop) {
+            Some(b) => {
+                self.pooled_bytes -= key.size;
+                b
+            }
+            None => {
+                self.created += 1;
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("cue.pool.buf"),
+                    size: key.size,
+                    usage: key.usage,
+                    mapped_at_creation: false,
+                })
+            }
+        };
+        self.leased_bytes += key.size;
+        BufLease { key, buffer }
+    }
+
+    /// Return a buffer lease (it must be unmapped).
+    pub fn give_back_buffer(&mut self, l: BufLease) {
+        self.leased_bytes = self.leased_bytes.saturating_sub(l.key.size);
+        self.pooled_bytes += l.key.size;
+        self.free_bufs.entry(l.key).or_default().push(l.buffer);
+    }
+
+    /// Bytes resident on the device through this pool (leased + idle).
+    #[must_use]
+    pub fn resident_bytes(&self) -> u64 {
+        self.leased_bytes + self.pooled_bytes
+    }
+
+    /// Drop pooled (idle) textures and buffers: the first step of the pressure ladder (01 §13).
     pub fn trim(&mut self) {
         self.free.clear();
+        self.free_bufs.clear();
         self.pooled_bytes = 0;
+    }
+
+    /// Drop idle entries until at most `keep` pooled bytes remain (largest classes first).
+    pub fn trim_to(&mut self, keep: u64) {
+        while self.pooled_bytes > keep {
+            let tex = self
+                .free
+                .iter()
+                .filter(|(_, v)| !v.is_empty())
+                .map(|(k, _)| (k.bytes(), Some(*k), None))
+                .max_by_key(|x| x.0);
+            let buf = self
+                .free_bufs
+                .iter()
+                .filter(|(_, v)| !v.is_empty())
+                .map(|(k, _)| (k.size, None, Some(*k)))
+                .max_by_key(|x| x.0);
+            let pick = match (tex, buf) {
+                (Some(a), Some(b)) => {
+                    if a.0 >= b.0 {
+                        a
+                    } else {
+                        b
+                    }
+                }
+                (Some(a), None) => a,
+                (None, Some(b)) => b,
+                (None, None) => break,
+            };
+            match pick {
+                (n, Some(k), _) => {
+                    if let Some(v) = self.free.get_mut(&k) {
+                        v.pop();
+                    }
+                    self.pooled_bytes = self.pooled_bytes.saturating_sub(n);
+                }
+                (n, None, Some(k)) => {
+                    if let Some(v) = self.free_bufs.get_mut(&k) {
+                        v.pop();
+                    }
+                    self.pooled_bytes = self.pooled_bytes.saturating_sub(n);
+                }
+                _ => break,
+            }
+        }
     }
 }

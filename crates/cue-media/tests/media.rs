@@ -66,15 +66,23 @@ impl Locator for Loc {
         )
     }
     fn matte(&self, _m: &MediaRef, _t: Ticks) -> Option<CpuFrame> {
-        let f =
-            load_png(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../cue-core/tests/assets/footage/matte.png")).ok()?;
-        let data: Vec<u8> = f.data.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
-        Some(CpuFrame {
-            desc: FrameDesc { w: f.desc.w, h: f.desc.h, format: PixelFormat::R8 },
-            stride: f.desc.w,
-            pts: Ticks::ZERO,
-            data,
-        })
+        // the fixture's matte is one still (the index's per-frame matte arrives with P3); decode
+        // it once, as the index's matte cache would
+        static MATTE: std::sync::OnceLock<Option<CpuFrame>> = std::sync::OnceLock::new();
+        MATTE
+            .get_or_init(|| {
+                let f =
+                    load_png(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../cue-core/tests/assets/footage/matte.png"))
+                        .ok()?;
+                let data: Vec<u8> = f.data.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
+                Some(CpuFrame {
+                    desc: FrameDesc { w: f.desc.w, h: f.desc.h, format: PixelFormat::R8 },
+                    stride: f.desc.w,
+                    pts: Ticks::ZERO,
+                    data,
+                })
+            })
+            .clone()
     }
 }
 
@@ -241,4 +249,45 @@ fn gpu_nv12_matches_ffmpeg_conversion() {
     eprintln!("NV12 GPU vs exact BT.709: max |ΔY| {maxd_y}, mean |ΔUV| {mean_uv:.3}");
     assert!(maxd_y <= 1, "luma is the exact BT.709 transform (±1 rounding)");
     assert!(mean_uv < 0.6, "chroma is the exact 2×2-averaged transform");
+}
+
+#[test]
+fn decoder_is_bt709_nv12_and_gpu_input_transform_is_exact() {
+    // the decoders' native output for an HD-class 8-bit 4:2:0 source is BT.709 limited NV12
+    let mut r = VideoReader::open(&clip()).unwrap();
+    let f = r.frame_at(Ticks(30 * 8000)).unwrap();
+    assert_eq!(f.desc.format, PixelFormat::Nv12, "540x960 portrait is HD-class: NV12 native");
+    let (w, h) = (f.desc.w as usize, f.desc.h as usize);
+    let mut engine = Engine::new(&root().join("library")).unwrap();
+    let still = engine.footage_still(&f).unwrap();
+    // the exact inverse BT.709 limited-range transform, left-sited chroma, as the shader states
+    let ld = |x: usize, y: usize| f64::from(f.data[y * w + x]);
+    let mut maxd = 0u8;
+    let mut sum = 0.0;
+    for y in 0..h {
+        for x in 0..w {
+            let cy = h + y / 2;
+            let cx = (x / 2) * 2;
+            let (mut u, mut v) = (ld(cx, cy), ld(cx + 1, cy));
+            if x % 2 == 1 && cx + 3 < w {
+                u = 0.5 * (u + ld(cx + 2, cy));
+                v = 0.5 * (v + ld(cx + 3, cy));
+            }
+            let yl = (ld(x, y) - 16.0) / 219.0;
+            let (cb, cr) = ((u - 128.0) / 224.0, (v - 128.0) / 224.0);
+            let rgb = [yl + 1.5748 * cr, yl - 0.187_324 * cb - 0.468_124 * cr, yl + 1.8556 * cb];
+            for (k, c) in rgb.iter().enumerate() {
+                let want = (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+                let got = still.data[(y * w + x) * 4 + k];
+                let d = want.abs_diff(got);
+                maxd = maxd.max(d);
+                sum += f64::from(d);
+            }
+        }
+    }
+    let mean = sum / (w * h * 3) as f64;
+    eprintln!("GPU input transform vs exact BT.709: max {maxd} LSB, mean {mean:.4}");
+    // rgba16f carries ~11 bits of mantissa: the round trip through linear light stays within 1 LSB
+    assert!(maxd <= 1, "max {maxd}");
+    assert!(mean < 0.1, "mean {mean}");
 }

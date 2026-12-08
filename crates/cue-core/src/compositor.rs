@@ -17,7 +17,7 @@ use cue_doc::ir::{Ir, IrBeat, IrKind, IrNode, Rgba};
 use cue_doc::library::{Library, LightPreset};
 
 use crate::fonts::{FontLibrary, shape_line};
-use crate::gpu::{Gpu, GpuError, GpuPool, Lease, PoolKey};
+use crate::gpu::{BufKey, BufLease, Gpu, GpuError, GpuPool, Lease, PoolKey};
 use crate::raster;
 use crate::solver::{CameraState, DEPTH_WARP, NodeState, Solver, Tracks, camera_distance};
 
@@ -75,6 +75,35 @@ pub struct Frame {
     pub warnings: Vec<Diagnostic>,
 }
 
+/// A frame whose GPU work is submitted and whose readback is in flight (01 §10: the export
+/// loop renders frame N+1 while frame N maps and encodes). `Engine::collect` finishes it.
+#[derive(Debug)]
+pub struct Pending {
+    index: i64,
+    w: u32,
+    h: u32,
+    pts: Ticks,
+    nv12: bool,
+    row: u32,
+    size: u64,
+    readback: BufLease,
+    submission: wgpu::SubmissionIndex,
+    warnings: Vec<Diagnostic>,
+    started: std::time::Instant,
+    t_collect: std::time::Duration,
+    t_record: std::time::Duration,
+}
+
+impl Pending {
+    #[must_use]
+    pub fn index(&self) -> i64 {
+        self.index
+    }
+}
+
+/// Uniform slots are aligned to the device minimum (256 on every backend we run).
+const USTRIDE: u64 = 512;
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct CardU {
@@ -128,6 +157,8 @@ pub struct Engine {
     glue_pipe: wgpu::RenderPipeline,
     nv12_pipe: wgpu::ComputePipeline,
     nv12_bgl: wgpu::BindGroupLayout,
+    yuv_pipe: wgpu::ComputePipeline,
+    yuv_bgl: wgpu::BindGroupLayout,
     card_bgl: wgpu::BindGroupLayout,
     glue_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -366,6 +397,58 @@ impl Engine {
             compilation_options: Default::default(),
             cache: None,
         });
+        let yuv_bgl = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("yuv"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let yuv_module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("yuv"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/yuv.wgsl").into()),
+        });
+        let yuv_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&yuv_bgl)],
+            immediate_size: 0,
+        });
+        let yuv_pipe = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("yuv"),
+            layout: Some(&yuv_layout),
+            module: &yuv_module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
         let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("cue.linear"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -407,6 +490,8 @@ impl Engine {
             glue_pipe,
             nv12_pipe,
             nv12_bgl,
+            yuv_pipe,
+            yuv_bgl,
             card_bgl,
             glue_bgl,
             sampler,
@@ -501,7 +586,21 @@ impl Engine {
         media: &dyn Media,
         tracks: &dyn Tracks,
     ) -> Result<Frame, EngineError> {
-        self.render_impl(ir, frame, w, h, media, tracks, false)
+        let p = self.submit_impl(ir, frame, w, h, media, tracks, false)?;
+        self.collect(p)
+    }
+
+    /// Submit a frame (RGBA8 readback) without waiting for the GPU.
+    pub fn submit(
+        &mut self,
+        ir: &Ir,
+        frame: i64,
+        w: u32,
+        h: u32,
+        media: &dyn Media,
+        tracks: &dyn Tracks,
+    ) -> Result<Pending, EngineError> {
+        self.submit_impl(ir, frame, w, h, media, tracks, false)
     }
 
     /// Render one output frame as NV12 (BT.709 limited range) for the encoders: the output
@@ -515,16 +614,30 @@ impl Engine {
         media: &dyn Media,
         tracks: &dyn Tracks,
     ) -> Result<Frame, EngineError> {
+        let p = self.submit_nv12(ir, frame, w, h, media, tracks)?;
+        self.collect(p)
+    }
+
+    /// Submit a frame for NV12 readback without waiting for the GPU (the pipelined export path).
+    pub fn submit_nv12(
+        &mut self,
+        ir: &Ir,
+        frame: i64,
+        w: u32,
+        h: u32,
+        media: &dyn Media,
+        tracks: &dyn Tracks,
+    ) -> Result<Pending, EngineError> {
         if !w.is_multiple_of(2) || !h.is_multiple_of(2) || (u64::from(w) * u64::from(h)) % 8 != 0 {
             return Err(EngineError::Asset(format!(
                 "NV12 output needs even dimensions with w·h divisible by 8, got {w}x{h}"
             )));
         }
-        self.render_impl(ir, frame, w, h, media, tracks, true)
+        self.submit_impl(ir, frame, w, h, media, tracks, true)
     }
 
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
-    fn render_impl(
+    fn submit_impl(
         &mut self,
         ir: &Ir,
         frame: i64,
@@ -533,9 +646,8 @@ impl Engine {
         media: &dyn Media,
         tracks: &dyn Tracks,
         nv12: bool,
-    ) -> Result<Frame, EngineError> {
+    ) -> Result<Pending, EngineError> {
         set_palette(ir);
-        let prof = std::env::var_os("CUE_PROFILE").is_some();
         let t_start = std::time::Instant::now();
         let tpf = ir.fps.ticks_per_frame();
         let t = Ticks(frame * tpf);
@@ -565,11 +677,14 @@ impl Engine {
         let mut fx_halation = 0.0;
 
         // footage: the base frame unless a plate replaces the background
+        let mut conv =
+            self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("cue.inputs") });
+        let mut seen: Vec<(MediaRef, Ticks, usize)> = Vec::new();
+        let mut fbufs: Vec<BufLease> = Vec::new();
         if let (Some(m), false) = (&source, has_plate)
-            && let Some(f) = media.footage(m, src_t)
+            && let Some(i) = self.footage_temp(media, m, src_t, &mut temps, &mut seen, &mut conv, &mut fbufs)
         {
-            temps.push((self.upload_mips(&f, true, false), f.desc.w, f.desc.h));
-            draws.push(footage_card(Tex::Temp(temps.len() - 1), zoom, cam.rz, None, f64::NEG_INFINITY));
+            draws.push(footage_card(Tex::Temp(i), zoom, cam.rz, None, f64::NEG_INFINITY));
         }
         // the matted subject: explicit matte nodes, or implicit when text sits behind
         let mut subject_needed = behind && !has_matte;
@@ -578,27 +693,25 @@ impl Engine {
                 && n.span.contains(t)
             {
                 subject_needed = false;
-                if let Some(c) = self.subject(
-                    media,
-                    m,
-                    src_t,
-                    zoom,
-                    cam.rz,
-                    n.material.as_ref().map(|x| x.1.clone()),
-                    n.z,
-                    &mut temps,
-                ) {
+                let mat = n.material.as_ref().map(|x| x.1.clone());
+                let foot = self.footage_temp(media, m, src_t, &mut temps, &mut seen, &mut conv, &mut fbufs);
+                if let Some(c) =
+                    foot.and_then(|fi| self.subject(media, m, src_t, fi, zoom, cam.rz, mat, n.z, &mut temps))
+                {
                     draws.push(c);
                 }
             }
         }
+        let t_footage = t_start.elapsed();
         if subject_needed
             && let Some(m) = &source
-            && let Some(c) = self.subject(media, m, src_t, zoom, cam.rz, None, 0.0, &mut temps)
+            && let Some(fi) = self.footage_temp(media, m, src_t, &mut temps, &mut seen, &mut conv, &mut fbufs)
+            && let Some(c) = self.subject(media, m, src_t, fi, zoom, cam.rz, None, 0.0, &mut temps)
         {
             draws.push(c);
         }
 
+        let t_subject = t_start.elapsed();
         for n in &beat_nodes {
             if !n.span.contains(t) {
                 continue;
@@ -740,6 +853,14 @@ impl Engine {
             }
         }
         let t_collect = t_start.elapsed();
+        if std::env::var_os("CUE_PROFILE").is_some() {
+            eprintln!(
+                "cue.collect f{frame}: footage {:?} · subject {:?} · nodes {:?}",
+                t_footage,
+                t_subject - t_footage,
+                t_collect - t_subject
+            );
+        }
         draws.sort_by(|a, b| a.order.0.total_cmp(&b.order.0).then_with(|| a.order.1.cmp(&b.order.1)));
 
         // ── draw ────────────────────────────────────────────────────────────────────────
@@ -767,6 +888,14 @@ impl Engine {
         );
         let mut enc =
             self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("cue.frame") });
+        // one pooled uniform buffer per frame: card slots, then glue, then the NV12 dims
+        let slots = draws.len() as u64 + 2;
+        let ubuf = self.pool.lease_buffer(
+            &self.gpu.device,
+            BufKey::new(slots * USTRIDE, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST),
+        );
+        let mut ubytes = vec![0u8; (slots * USTRIDE) as usize];
+        let mut slot = 0u64;
         let mut groups = Vec::new();
         for d in &draws {
             let Some(u) = card_uniform(d, &cam, aspect, w, h) else { continue };
@@ -776,25 +905,28 @@ impl Engine {
             };
             let Some(view) = view else { continue };
             let matte_view = d.matte.and_then(|i| temps.get(i)).map_or(&self.white.view, |x| &x.0.view);
-            let buf = wgpu::util::DeviceExt::create_buffer_init(
-                &self.gpu.device,
-                &wgpu::util::BufferInitDescriptor {
-                    label: None,
-                    contents: bytemuck::bytes_of(&u),
-                    usage: wgpu::BufferUsages::UNIFORM,
-                },
-            );
+            let off = slot * USTRIDE;
+            let ub = bytemuck::bytes_of(&u);
+            ubytes[off as usize..off as usize + ub.len()].copy_from_slice(ub);
+            slot += 1;
             let bg = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &self.card_bgl,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &ubuf.buffer,
+                            offset: off,
+                            size: wgpu::BufferSize::new(ub.len() as u64),
+                        }),
+                    },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(matte_view) },
                 ],
             });
-            groups.push((bg, buf));
+            groups.push(bg);
         }
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -814,7 +946,7 @@ impl Engine {
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.card_pipe);
-            for (bg, _) in &groups {
+            for bg in &groups {
                 pass.set_bind_group(0, bg, &[]);
                 pass.draw(0..4, 0..1);
             }
@@ -843,19 +975,22 @@ impl Engine {
                 ],
             ],
         };
-        let gbuf = wgpu::util::DeviceExt::create_buffer_init(
-            &self.gpu.device,
-            &wgpu::util::BufferInitDescriptor {
-                label: None,
-                contents: bytemuck::bytes_of(&gu),
-                usage: wgpu::BufferUsages::UNIFORM,
-            },
-        );
+        let goff = slot * USTRIDE;
+        let gb = bytemuck::bytes_of(&gu);
+        ubytes[goff as usize..goff as usize + gb.len()].copy_from_slice(gb);
+        slot += 1;
         let gbg = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.glue_bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: gbuf.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &ubuf.buffer,
+                        offset: goff,
+                        size: wgpu::BufferSize::new(gb.len() as u64),
+                    }),
+                },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&hdr.view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ],
@@ -882,32 +1017,40 @@ impl Engine {
             pass.draw(0..3, 0..1);
         }
         // readback (RGBA8 rows, or the packed NV12 planes from the output-transform pass)
+        let mut sbuf_lease = None;
         let (rb, row, size) = if nv12 {
             let total = u64::from(w) * u64::from(h) * 3 / 2;
             let y_words = (u64::from(w) * u64::from(h) / 4) as u32;
             let total_words = (total / 4) as u32;
             let dims: [u32; 4] = [w, h, y_words, total_words];
-            let ubuf = wgpu::util::DeviceExt::create_buffer_init(
+            let doff = slot * USTRIDE;
+            let db = bytemuck::bytes_of(&dims);
+            ubytes[doff as usize..doff as usize + db.len()].copy_from_slice(db);
+            let sbuf = self.pool.lease_buffer(
                 &self.gpu.device,
-                &wgpu::util::BufferInitDescriptor {
-                    label: None,
-                    contents: bytemuck::bytes_of(&dims),
-                    usage: wgpu::BufferUsages::UNIFORM,
-                },
+                BufKey::new(total, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC),
             );
-            let sbuf = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("cue.nv12"),
-                size: total,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: false,
-            });
             let bg = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &self.nv12_bgl,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &ubuf.buffer,
+                            offset: doff,
+                            size: wgpu::BufferSize::new(db.len() as u64),
+                        }),
+                    },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&out.view) },
-                    wgpu::BindGroupEntry { binding: 2, resource: sbuf.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &sbuf.buffer,
+                            offset: 0,
+                            size: wgpu::BufferSize::new(total),
+                        }),
+                    },
                 ],
             });
             {
@@ -919,23 +1062,20 @@ impl Engine {
                 cp.set_bind_group(0, &bg, &[]);
                 cp.dispatch_workgroups(total_words.div_ceil(64), 1, 1);
             }
-            let rb = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("cue.readback"),
-                size: total,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            enc.copy_buffer_to_buffer(&sbuf, 0, &rb, 0, total);
+            let rb = self.pool.lease_buffer(
+                &self.gpu.device,
+                BufKey::new(total, wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ),
+            );
+            enc.copy_buffer_to_buffer(&sbuf.buffer, 0, &rb.buffer, 0, total);
+            sbuf_lease = Some(sbuf);
             (rb, 0u32, total)
         } else {
             let row = (w * 4).div_ceil(256) * 256;
             let size = u64::from(row) * u64::from(h);
-            let rb = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("cue.readback"),
-                size,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
+            let rb = self.pool.lease_buffer(
+                &self.gpu.device,
+                BufKey::new(size, wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ),
+            );
             enc.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo {
                     texture: &out.texture,
@@ -944,7 +1084,7 @@ impl Engine {
                     aspect: wgpu::TextureAspect::All,
                 },
                 wgpu::TexelCopyBufferInfo {
-                    buffer: &rb,
+                    buffer: &rb.buffer,
                     layout: wgpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(row),
@@ -955,16 +1095,56 @@ impl Engine {
             );
             (rb, row, size)
         };
-        let t_encode = t_start.elapsed();
-        self.gpu.queue.submit([enc.finish()]);
-        let slice = rb.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        self.gpu.wait()?;
-        let t_gpu = t_start.elapsed();
+        let t_record = t_start.elapsed();
+        self.gpu.queue.write_buffer(&ubuf.buffer, 0, &ubytes);
+        let submission = self.gpu.queue.submit([conv.finish(), enc.finish()]);
+        rb.buffer.slice(..size).map_async(wgpu::MapMode::Read, |_| {});
+        // every resource below is only touched again through the queue, which orders it after
+        // this submission, so the leases go back now and the next frame can reuse them
+        for (l, _, _) in temps {
+            self.pool.give_back(l);
+        }
+        self.pool.give_back(hdr);
+        self.pool.give_back(out);
+        self.pool.give_back_buffer(ubuf);
+        for b in fbufs {
+            self.pool.give_back_buffer(b);
+        }
+        if let Some(sb) = sbuf_lease {
+            self.pool.give_back_buffer(sb);
+        }
+        Ok(Pending {
+            index: frame,
+            w,
+            h,
+            pts: t,
+            nv12,
+            row,
+            size,
+            readback: rb,
+            submission,
+            warnings,
+            started: t_start,
+            t_collect,
+            t_record,
+        })
+    }
+
+    /// Wait for a submitted frame, read it back and hash it.
+    pub fn collect(&mut self, p: Pending) -> Result<Frame, EngineError> {
+        let prof = std::env::var_os("CUE_PROFILE").is_some();
+        let t_wait = std::time::Instant::now();
+        self.gpu
+            .device
+            .poll(wgpu::PollType::Wait { submission_index: Some(p.submission.clone()), timeout: None })
+            .map_err(|e| EngineError::Gpu(GpuError::Readback(e.to_string())))?;
+        let waited = t_wait.elapsed();
+        let (w, h, row, size) = (p.w, p.h, p.row, p.size);
         let mut data = Vec::with_capacity(size as usize);
         {
+            let slice = p.readback.buffer.slice(..size);
             let mapped = slice.get_mapped_range().map_err(|e| EngineError::Gpu(GpuError::Readback(e.to_string())))?;
-            if nv12 {
+            if p.nv12 {
                 data.extend_from_slice(&mapped[..size as usize]);
             } else {
                 for y in 0..h {
@@ -973,30 +1153,201 @@ impl Engine {
                 }
             }
         }
-        rb.unmap();
-        for (l, _, _) in temps {
-            self.pool.give_back(l);
-        }
-        self.pool.give_back(hdr);
-        self.pool.give_back(out);
-        let t_copy = t_start.elapsed();
+        p.readback.buffer.unmap();
+        self.pool.give_back_buffer(p.readback);
+        let copied = t_wait.elapsed();
         let hash = FrameHash::of(&data);
         if prof {
-            eprintln!("  copy {:?} · hash {:?}", t_copy - t_gpu, t_start.elapsed() - t_copy);
             eprintln!(
-                "cue.render f{frame}: collect {:?} · record {:?} · gpu+map {:?} · copy+hash {:?}",
-                t_collect,
-                t_encode - t_collect,
-                t_gpu - t_encode,
-                t_start.elapsed() - t_gpu
+                "cue.render f{}: collect {:?} · record {:?} · wait {:?} · copy {:?} · hash {:?} · latency {:?}",
+                p.index,
+                p.t_collect,
+                p.t_record - p.t_collect,
+                waited,
+                copied - waited,
+                t_wait.elapsed() - copied,
+                p.started.elapsed()
             );
         }
         Ok(Frame {
-            index: frame,
-            pixels: CpuFrame { desc: FrameDesc { w, h, format: PixelFormat::Rgba8 }, stride: w * 4, pts: t, data },
+            index: p.index,
+            pixels: CpuFrame { desc: FrameDesc { w, h, format: PixelFormat::Rgba8 }, stride: w * 4, pts: p.pts, data },
             hash,
-            warnings,
+            warnings: p.warnings,
         })
+    }
+
+    /// A decoded footage frame (NV12 or RGBA8) as an exact RGBA8 sRGB still, through the same
+    /// input transform the compositor samples (thumbnails, critic stills, the transform's test).
+    pub fn footage_still(&mut self, f: &CpuFrame) -> Result<CpuFrame, EngineError> {
+        if f.desc.format == PixelFormat::Rgba8 {
+            return Ok(f.clone());
+        }
+        let (w, h) = (f.desc.w, f.desc.h);
+        let mut conv =
+            self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("cue.still") });
+        let mut temps = Vec::new();
+        let mut seen = Vec::new();
+        let mut bufs = Vec::new();
+        let one = OneFrame(f.clone());
+        let key = MediaRef::parse("media:still").map_err(|e| EngineError::Asset(e.to_string()))?;
+        let idx = self
+            .footage_temp(&one, &key, f.pts, &mut temps, &mut seen, &mut conv, &mut bufs)
+            .ok_or_else(|| EngineError::Asset("footage frame is not a convertible NV12 frame".into()))?;
+        let row = (w * 8).div_ceil(256) * 256;
+        let rb = self.pool.lease_buffer(
+            &self.gpu.device,
+            BufKey::new(u64::from(row) * u64::from(h), wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ),
+        );
+        let tex = &temps.get(idx).ok_or_else(|| EngineError::Asset("lost footage texture".into()))?.0.texture;
+        conv.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &rb.buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        let sub = self.gpu.queue.submit([conv.finish()]);
+        let size = u64::from(row) * u64::from(h);
+        rb.buffer.slice(..size).map_async(wgpu::MapMode::Read, |_| {});
+        self.gpu
+            .device
+            .poll(wgpu::PollType::Wait { submission_index: Some(sub), timeout: None })
+            .map_err(|e| EngineError::Gpu(GpuError::Readback(e.to_string())))?;
+        let mut data = Vec::with_capacity((w * h * 4) as usize);
+        {
+            let mapped = rb
+                .buffer
+                .slice(..size)
+                .get_mapped_range()
+                .map_err(|e| EngineError::Gpu(GpuError::Readback(e.to_string())))?;
+            for y in 0..h as usize {
+                let r = &mapped[y * row as usize..y * row as usize + w as usize * 8];
+                for px in r.as_chunks::<8>().0 {
+                    for c in 0..3 {
+                        let v = f16_to_f32(u16::from_le_bytes([px[c * 2], px[c * 2 + 1]]));
+                        data.push((srgb_encode(v) * 255.0).round().clamp(0.0, 255.0) as u8);
+                    }
+                    data.push(255);
+                }
+            }
+        }
+        rb.buffer.unmap();
+        self.pool.give_back_buffer(rb);
+        for b in bufs {
+            self.pool.give_back_buffer(b);
+        }
+        for (l, _, _) in temps {
+            self.pool.give_back(l);
+        }
+        Ok(CpuFrame { desc: FrameDesc { w, h, format: PixelFormat::Rgba8 }, stride: w * 4, pts: f.pts, data })
+    }
+
+    /// A footage frame as a sampleable temp texture, once per `(media, time)` per frame. NV12
+    /// (the decoders' BT.709 native output) is converted to linear RGBA16F by a compute pass
+    /// recorded into `conv`; RGBA8 uploads as sRGB.
+    #[allow(clippy::too_many_arguments)]
+    fn footage_temp(
+        &mut self,
+        media: &dyn Media,
+        m: &MediaRef,
+        src_t: Ticks,
+        temps: &mut Vec<(Lease, u32, u32)>,
+        seen: &mut Vec<(MediaRef, Ticks, usize)>,
+        conv: &mut wgpu::CommandEncoder,
+        bufs: &mut Vec<BufLease>,
+    ) -> Option<usize> {
+        if let Some((_, _, i)) = seen.iter().find(|(sm, st, _)| sm == m && *st == src_t) {
+            return Some(*i);
+        }
+        let f = media.footage(m, src_t)?;
+        let (w, h) = (f.desc.w, f.desc.h);
+        let idx = match f.desc.format {
+            PixelFormat::Nv12 => {
+                if !w.is_multiple_of(2) || !h.is_multiple_of(2) || f.data.len() < (w * h * 3 / 2) as usize {
+                    return None;
+                }
+                let src = self.pool.lease(
+                    &self.gpu.device,
+                    PoolKey {
+                        format: wgpu::TextureFormat::R8Unorm,
+                        w,
+                        h: h * 3 / 2,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                        mips: 1,
+                    },
+                );
+                self.gpu.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &src.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &f.data[..(w * h * 3 / 2) as usize],
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w), rows_per_image: Some(h * 3 / 2) },
+                    wgpu::Extent3d { width: w, height: h * 3 / 2, depth_or_array_layers: 1 },
+                );
+                let dst = self.pool.lease(
+                    &self.gpu.device,
+                    PoolKey {
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        w,
+                        h,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING
+                            | wgpu::TextureUsages::STORAGE_BINDING
+                            | wgpu::TextureUsages::COPY_SRC,
+                        mips: 1,
+                    },
+                );
+                let ub = self.pool.lease_buffer(
+                    &self.gpu.device,
+                    BufKey::new(256, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST),
+                );
+                self.gpu.queue.write_buffer(&ub.buffer, 0, bytemuck::bytes_of(&[w, h, 0u32, 0u32]));
+                let bg = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &self.yuv_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &ub.buffer,
+                                offset: 0,
+                                size: wgpu::BufferSize::new(16),
+                            }),
+                        },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&src.view) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&dst.view) },
+                    ],
+                });
+                {
+                    let mut cp = conv.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("cue.yuv"),
+                        timestamp_writes: None,
+                    });
+                    cp.set_pipeline(&self.yuv_pipe);
+                    cp.set_bind_group(0, &bg, &[]);
+                    cp.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+                }
+                bufs.push(ub);
+                temps.push((src, w, h * 3 / 2));
+                temps.push((dst, w, h));
+                temps.len() - 1
+            }
+            _ => {
+                temps.push((self.upload_mips(&f, true, false), w, h));
+                temps.len() - 1
+            }
+        };
+        seen.push((m.clone(), src_t, idx));
+        Some(idx)
     }
 
     /// Rasterise on the CPU (deterministic) once per content key; upload with its mip chain.
@@ -1027,13 +1378,13 @@ impl Engine {
         media: &dyn Media,
         m: &MediaRef,
         src_t: Ticks,
+        footage: usize,
         zoom: f64,
         roll: f64,
         material: Option<Material>,
         z: f64,
         temps: &mut Vec<(Lease, u32, u32)>,
     ) -> Option<CardDraw> {
-        let f = media.footage(m, src_t)?;
         let a = media.matte(m, src_t)?;
         if a.desc.w == 0 || a.desc.h == 0 {
             return None;
@@ -1062,13 +1413,52 @@ impl Engine {
         );
         temps.push((ml, a.desc.w, a.desc.h));
         let matte_idx = temps.len() - 1;
-        let comp = f;
-        temps.push((self.upload_mips(&comp, true, false), comp.desc.w, comp.desc.h));
-        let mut c = footage_card(Tex::Temp(temps.len() - 1), zoom, roll, material, z);
+        let mut c = footage_card(Tex::Temp(footage), zoom, roll, material, z);
         c.matte = Some(matte_idx);
         c.order = (z, "~subject".into());
         Some(c)
     }
+}
+
+/// A `Media` that holds one footage frame (stills).
+struct OneFrame(CpuFrame);
+
+impl Media for OneFrame {
+    fn footage(&self, _m: &MediaRef, _t: Ticks) -> Option<CpuFrame> {
+        Some(self.0.clone())
+    }
+    fn matte(&self, _m: &MediaRef, _t: Ticks) -> Option<CpuFrame> {
+        None
+    }
+    fn part_texture(&self, _s: &ResRef, _f: &str) -> Option<CpuFrame> {
+        None
+    }
+}
+
+/// IEEE 754 binary16 → f32.
+#[must_use]
+pub fn f16_to_f32(h: u16) -> f32 {
+    let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exp = i32::from((h >> 10) & 0x1f);
+    let man = f32::from(h & 0x3ff);
+    match exp {
+        0 => sign * man * 2f32.powi(-24),
+        31 => {
+            if man == 0.0 {
+                sign * f32::INFINITY
+            } else {
+                f32::NAN
+            }
+        }
+        e => sign * (1.0 + man / 1024.0) * 2f32.powi(e - 15),
+    }
+}
+
+/// Linear → sRGB-encoded (the piecewise sRGB OETF).
+#[must_use]
+pub fn srgb_encode(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
 }
 
 fn footage_card(tex: Tex, zoom: f64, roll: f64, material: Option<Material>, z: f64) -> CardDraw {
