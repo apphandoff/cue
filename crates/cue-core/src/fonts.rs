@@ -79,6 +79,16 @@ impl Face {
         self.rb().is_some_and(|f| s.chars().all(|c| c.is_whitespace() || c.is_control() || f.glyph_index(c).is_some()))
     }
 
+    /// Whether the face draws its own colours (COLR, CBDT or sbix): its runs rasterise to the
+    /// untinted colour layer.
+    #[must_use]
+    pub fn is_color(&self) -> bool {
+        self.rb().is_some_and(|f| {
+            let t = f.tables();
+            t.colr.is_some() || t.cbdt.is_some() || t.sbix.is_some()
+        })
+    }
+
     /// x-height in font units per em (falls back to 0.5 em).
     #[must_use]
     pub fn x_height_em(&self) -> f32 {
@@ -385,9 +395,26 @@ mod tests {
     fn uncovered_glyph_is_a_compile_error() {
         let l = lib();
         let spec = FontSpec { family: "Inter".into(), weight: Some(600), italic: false };
-        let err = shape_line(&l, &spec, &[], "ok \u{1F600}", 48.0, "b01.k").unwrap_err();
+        // a private-use code point no library font maps
+        let err = shape_line(&l, &spec, &[], "ok \u{10FFFD}", 48.0, "b01.k").unwrap_err();
         assert_eq!(err.code, Code::GlyphMissing);
-        assert!(err.message.contains("U+1F600"));
+        assert!(err.message.contains("U+10FFFD"));
+    }
+
+    /// Emoji fall back to the bundled colour font, ZWJ sequences shape to one glyph, and the run
+    /// is marked colour (01 §14).
+    #[test]
+    fn emoji_fall_back_to_the_colour_font() {
+        let l = lib();
+        let spec = FontSpec { family: "Instrument Serif".into(), weight: None, italic: true };
+        let (line, warns) =
+            shape_line(&l, &spec, &[], "attention \u{1F600}\u{1F3AC}\u{1F469}\u{200D}\u{1F4BB}", 64.0, "b07.k").unwrap();
+        let emoji: Vec<_> = line.runs.iter().filter(|r| r.face.family == "Noto Color Emoji").collect();
+        assert_eq!(emoji.len(), 1, "one emoji run");
+        assert!(emoji[0].face.is_color() && !line.runs[0].face.is_color());
+        assert_eq!(emoji[0].glyphs.len(), 3, "the woman-technologist ZWJ sequence is one glyph");
+        assert!(emoji[0].glyphs.iter().all(|g| g.0 != 0));
+        assert!(warns.iter().any(|w| w.message.contains("W_FONT_FALLBACK")));
     }
 
     #[test]

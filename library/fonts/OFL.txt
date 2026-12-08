@@ -1,4 +1,7 @@
 Copyright 2022 The Instrument Serif Project Authors (https://github.com/Instrument/instrument-serif)
+Copyright 2021 Google Inc. All Rights Reserved. (Noto Color Emoji)
+  NotoColorEmoji-COLRv1.ttf is NotoColorEmoji-Regular.ttf from github.com/google/fonts
+  (ofl/notocoloremoji) with its SVG table removed; the COLRv1 glyphs are unmodified.
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

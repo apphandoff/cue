@@ -166,11 +166,13 @@ fn lut_texture(gpu: &Gpu, pool: &mut GpuPool, lut: &crate::lut::Lut3d) -> GpuLut
     GpuLut { lease, size: n, domain_min: lut.domain_min, domain_max: lut.domain_max }
 }
 
+#[derive(Clone)]
 enum Tex {
     Cached(ContentHash),
     Temp(usize),
 }
 
+#[derive(Clone)]
 struct CardDraw {
     tex: Tex,
     /// Screen-aligned footage card (no projection): zoom, roll.
@@ -1001,16 +1003,28 @@ impl Engine {
                     let key = ContentHash::of(
                         format!("text|{text}|{}|{:?}|{px}|{:.3}|{h}", font.family, font.weight, st.reveal).as_bytes(),
                     );
-                    let (hash, rw, rh) = self.raster_cached(key, || raster::text(&line, st.reveal));
+                    let (hash, rw, rh) =
+                        self.raster_cached(key.clone(), || raster::text(&line, st.reveal, raster::TextLayer::Type));
                     let k = 1.0 / f64::from(h);
-                    draws.push(CardDraw {
+                    let size = [f64::from(rw) * k * st.scale, f64::from(rh) * k * st.scale];
+                    let colour = raster::has_colour(&line).then(|| {
+                        let ck = ContentHash::of(format!("{key}|colour").as_bytes());
+                        self.raster_cached(ck, || raster::text(&line, st.reveal, raster::TextLayer::Colour)).0
+                    });
+                    let ty = CardDraw {
                         tex: Tex::Cached(hash),
-                        size: [f64::from(rw) * k * st.scale, f64::from(rh) * k * st.scale],
+                        size,
                         premult: true,
                         tint: n.tint.or_else(|| palette("ink")),
                         light: None,
                         ..base
-                    });
+                    };
+                    // emoji keep their own colours: an untinted card exactly over the type (a
+                    // template material still remaps them, so the palette lock holds); equal
+                    // order keys keep insertion order, so it draws after the type
+                    let co = colour.map(|chash| CardDraw { tex: Tex::Cached(chash), tint: None, ..ty.clone() });
+                    draws.push(ty);
+                    draws.extend(co);
                 }
                 IrKind::Shape { generator: Some((g, dials)), stroke, fill, vector, .. } => {
                     let px = ((f64::from(h) * 0.6) as u32).clamp(64, 2048);

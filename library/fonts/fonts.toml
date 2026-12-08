@@ -41,3 +41,11 @@ name = "Noto Sans Devanagari"
 class = "sans"
 files = { regular = "NotoSansDevanagari[wdth,wght].ttf" }
 scripts = ["Devanagari"]
+
+# Colour emoji (COLRv1 vectors, crisp at any size), the last fallback of every stack. Its runs
+# rasterise to their own untinted layer: a role's token tints the type, never the emoji.
+[[family]]
+name = "Noto Color Emoji"
+class = "emoji"
+files = { regular = "NotoColorEmoji-COLRv1.ttf" }
+scripts = ["Emoji"]

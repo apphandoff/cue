@@ -30,9 +30,25 @@ fn finish(ctx: &mut RenderContext, res: &mut Resources, w: u32, h: u32) -> Raste
     Raster { w, h, rgba: pm.data_as_u8_slice().to_vec() }
 }
 
-/// Draw a shaped line in white (the card shader tints it with the node's token).
+/// Which glyphs of a line a text raster holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextLayer {
+    /// Outline glyphs in white: the card shader tints them with the node's token.
+    Type,
+    /// Colour glyphs (COLR/CBDT/sbix emoji) in their own colours: an untinted card on top.
+    Colour,
+}
+
+/// Whether a shaped line has colour glyphs (and so a [`TextLayer::Colour`] raster).
 #[must_use]
-pub fn text(line: &ShapedLine, reveal: f64) -> Raster {
+pub fn has_colour(line: &ShapedLine) -> bool {
+    line.runs.iter().any(|r| r.face.is_color() && !r.glyphs.is_empty())
+}
+
+/// Draw one layer of a shaped line. Both layers share one size and origin, so their cards
+/// overlap exactly.
+#[must_use]
+pub fn text(line: &ShapedLine, reveal: f64, layer: TextLayer) -> Raster {
     let pad = 4.0;
     let w = (line.width + pad * 2.0).ceil().clamp(1.0, 16_000.0) as u32;
     let h = (line.ascent + line.descent + pad * 2.0).ceil().clamp(1.0, 16_000.0) as u32;
@@ -43,6 +59,9 @@ pub fn text(line: &ShapedLine, reveal: f64) -> Raster {
     // reveal: glyphs appear left to right (type-on, 01 §6 `reveal`)
     let limit = f64::from(line.width) * reveal.clamp(0.0, 1.0) + f64::from(pad);
     for run in &line.runs {
+        if run.face.is_color() != (layer == TextLayer::Colour) {
+            continue;
+        }
         let font = FontData::new(Blob::new(run.face.file.data.clone()), 0);
         let coords = run.face.normalized_coords();
         let glyphs: Vec<vello_cpu::Glyph> = run
@@ -195,4 +214,60 @@ pub fn shape(
         ctx.stroke_path(&ticks);
     }
     finish(&mut ctx, &mut res, px, px)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::fonts::{FontLibrary, shape_line};
+    use cue_contracts::cfg::style::FontSpec;
+
+    /// Emoji rasterise in colour on their own layer; the type layer keeps only the outline
+    /// glyphs (white, to be tinted).
+    #[test]
+    fn emoji_render_in_colour_on_their_own_layer() {
+        let lib = FontLibrary::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/fonts")).unwrap();
+        let spec = FontSpec { family: "Inter".into(), weight: Some(600), italic: false };
+        let (line, _) = shape_line(&lib, &spec, &[], "go \u{1F680}\u{1F308}", 96.0, "b01.k").unwrap();
+        assert!(has_colour(&line));
+        let ty = text(&line, 1.0, TextLayer::Type);
+        let co = text(&line, 1.0, TextLayer::Colour);
+        assert_eq!((ty.w, ty.h), (co.w, co.h));
+        let px = |r: &Raster| r.rgba.as_chunks::<4>().0.to_vec();
+        // the type layer is greyscale (white glyphs, premultiplied)
+        assert!(px(&ty).iter().all(|p| p[0] == p[1] && p[1] == p[2]));
+        assert!(px(&ty).iter().any(|p| p[3] > 200), "the type layer has the outline glyphs");
+        // the colour layer has saturated pixels (a rocket and a rainbow), and nothing where the
+        // Latin text is
+        let chroma = px(&co).iter().filter(|p| p[3] > 128 && (i32::from(p[0]) - i32::from(p[2])).abs() > 60).count();
+        assert!(chroma > 500, "colour emoji pixels ({chroma})");
+        let latin_end = line.runs[0].advance as u32;
+        for y in 0..co.h {
+            for x in 0..latin_end.min(co.w) {
+                assert_eq!(co.rgba[((y * co.w + x) * 4 + 3) as usize], 0, "no Latin glyphs in the colour layer");
+            }
+        }
+        // deterministic
+        assert_eq!(text(&line, 1.0, TextLayer::Colour).rgba, co.rgba);
+        // for human inspection: both layers, type tinted dark, over white
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/cue-frames");
+        if std::fs::create_dir_all(&dir).is_ok()
+            && let Ok(f) = std::fs::File::create(dir.join("emoji-layers.png"))
+        {
+            let mut out = Vec::with_capacity(co.rgba.len());
+            for (t, c) in ty.rgba.as_chunks::<4>().0.iter().zip(co.rgba.as_chunks::<4>().0) {
+                for k in 0..3 {
+                    let bg = 255.0 * (1.0 - f32::from(t[3]) / 255.0) + 30.0 * f32::from(t[3]) / 255.0;
+                    out.push((f32::from(c[k]) + bg * (1.0 - f32::from(c[3]) / 255.0)).round() as u8);
+                }
+                out.push(255);
+            }
+            let mut enc = png::Encoder::new(std::io::BufWriter::new(f), co.w, co.h);
+            enc.set_color(png::ColorType::Rgba);
+            if let Ok(mut wr) = enc.write_header() {
+                let _ = wr.write_image_data(&out);
+            }
+        }
+    }
 }
