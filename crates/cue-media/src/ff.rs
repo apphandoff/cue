@@ -302,6 +302,11 @@ impl Mp4Writer {
             enc.set_frame_rate(Some(fps));
             enc.set_gop(s.gop);
             enc.set_max_b_frames(usize::from(s.b_frames));
+            if s.rec709 {
+                // the GPU output transform writes BT.709 limited range: say so in the stream
+                enc.set_colorspace(ff::color::Space::BT709);
+                enc.set_color_range(ff::color::Range::MPEG);
+            }
             if octx.format().flags().contains(ff::format::Flags::GLOBAL_HEADER) {
                 enc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
             }
@@ -418,6 +423,54 @@ impl Mp4Writer {
         self.venc.send_frame(&nv).map_err(|e| MediaError::Encode(e.to_string()))?;
         self.frames += 1;
         self.drain_video()
+    }
+
+    /// Encode one NV12 frame (Y plane then interleaved UV plane, tightly packed), as produced by
+    /// the engine's GPU output transform: no CPU colour conversion on the export path.
+    pub fn push_nv12(&mut self, f: &CpuFrame, force_idr: bool) -> Result<(), MediaError> {
+        let (w, h) = (f.desc.w as usize, f.desc.h as usize);
+        if f.data.len() < w * h * 3 / 2 {
+            return Err(MediaError::Encode("short NV12 frame".into()));
+        }
+        let mut nv = ff::frame::Video::new(Pixel::NV12, f.desc.w, f.desc.h);
+        let ys = nv.stride(0);
+        for y in 0..h {
+            nv.data_mut(0)[y * ys..y * ys + w].copy_from_slice(&f.data[y * w..y * w + w]);
+        }
+        let uvs = nv.stride(1);
+        let base = w * h;
+        for y in 0..h / 2 {
+            nv.data_mut(1)[y * uvs..y * uvs + w].copy_from_slice(&f.data[base + y * w..base + y * w + w]);
+        }
+        nv.set_pts(Some(i64::from(self.frames)));
+        if force_idr {
+            nv.set_kind(ff::picture::Type::I);
+        }
+        self.venc.send_frame(&nv).map_err(|e| MediaError::Encode(e.to_string()))?;
+        self.frames += 1;
+        self.drain_video()
+    }
+
+    /// Convert RGBA8 to NV12 with swscale (reference conversion for tests and stills).
+    pub fn rgba_to_nv12(&mut self, f: &CpuFrame) -> Result<Vec<u8>, MediaError> {
+        let mut src = ff::frame::Video::new(Pixel::RGBA, f.desc.w, f.desc.h);
+        let stride = src.stride(0);
+        for y in 0..f.desc.h as usize {
+            let s = y * f.stride as usize;
+            src.data_mut(0)[y * stride..y * stride + f.desc.w as usize * 4]
+                .copy_from_slice(&f.data[s..s + f.desc.w as usize * 4]);
+        }
+        let mut nv = ff::frame::Video::empty();
+        self.scaler.run(&src, &mut nv).map_err(err)?;
+        let (w, h) = (f.desc.w as usize, f.desc.h as usize);
+        let mut out = Vec::with_capacity(w * h * 3 / 2);
+        for y in 0..h {
+            out.extend_from_slice(&nv.data(0)[y * nv.stride(0)..y * nv.stride(0) + w]);
+        }
+        for y in 0..h / 2 {
+            out.extend_from_slice(&nv.data(1)[y * nv.stride(1)..y * nv.stride(1) + w]);
+        }
+        Ok(out)
     }
 
     /// Queue interleaved stereo samples.

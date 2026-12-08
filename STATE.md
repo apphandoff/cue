@@ -5,7 +5,7 @@ updated: 2026-12-08 · by: Claude (Opus 5.5) session "bootstrap + P1 + P2 (cue-d
 | phase | status | owner | acceptance | last result |
 |---|---|---|---|---|
 | P1 contracts | **closed** | this session | `cargo xtask accept p1` | **PASS**: 5/5 steps (stub lint · clippy -D warnings · 33 tests · contracts --check 52 files · tsc strict 0 errors) |
-| P2 engine core | **accepting**: all three crates built | this session | `cargo xtask accept p2` | **6/9 pass**; FAIL: export speed 0.43× realtime at 1080×1920 (gate 3×, defined for RTX-3060 class), 10-min soak not built, 60 s real-clip export not built (needs P3) |
+| P2 engine core | **accepting** | this session | `cargo xtask accept p2` | **6/9 pass**; FAIL: export speed **1.56× realtime** at 1080×1920 on the GTX 1050 Ti (gate 3×, defined for RTX-3060 class), 10-min soak not built, 60 s real-clip export not built (needs P3) |
 | P3 index | not started | — | `cargo xtask accept p3` | — |
 | P4 craft kit | not started | — | `cargo xtask accept p4` | — |
 | P5 agents + harness | not started | — | `cargo xtask accept p5` | — |
@@ -72,7 +72,7 @@ Crates are added to the workspace when their phase builds them at full strength;
 - Proxy generation (02 stage 1) is not built.
 
 ## failing right now
-- `cargo xtask accept p2` → step "export speed 1080x1920": **0.43× realtime** (187 frames in 14.6 s, h264_nvenc, GTX 1050 Ti). The 3× gate is defined for an RTX-3060-class runner, but the bottleneck is CPU-side: software decode of the source, the CPU matte merge at full resolution, sws RGBA→NV12, and a synchronous readback every frame. The fix is spec'd in 01 §10 (GPU NV12 pass, pipelined readback, GPU matte composite).
+- `cargo xtask accept p2` → step "export speed 1080x1920": **1.56× realtime** (187 frames in 3.98 s, h264_nvenc, GTX 1050 Ti); it was 0.43× earlier in this session. Profiling found SHA-256 frame hashing at 35–44 ms a frame (now BLAKE3 `FrameHash`, 2.5 ms) and CPU RGBA→NV12 (now a GPU compute output transform, exact BT.709 limited range, stream tagged bt709/tv). The matte merge also moved into the card shader. Remaining per-frame cost: about 5 ms collect (decode + footage upload), 4 ms GPU, then a synchronous map wait and NVENC. The next lever is double-buffered async readback so frame N+1 renders while N maps and encodes. The 3× gate is defined for RTX-3060-class hardware; run `CUE_PERF_GATE=1 cargo xtask accept p2` there.
 - `accept p2` → "10-minute GPU budget soak": not built (pressure ladder + DXGI budget).
 - `accept p2` → "60 s export from a real 60 s clip with index records": not built (needs P3).
 - All other gates pass: P1 33/33, cue-doc 12, incremental compile worst 2.3 ms (budget 50 ms), cue-core 9 (GPU determinism), cue-media 5.
@@ -90,4 +90,4 @@ Crates are added to the workspace when their phase builds them at full strength;
 - `curves/*.toml` (10 named curves: piecewise cubic Béziers, validated monotonic, no linear), `springs.toml`, `presets.toml` (in/out), `looks/*.toml` (9 looks × 5 roles), `lights.toml` (5 presets), `raw.style.cue` (the style `@raw` spaces resolve against). Curve values are designed defaults; `/reverse` `fit_curve` refines them from measured edits in v1.0.
 
 ## next entry point
-`crates/cue-core/src/compositor.rs` → export throughput, the failing P2 step. Add a GPU NV12 conversion pass (compute, 01 §10 step 1) and a double-buffered async readback so frame N+1 renders while N maps, and move the matte merge into the card shader (a second texture binding) instead of the CPU loop. Measure with `cargo xtask accept p2`, step "export speed". Then the tile cache (01 §10), the trait-object wiring of `Renderer`/`MediaDecoder`/`MediaEncoder`, D3D11VA decode, and the soak test.
+`crates/cue-core/src/compositor.rs` `render_impl`: split it into `submit(frame) → Pending` and `collect(Pending) → Frame`, then double-buffer the export loop in `crates/cue-media/src/export.rs`. Measure with `cargo xtask accept p2`, step "export speed" (profile with `CUE_PROFILE=1`). Then the tile cache (01 §10), the 10-minute soak (pressure ladder + DXGI budget), trait-object wiring of `Renderer`/`MediaDecoder`/`MediaEncoder`, and D3D11VA decode. After that, P3 (`cue-index`) unblocks the 60 s real-clip gate.

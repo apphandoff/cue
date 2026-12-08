@@ -160,3 +160,85 @@ fn p2_full_resolution_export_speed() {
         assert!(factor >= 3.0, "P2 gate: ≥ 3× realtime at 1080×1920, measured {factor:.2}×");
     }
 }
+
+#[test]
+#[ignore = "profiling"]
+fn profile_export_stages() {
+    use std::time::Instant;
+    let loc = Loc { clip: clip() };
+    let (lib, style, records, res, reg) = (library(), style("arthur"), records(), FileRes::new(), registry(&[]));
+    let ctx = Ctx { lib: &lib, style: &style, records: &records, res: &res, registry: &reg };
+    let ir = DocCompiler::new().compile_src(&fixture("scene/valid/arthur-b07.kdl"), &ctx, 0).unwrap().ir;
+    let mut engine = Engine::new(&root().join("library")).unwrap();
+    let mut r = VideoReader::open(&loc.clip).unwrap();
+    let t = Instant::now();
+    for f in 0..60 {
+        let _ = r.frame_at(Ticks(f * 8000)).unwrap();
+    }
+    println!("decode 540x960: {:.2} ms/frame", t.elapsed().as_secs_f64() * 1000.0 / 60.0);
+    let src = cue_media::export::FileSource::new(&loc);
+    let t = Instant::now();
+    let mut last = None;
+    for f in 0..60 {
+        last = Some(engine.render(&ir, f, 1080, 1920, &src, &NoTracks).unwrap());
+    }
+    println!("render+readback 1080x1920 (incl. decode): {:.2} ms/frame", t.elapsed().as_secs_f64() * 1000.0 / 60.0);
+    let set = cue_media::export::export_settings(&ir);
+    let mut w =
+        cue_media::ff::Mp4Writer::create(&root().join("target/cue-media-fixtures/prof.mp4"), &set, false).unwrap();
+    let fr = last.unwrap();
+    let t = Instant::now();
+    for i in 0..60 {
+        w.push_frame(&fr.pixels, i % 60 == 0).unwrap();
+    }
+    println!("rgba->nv12 + nvenc 1080x1920: {:.2} ms/frame", t.elapsed().as_secs_f64() * 1000.0 / 60.0);
+    let _ = w.finish();
+}
+
+#[test]
+fn gpu_nv12_matches_ffmpeg_conversion() {
+    let loc = Loc { clip: clip() };
+    let (lib, style, records, res, reg) = (library(), style("arthur"), records(), FileRes::new(), registry(&[]));
+    let ctx = Ctx { lib: &lib, style: &style, records: &records, res: &res, registry: &reg };
+    let ir = DocCompiler::new().compile_src(&fixture("scene/valid/arthur-b07.kdl"), &ctx, 0).unwrap().ir;
+    let mut engine = Engine::new(&root().join("library")).unwrap();
+    let src = cue_media::export::FileSource::new(&loc);
+    let rgba = engine.render(&ir, 100, 540, 960, &src, &NoTracks).unwrap();
+    let nv = engine.render_nv12(&ir, 100, 540, 960, &src, &NoTracks).unwrap();
+    // the exact BT.709 limited-range transform of the same RGBA frame (R'G'B' as encoded)
+    let (w, h) = (540usize, 960usize);
+    let px = |x: usize, y: usize| {
+        let i = (y * w + x) * 4;
+        let c = |k: usize| f64::from(rgba.pixels.data[i + k]) / 255.0;
+        let (r, g, b) = (c(0), c(1), c(2));
+        let yy = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        [16.0 + 219.0 * yy, 128.0 + 224.0 * (b - yy) / 1.8556, 128.0 + 224.0 * (r - yy) / 1.5748]
+    };
+    let mut reference = Vec::with_capacity(w * h * 3 / 2);
+    for y in 0..h {
+        for x in 0..w {
+            reference.push(px(x, y)[0].round().clamp(0.0, 255.0) as u8);
+        }
+    }
+    for by in 0..h / 2 {
+        for bx in 0..w / 2 {
+            let mut acc = [0.0; 3];
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let p = px(bx * 2 + dx, by * 2 + dy);
+                for k in 0..3 {
+                    acc[k] += p[k] / 4.0;
+                }
+            }
+            reference.push(acc[1].round().clamp(0.0, 255.0) as u8);
+            reference.push(acc[2].round().clamp(0.0, 255.0) as u8);
+        }
+    }
+    assert_eq!(reference.len(), nv.pixels.data.len());
+    let ny = 540 * 960;
+    let maxd_y = (0..ny).map(|i| reference[i].abs_diff(nv.pixels.data[i])).max().unwrap();
+    let mean_uv = (ny..reference.len()).map(|i| f64::from(reference[i].abs_diff(nv.pixels.data[i]))).sum::<f64>()
+        / (reference.len() - ny) as f64;
+    eprintln!("NV12 GPU vs exact BT.709: max |ΔY| {maxd_y}, mean |ΔUV| {mean_uv:.3}");
+    assert!(maxd_y <= 1, "luma is the exact BT.709 transform (±1 rounding)");
+    assert!(mean_uv < 0.6, "chroma is the exact 2×2-averaged transform");
+}

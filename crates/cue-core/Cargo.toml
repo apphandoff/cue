@@ -22,6 +22,7 @@ rustybuzz = "0.20"
 unicode-script = "0.5"
 unicode-bidi = "0.3"
 png = "0.18"
+blake3 = "1.8"
 toml.workspace = true
 
 [dev-dependencies]

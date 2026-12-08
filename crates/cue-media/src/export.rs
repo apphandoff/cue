@@ -150,10 +150,10 @@ pub fn export(
     let mut hashes = Vec::with_capacity(ir.frames as usize);
     let spf = (f64::from(RATE) / ir.fps.as_f64()) as usize;
     for f in 0..ir.frames {
-        let frame = engine.render(ir, f, w, h, &src, tracks).map_err(|e| MediaError::Encode(e.to_string()))?;
+        let frame = engine.render_nv12(ir, f, w, h, &src, tracks).map_err(|e| MediaError::Encode(e.to_string()))?;
         hashes.push(frame.hash.to_string());
         let idr = f % i64::from(settings.gop) == 0;
-        writer.push_frame(&frame.pixels, idr)?;
+        writer.push_nv12(&frame.pixels, idr)?;
         if with_audio {
             let a0 = (f as usize * spf * 2).min(mastered.s.len());
             let a1 = ((f as usize + 1) * spf * 2).min(mastered.s.len());

@@ -2,9 +2,11 @@
 // luminance, locked to the template's palette by the material, composited premultiplied.
 
 struct Card {
+    // flags: x = sample the subject matte (binding 3) into alpha
     clip: array<vec4<f32>, 4>,   // projected corners: TL, TR, BL, BR (x·w, y·w, 0.5·w, w)
     world: array<vec4<f32>, 4>,  // world positions of the corners (lighting)
     uv: vec4<f32>,               // u0, v0, u1, v1
+    flags: vec4<f32>,            // matte (0/1), unused ×3
     p0: vec4<f32>,               // opacity, lod, premultiplied-sRGB input (0/1), shadow pass (0/1)
     tint: vec4<f32>,             // rgb (linear), enabled
     remap0: vec4<f32>,           // stop 0 rgb, stop count (0 = no material)
@@ -21,6 +23,7 @@ struct Card {
 @group(0) @binding(0) var<uniform> card: Card;
 @group(0) @binding(1) var tex: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
+@group(0) @binding(3) var matte: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -107,6 +110,10 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     }
     let c = textureSampleLevel(tex, samp, uv, card.p0.y);
     var a = c.a * card.p0.x;
+    if (card.flags.x > 0.5) {
+        // the half-resolution matte, upsampled by the linear sampler (01 §15)
+        a = a * textureSampleLevel(matte, samp, in.uv, 0.0).r;
+    }
     // shadow pass: the card's alpha, dark, projected along the light (01 §5)
     if (card.p0.w > 0.5) {
         return vec4(0.0, 0.0, 0.0, a * 0.55);
