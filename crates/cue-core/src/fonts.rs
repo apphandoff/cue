@@ -408,7 +408,8 @@ mod tests {
         let l = lib();
         let spec = FontSpec { family: "Instrument Serif".into(), weight: None, italic: true };
         let (line, warns) =
-            shape_line(&l, &spec, &[], "attention \u{1F600}\u{1F3AC}\u{1F469}\u{200D}\u{1F4BB}", 64.0, "b07.k").unwrap();
+            shape_line(&l, &spec, &[], "attention \u{1F600}\u{1F3AC}\u{1F469}\u{200D}\u{1F4BB}", 64.0, "b07.k")
+                .unwrap();
         let emoji: Vec<_> = line.runs.iter().filter(|r| r.face.family == "Noto Color Emoji").collect();
         assert_eq!(emoji.len(), 1, "one emoji run");
         assert!(emoji[0].face.is_color() && !line.runs[0].face.is_color());

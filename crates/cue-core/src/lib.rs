@@ -10,10 +10,10 @@
 pub mod compositor;
 pub mod fonts;
 pub mod gpu;
+pub mod lut;
+pub mod matte;
 pub mod noise;
 pub mod raster;
 pub mod solver;
-pub mod lut;
-pub mod matte;
 pub mod tiles;
 pub mod vram;

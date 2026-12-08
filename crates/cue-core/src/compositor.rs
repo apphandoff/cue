@@ -770,6 +770,10 @@ impl Engine {
             self.budget.settle(u64::MAX);
             self.tiles.shrink_gpu(0, &mut self.pool);
             self.pool.trim();
+        } else {
+            // the frame's working set peaks now (its targets are still leased or pooled): the
+            // ladder sees the real footprint, not the lull between frames
+            self.budget.settle(self.pool.resident_bytes());
         }
         r
     }
@@ -933,11 +937,9 @@ impl Engine {
                 subject_needed = false;
                 let mat = n.material.as_ref().map(|x| x.1.clone());
                 let foot = self.footage_temp(media, m, src_t, &mut temps, &mut seen, &mut conv, &mut fbufs);
-                if let Some(c) =
-                    foot.and_then(|fi| {
-                        self.subject(media, m, src_t, fi, zoom, cam.rz, mat, n.z, &mut temps, &mut conv, &mut fbufs)
-                    })
-                {
+                if let Some(c) = foot.and_then(|fi| {
+                    self.subject(media, m, src_t, fi, zoom, cam.rz, mat, n.z, &mut temps, &mut conv, &mut fbufs)
+                }) {
                     draws.push(c);
                 }
             }
@@ -1460,7 +1462,12 @@ impl Engine {
         }
         Ok(Frame {
             index: p.index,
-            pixels: CpuFrame { desc: FrameDesc { w, h, format: PixelFormat::Rgba8 }, stride: w * 4, pts: p.pts, data },
+            pixels: if p.nv12 {
+                // packed NV12: Y rows of `w` bytes, then interleaved UV rows of `w` bytes
+                CpuFrame { desc: FrameDesc { w, h, format: PixelFormat::Nv12 }, stride: w, pts: p.pts, data }
+            } else {
+                CpuFrame { desc: FrameDesc { w, h, format: PixelFormat::Rgba8 }, stride: w * 4, pts: p.pts, data }
+            },
             hash,
             warnings: p.warnings,
         })
@@ -1688,8 +1695,16 @@ impl Engine {
         let matte_idx = self.matte_temp(&a, temps)?;
         // the half-resolution matte becomes a full-resolution alpha guided by the frame, with the
         // edge band decontaminated (01 §15); the subject card samples that texture directly
-        let refined =
-            self.matte_refine.record(&self.gpu, &mut self.pool, conv, &self.sampler, temps, footage, matte_idx, bufs)?;
+        let refined = self.matte_refine.record(
+            &self.gpu,
+            &mut self.pool,
+            conv,
+            &self.sampler,
+            temps,
+            footage,
+            matte_idx,
+            bufs,
+        )?;
         let mut c = footage_card(Tex::Temp(refined), zoom, roll, material, z);
         c.order = (z, "~subject".into());
         Some(c)
@@ -1746,9 +1761,10 @@ impl Engine {
             .ok_or_else(|| EngineError::Asset("matte refinement".into()))?;
         let row = (w * 8).div_ceil(256) * 256;
         let size = u64::from(row) * u64::from(h);
-        let rb = self
-            .pool
-            .lease_buffer(&self.gpu.device, BufKey::new(size, wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ));
+        let rb = self.pool.lease_buffer(
+            &self.gpu.device,
+            BufKey::new(size, wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ),
+        );
         conv.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &temps[oi].0.texture,
@@ -1959,9 +1975,10 @@ fn velocity(
             order: (0.0, String::new()),
         }
     };
-    let (Some(a), Some(b)) =
-        (project(&pose(open), cam_open, aspect, w, h, [0.0; 2]), project(&pose(close), cam_close, aspect, w, h, [0.0; 2]))
-    else {
+    let (Some(a), Some(b)) = (
+        project(&pose(open), cam_open, aspect, w, h, [0.0; 2]),
+        project(&pose(close), cam_close, aspect, w, h, [0.0; 2]),
+    ) else {
         return [[0.0; 2]; 4];
     };
     std::array::from_fn(|i| [b.2[i][0] - a.2[i][0], b.2[i][1] - a.2[i][1]])

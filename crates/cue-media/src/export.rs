@@ -561,8 +561,7 @@ pub fn export_with(
             if let Some(slot) = hashes.get_mut(index as usize) {
                 *slot = Some(fr.hash.to_string());
             }
-            let mut frame = fr.pixels;
-            frame.desc.format = cue_contracts::media::PixelFormat::Nv12;
+            let frame = fr.pixels;
             etx.send(EncodeMsg::Video { frame, idr: index % gop == 0, index }).is_ok()
         };
         let mut in_flight: Option<Pending> = None;

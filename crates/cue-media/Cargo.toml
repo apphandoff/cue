@@ -15,10 +15,10 @@ thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 blake3 = "1.8"
+png = "0.18"
 ffmpeg-next = { version = "8", default-features = false, features = ["codec", "format", "software-resampling", "software-scaling"] }
 
 [dev-dependencies]
-png = "0.18"
 
 [lints]
 workspace = true

@@ -10,7 +10,6 @@ use std::path::Path;
 use std::process::Command;
 
 use common::*;
-use fixture::*;
 use cue_contracts::media::PixelFormat;
 use cue_contracts::time::Ticks;
 use cue_core::compositor::Engine;
@@ -20,6 +19,7 @@ use cue_doc::resolve::Ctx;
 use cue_media::audio::MixSettings;
 use cue_media::export::export;
 use cue_media::ff::{DecodePref, VideoReader, probe};
+use fixture::*;
 
 #[test]
 fn probe_and_frame_accurate_decode() {

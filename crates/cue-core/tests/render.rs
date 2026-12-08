@@ -268,7 +268,8 @@ fn template_lut_grades_the_frame() {
     let w = e.render(&warm, f, 270, 480, &FileMedia, &NoTracks).unwrap();
     let max_id = p.pixels.data.iter().zip(&i.pixels.data).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
     assert!(max_id <= 1, "identity LUT moves a pixel by {max_id}");
-    let mean = |d: &[u8], c: usize| d.as_chunks::<4>().0.iter().map(|px| f64::from(px[c])).sum::<f64>() / (270.0 * 480.0);
+    let mean =
+        |d: &[u8], c: usize| d.as_chunks::<4>().0.iter().map(|px| f64::from(px[c])).sum::<f64>() / (270.0 * 480.0);
     let (pr, pb) = (mean(&p.pixels.data, 0), mean(&p.pixels.data, 2));
     let (wr, wb) = (mean(&w.pixels.data, 0), mean(&w.pixels.data, 2));
     eprintln!("mean R {pr:.1} -> {wr:.1}, mean B {pb:.1} -> {wb:.1}");

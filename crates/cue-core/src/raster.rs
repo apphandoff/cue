@@ -227,7 +227,8 @@ mod tests {
     /// glyphs (white, to be tinted).
     #[test]
     fn emoji_render_in_colour_on_their_own_layer() {
-        let lib = FontLibrary::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/fonts")).unwrap();
+        let lib =
+            FontLibrary::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/fonts")).unwrap();
         let spec = FontSpec { family: "Inter".into(), weight: Some(600), italic: false };
         let (line, _) = shape_line(&lib, &spec, &[], "go \u{1F680}\u{1F308}", 96.0, "b01.k").unwrap();
         assert!(has_colour(&line));

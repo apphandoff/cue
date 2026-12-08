@@ -5,8 +5,9 @@
 //! - **0–35 %** the OS budget as read (DXGI);
 //! - **35–55 %** a ~300 MiB cap: the class caps alone must hold it (tiles and layer textures
 //!   shrink), no ladder step needed;
-//! - **55–75 %** a 64 MiB cap, below one frame's working set: the ladder must climb to its top,
-//!   with idle pool memory and every GPU tile released;
+//! - **55–75 %** the floor cap (4 MiB, less than one card-resolution rgba16f target), below a
+//!   frame's working set (measured through the phase): the ladder must climb to its top, with
+//!   idle pool memory and every GPU tile released;
 //! - **75–100 %** lifted: the ladder steps back down.
 //!
 //! Gates: zero allocation failures; resident memory inside the cap whenever the cap is above the
@@ -87,7 +88,8 @@ fn soak(secs: u64) {
     let (mut frames, mut pass) = (0u64, 0u32);
     let (mut peak, mut peak_limited, mut max_pressure) = (0u64, 0u64, Pressure::None);
     let mut invariance_checked = 0;
-    let mut phase = 0; // 0 normal, 1 limited, 2 lifted
+    let mut phase = 0; // 0 normal, 1 limited, 2 below the working set, 3 lifted
+    let mut working_set = 0u64; // the most resident memory seen under the floor cap
     let mut last_sample = Instant::now();
     let reads0 = engine.budget.reads;
     'outer: loop {
@@ -114,17 +116,25 @@ fn soak(secs: u64) {
                     engine.collect(p).unwrap();
                     frames += 1;
                 }
-                // cap = 0.7 · budget − 512 MiB: 1160 MiB of budget → ~300 MiB, 823 MiB → 64 MiB
+                // cap = 0.7 · budget − 512 MiB: 1160 MiB of budget → ~300 MiB, 512 MiB → the floor
                 engine.budget.set_limit(match phase {
                     1 => Some(1160 * MIB),
-                    2 => Some(823 * MIB),
+                    2 => Some(512 * MIB),
                     _ => None,
                 });
+                if phase == 2 {
+                    assert_eq!(engine.budget.cap(), cue_core::vram::FLOOR);
+                }
                 eprintln!("[{:>5.1}s] phase {phase}: cap {} MiB", el.as_secs_f64(), engine.budget.cap() / MIB);
                 if phase == 2 {
                     assert_eq!(max_pressure, Pressure::None, "the class caps alone held ~300 MiB");
                 }
                 if phase == 3 {
+                    assert!(
+                        working_set > cue_core::vram::FLOOR,
+                        "the floor cap was below a frame's working set ({} KiB)",
+                        working_set >> 10
+                    );
                     assert_eq!(max_pressure, Pressure::HalfPreview, "below the working set the ladder tops out");
                 }
             }
@@ -160,6 +170,9 @@ fn soak(secs: u64) {
                 if phase == 1 {
                     peak_limited = peak_limited.max(resident);
                 }
+                if phase == 2 {
+                    working_set = working_set.max(resident);
+                }
                 if phase == 1 || phase == 2 {
                     // the ladder never changes a pixel: a cold render under pressure matches
                     if let Some(p) = inflight.take() {
@@ -185,12 +198,13 @@ fn soak(secs: u64) {
     println!(
         "P2_SOAK secs={secs_run:.0} frames={frames} fps={fps:.1} passes={pass} failures={} peak_mib={} \
          peak_limited_mib={} cap_mib={} escalations={} max_pressure={max_pressure:?} reads={reads} \
-         invariance_checks={invariance_checked} source={:?}",
+         invariance_checks={invariance_checked} working_set_mib={} source={:?}",
         engine.alloc_failures,
         peak / MIB,
         peak_limited / MIB,
         full_cap / MIB,
         engine.budget.escalations,
+        working_set / MIB,
         engine.budget.source,
     );
     assert_eq!(engine.alloc_failures, 0, "zero allocation failures");

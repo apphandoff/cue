@@ -76,7 +76,12 @@ fn scene() -> (CpuFrame, CpuFrame, Vec<f32>) {
         pts: Ticks::ZERO,
         data: blur.iter().map(|a| (a * 255.0).round() as u8).collect(),
     };
-    let footage = CpuFrame { desc: FrameDesc { w: W, h: H, format: PixelFormat::Rgba8 }, stride: W * 4, pts: Ticks::ZERO, data: rgba };
+    let footage = CpuFrame {
+        desc: FrameDesc { w: W, h: H, format: PixelFormat::Rgba8 },
+        stride: W * 4,
+        pts: Ticks::ZERO,
+        data: rgba,
+    };
     (footage, matte, gt)
 }
 

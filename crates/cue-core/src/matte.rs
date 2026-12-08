@@ -95,7 +95,10 @@ impl MatteRefine {
             ],
         );
         let mean_bgl = layout("matte.mean", &[uniform(0), tex(6, false), store(7, AB)]);
-        let apply_bgl = layout("matte.apply", &[uniform(0), tex(1, false), tex(8, false), tex(9, false), store(10, OUT), tex(12, false)]);
+        let apply_bgl = layout(
+            "matte.apply",
+            &[uniform(0), tex(1, false), tex(8, false), tex(9, false), store(10, OUT), tex(12, false)],
+        );
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("matte"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/matte.wgsl").into()),
@@ -159,8 +162,8 @@ impl MatteRefine {
         let fgl = lease(pool, BG, lw, lh);
         let ab2 = lease(pool, AB, lw, lh);
         let out = lease(pool, OUT, fw, fh);
-        let ub =
-            pool.lease_buffer(&gpu.device, BufKey::new(256, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST));
+        let ub = pool
+            .lease_buffer(&gpu.device, BufKey::new(256, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST));
         let mut params = [0u8; 32];
         for (i, v) in [lw, lh, fw, fh].into_iter().enumerate() {
             params[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
@@ -206,10 +209,8 @@ impl MatteRefine {
                     view(12, &fgl.view),
                 ],
             );
-            let mut cp = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("cue.matte"),
-                timestamp_writes: None,
-            });
+            let mut cp = enc
+                .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("cue.matte"), timestamp_writes: None });
             cp.set_pipeline(&self.stats);
             cp.set_bind_group(0, &g_stats, &[]);
             cp.dispatch_workgroups(lw.div_ceil(8), lh.div_ceil(8), 1);

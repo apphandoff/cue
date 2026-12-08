@@ -127,3 +127,39 @@ pub fn transfer(hw: &ff::frame::Video) -> Result<ff::frame::Video, ff::Error> {
     }
     Ok(sw)
 }
+
+/// Whether a hardware device of `kind` can be created on this machine.
+#[must_use]
+pub fn device_available(kind: HwDecode) -> bool {
+    let mut dev: *mut ffi::AVBufferRef = std::ptr::null_mut();
+    // SAFETY: as in `attach`: a valid out-pointer, default adapter, nothing allocated on failure.
+    let rc = unsafe {
+        ffi::av_hwdevice_ctx_create(&raw mut dev, kind.device_type(), std::ptr::null(), std::ptr::null_mut(), 0)
+    };
+    if rc < 0 || dev.is_null() {
+        return false;
+    }
+    // SAFETY: `dev` is the one reference we own; unref frees the device.
+    unsafe { ffi::av_buffer_unref(&raw mut dev) };
+    true
+}
+
+/// Whether libavcodec's decoder for `id` has a hardware path through a device of `kind`.
+#[must_use]
+pub fn decoder_supports(id: ff::codec::Id, kind: HwDecode) -> bool {
+    let Some(codec) = ff::decoder::find(id) else { return false };
+    for i in 0.. {
+        // SAFETY: `codec` is a static AVCodec from the registry; avcodec_get_hw_config returns
+        // a pointer into its static config table, or null past the end.
+        let cfg = unsafe { ffi::avcodec_get_hw_config(codec.as_ptr(), i) };
+        if cfg.is_null() {
+            return false;
+        }
+        // SAFETY: non-null, static, read-only.
+        let (dt, methods) = unsafe { ((*cfg).device_type, (*cfg).methods) };
+        if dt == kind.device_type() && methods & (ffi::AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX as i32) != 0 {
+            return true;
+        }
+    }
+    false
+}

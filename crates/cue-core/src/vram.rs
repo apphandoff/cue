@@ -34,6 +34,8 @@ pub enum BudgetSource {
 
 const MIB: u64 = 1 << 20;
 const RESERVE: u64 = 512 * MIB;
+/// The smallest cap: a budget that leaves less than this to cue is treated as this much.
+pub const FLOOR: u64 = 4 * MIB;
 const REREAD: Duration = Duration::from_secs(2);
 
 /// The cap of each memory class (bytes).
@@ -120,7 +122,12 @@ pub struct VramBudget {
     /// The owner's GPU memory limit (Settings → Performance), applied over the OS budget: for a
     /// GPU shared with other heavy apps. `None` = the OS budget alone.
     pub limit: Option<u64>,
-    read_at: Instant,
+    /// The OS budget before the owner's limit: OS overcommit is measured against this (the
+    /// process's usage also counts allocator blocks the driver keeps after cue frees textures,
+    /// so it says nothing about cue's own cap).
+    pub os_budget: u64,
+    /// The next periodic re-read, on a fixed 2 s grid (frame jitter never accumulates).
+    due: Instant,
     /// How many times the budget was read (the soak asserts it is live).
     pub reads: u64,
     /// The ladder step, and when it last changed.
@@ -150,7 +157,8 @@ impl VramBudget {
             source: BudgetSource::Fixed,
             os: OsBudget { budget: fixed, usage: 0 },
             limit: None,
-            read_at: now,
+            os_budget: fixed,
+            due: now + REREAD,
             reads: 0,
             pressure: Pressure::None,
             changed_at: now,
@@ -162,13 +170,14 @@ impl VramBudget {
 
     fn read(&mut self) {
         self.reads += 1;
-        self.read_at = Instant::now();
         #[cfg(windows)]
         if let Some(os) = self.dxgi.as_ref().and_then(dxgi::Reader::query) {
+            self.os_budget = os.budget;
             self.os = OsBudget { budget: self.limit.map_or(os.budget, |l| os.budget.min(l)), usage: os.usage };
             self.source = BudgetSource::Dxgi;
             return;
         }
+        self.os_budget = self.fixed;
         self.os = OsBudget { budget: self.limit.map_or(self.fixed, |l| self.fixed.min(l)), usage: self.os.usage };
         self.source = BudgetSource::Fixed;
     }
@@ -185,18 +194,24 @@ impl VramBudget {
         let signalled = self.dxgi.as_ref().is_some_and(dxgi::Reader::signalled);
         #[cfg(not(windows))]
         let signalled = false;
-        if signalled || self.read_at.elapsed() >= REREAD {
+        let now = Instant::now();
+        if signalled || now >= self.due {
             self.read();
+            if now >= self.due {
+                // stay on the grid unless a whole period was missed (a stalled frame)
+                self.due = if now - self.due < REREAD { self.due + REREAD } else { now + REREAD };
+            }
             return true;
         }
         false
     }
 
-    /// cue's cap: 70 % of the OS budget minus the 512 MiB reserve (never below 64 MiB, about
-    /// one 1080×1920 frame's working set: below that every frame runs at the ladder's top).
+    /// cue's cap: 70 % of the OS budget minus the 512 MiB reserve, never below [`FLOOR`]. A cap
+    /// under a frame's working set is honest: the ladder then sits at its top and the engine
+    /// renders from the leanest state it has, instead of pretending there is room.
     #[must_use]
     pub fn cap(&self) -> u64 {
-        (self.os.budget / 10 * 7).saturating_sub(RESERVE).max(64 * MIB)
+        (self.os.budget / 10 * 7).saturating_sub(RESERVE).max(FLOOR)
     }
 
     /// The split of the cap. An idle class (no index job: ONNX; no footage: decode) lends its
@@ -205,8 +220,7 @@ impl VramBudget {
     pub fn split(&self, onnx_active: bool, decode_active: bool) -> ClassCaps {
         let cap = self.cap();
         let pct = |p: u64| cap / 100 * p;
-        let mut c =
-            ClassCaps { decode: pct(15), tiles: pct(35), layers: pct(30), vello: pct(5), onnx: pct(15) };
+        let mut c = ClassCaps { decode: pct(15), tiles: pct(35), layers: pct(30), vello: pct(5), onnx: pct(15) };
         if !onnx_active {
             c.tiles += c.onnx;
             c.onnx = 0;
@@ -222,7 +236,7 @@ impl VramBudget {
     /// budget), one step down after 2 s comfortably under it.
     pub fn settle(&mut self, resident: u64) {
         let cap = self.cap();
-        let over = resident > cap || (self.source == BudgetSource::Dxgi && self.os.usage > self.os.budget);
+        let over = resident > cap || (self.source == BudgetSource::Dxgi && self.os.usage > self.os_budget);
         if over {
             let next = self.pressure.up();
             if next != self.pressure {
@@ -245,8 +259,7 @@ mod dxgi {
 
     use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
     use windows::Win32::Graphics::Dxgi::{
-        CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3,
-        IDXGIFactory1,
+        CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3, IDXGIFactory1,
     };
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
     use windows::core::{Interface, PCWSTR};
@@ -340,7 +353,9 @@ mod tests {
         assert_eq!(idle.onnx, 0);
         assert_eq!(idle.tiles, s.tiles + s.onnx, "an idle ONNX share goes to the tiles");
         assert_eq!(b.pressure, Pressure::None);
-        for want in [Pressure::TilesOut, Pressure::ShortRings, Pressure::Proxies, Pressure::IndexPaused, Pressure::HalfPreview] {
+        for want in
+            [Pressure::TilesOut, Pressure::ShortRings, Pressure::Proxies, Pressure::IndexPaused, Pressure::HalfPreview]
+        {
             b.settle(cap + 1);
             assert_eq!(b.pressure, want);
         }
@@ -357,7 +372,13 @@ mod tests {
     fn dxgi_reads_a_real_budget_for_the_wgpu_adapter() {
         let Ok(gpu) = crate::gpu::Gpu::new() else { return };
         let b = VramBudget::discover(gpu.info.vendor, gpu.info.device);
-        eprintln!("{:?}: budget {} MiB, usage {} MiB, cap {} MiB", b.source, b.os.budget / MIB, b.os.usage / MIB, b.cap() / MIB);
+        eprintln!(
+            "{:?}: budget {} MiB, usage {} MiB, cap {} MiB",
+            b.source,
+            b.os.budget / MIB,
+            b.os.usage / MIB,
+            b.cap() / MIB
+        );
         assert_eq!(b.source, BudgetSource::Dxgi, "the wgpu adapter is found through DXGI");
         assert!(b.os.budget > 512 * MIB && b.os.usage > 0);
     }

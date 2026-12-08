@@ -371,10 +371,13 @@ fn accept(phase: &str) -> bool {
                 let (ok, out) = run(cargo().args(["test", "--release", "-p", "cue-core"]));
                 (ok, summarize_tests(&out))
             });
-            step("cue-media: probe, frame-accurate decode, export + determinism, audio", &mut || {
-                let (ok, out) = run(cargo().args(["test", "--release", "-p", "cue-media"]));
-                (ok, summarize_tests(&out))
-            });
+            step(
+                "cue-media: HW decode + fallback, proxies, export + determinism, audio, frozen traits, preview stream",
+                &mut || {
+                    let (ok, out) = run(cargo().args(["test", "--release", "-p", "cue-media"]));
+                    (ok, summarize_tests(&out))
+                },
+            );
             step("export speed 1080x1920 (gate needs RTX-3060 class + CUE_PERF_GATE=1)", &mut || {
                 let (ok, out) = run(cargo().args([
                     "test",
@@ -400,12 +403,13 @@ fn accept(phase: &str) -> bool {
                 let gated = std::env::var("CUE_PERF_GATE").as_deref() == Ok("1");
                 (ok && factor >= 3.0, if gated { format!("{line}; gated") } else { line })
             });
-            step("one allocator: GPU textures and buffers only through GpuPool (01 §13)", &mut || {
-                match one_allocator() {
+            step(
+                "one allocator: GPU textures and buffers only through GpuPool (01 §13)",
+                &mut || match one_allocator() {
                     Ok(()) => (true, "create_texture/create_buffer only in cue-core/src/gpu.rs".into()),
                     Err(bad) => (false, bad.join("; ")),
-                }
-            });
+                },
+            );
             step("10-minute GPU budget soak (01 §13)", &mut || {
                 let mut c = cargo();
                 c.args(["test", "--release", "-p", "cue-media", "--test", "soak", "p2_gpu_budget", "--", "--ignored"])

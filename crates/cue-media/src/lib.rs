@@ -5,7 +5,9 @@
 #![deny(clippy::todo, clippy::unimplemented)]
 #![cfg_attr(test, allow(clippy::panic, clippy::unwrap_used, clippy::expect_used))]
 
+pub mod adapters;
 pub mod audio;
 pub mod export;
 pub mod ff;
 pub mod hwdec;
+pub mod sws;

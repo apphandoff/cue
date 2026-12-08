@@ -1,15 +1,19 @@
 //! FFmpeg (8.1 LGPL) through `ffmpeg-next`: probe, frame-accurate decode (BT.709 NV12 native or
-//! RGBA8), audio decode
-//! to 48 kHz stereo f32, and hardware encode (NVENC → QSV → AMF → MediaFoundation) to MP4
-//! with closed GOPs and AAC audio.
+//! RGBA8), audio decode to 48 kHz stereo f32, hardware encode (NVENC → QSV → AMF →
+//! MediaFoundation) to MP4 with closed GOPs and AAC audio, the low-latency packet encoder of the
+//! preview stream, and the intra-frame proxies.
 
 use std::path::Path;
 use std::sync::Once;
 
-use cue_contracts::media::{CpuFrame, EncodeSettings, FrameDesc, MediaInfo, PixelFormat, RateControl, VideoCodec};
-use cue_contracts::time::Ticks;
+use cue_contracts::media::{
+    CpuFrame, EncodeSettings, EncodedPacket, FrameDesc, MediaInfo, PixelFormat, RateControl, VideoCodec,
+};
+use cue_contracts::time::{Fps, Ticks};
 use ff::format::Pixel;
-use ff::software::scaling::{Context as Scaler, Flags};
+use ff::software::scaling::Flags;
+
+use crate::sws::Sws as Scaler;
 use ffmpeg_next as ff;
 
 use crate::audio::{RATE, Stereo};
@@ -375,6 +379,91 @@ pub struct RawPacket {
     pub data: Vec<u8>,
 }
 
+/// Open the first working encoder for `s` (hardware first, 01 §12): the encoder, its name, its
+/// codec and its time base (one frame).
+fn open_video_encoder(
+    s: &EncodeSettings,
+    global_header: bool,
+) -> Result<(ff::encoder::Video, String, ff::Codec, ff::Rational), MediaError> {
+    init();
+    let names: &[&str] = match s.codec {
+        VideoCodec::H264 => &H264_ENCODERS,
+        VideoCodec::Hevc => &["hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_mf"],
+        VideoCodec::ProRes => &["prores_ks"],
+        VideoCodec::Av1 => &["av1_nvenc", "av1_qsv", "av1_amf"],
+    };
+    let fps = ff::Rational::new(s.fps.as_f64().round() as i32 * 1000, 1000);
+    let fps = if (s.fps.as_f64() - s.fps.as_f64().round()).abs() > 1e-6 {
+        ff::Rational::new((s.fps.as_f64() * 1001.0).round() as i32, 1001)
+    } else {
+        fps
+    };
+    let vtb = fps.invert();
+    let mut last_err = String::new();
+    let mut opened = None;
+    for name in names {
+        let Some(codec) = ff::encoder::find_by_name(name) else { continue };
+        let mut enc = match ff::codec::context::Context::new_with_codec(codec).encoder().video() {
+            Ok(e) => e,
+            Err(e) => {
+                last_err = e.to_string();
+                continue;
+            }
+        };
+        enc.set_width(s.width);
+        enc.set_height(s.height);
+        enc.set_format(Pixel::NV12);
+        enc.set_time_base(vtb);
+        enc.set_frame_rate(Some(fps));
+        enc.set_gop(s.gop);
+        enc.set_max_b_frames(usize::from(s.b_frames));
+        if s.rec709 {
+            // the GPU output transform writes BT.709 limited range: say so in the stream
+            enc.set_colorspace(ff::color::Space::BT709);
+            enc.set_color_range(ff::color::Range::MPEG);
+        }
+        if global_header {
+            enc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
+        }
+        let mut opts = ff::Dictionary::new();
+        match s.rate {
+            RateControl::Cbr { kbps } => {
+                enc.set_bit_rate(kbps as usize * 1000);
+                enc.set_max_bit_rate(kbps as usize * 1000);
+                opts.set("rc", "cbr");
+            }
+            RateControl::Cq { q } => {
+                // constant QP: a closed GOP's bits depend only on its own frames, so a GOP
+                // spliced from the cache is the GOP a fresh encode would write (01 §10)
+                opts.set("rc", "constqp");
+                opts.set("qp", &q.to_string());
+                opts.set("rc_mode", "CQP");
+                opts.set("global_quality", &q.to_string());
+                opts.set("qp_i", &q.to_string());
+                opts.set("qp_p", &q.to_string());
+            }
+        }
+        if s.closed_gop {
+            opts.set("forced-idr", "1");
+        }
+        if s.low_latency {
+            // no reordering, no lookahead: a packet per frame, as soon as it is encoded
+            opts.set("delay", "0");
+            opts.set("zerolatency", "1");
+            opts.set("tune", "ull");
+            opts.set("rc-lookahead", "0");
+        }
+        match enc.open_as_with(codec, opts) {
+            Ok(v) => {
+                opened = Some((v, (*name).to_owned(), codec));
+                break;
+            }
+            Err(e) => last_err = format!("{name}: {e}"),
+        }
+    }
+    opened.map(|(v, b, c)| (v, b, c, vtb)).ok_or_else(|| MediaError::Encode(format!("no encoder opened ({last_err})")))
+}
+
 /// The hardware encoders tried in order, then the MediaFoundation fallback.
 pub const H264_ENCODERS: [&str; 4] = ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf"];
 
@@ -412,81 +501,8 @@ impl Mp4Writer {
     pub fn create(path: &Path, s: &EncodeSettings, with_audio: bool) -> Result<Mp4Writer, MediaError> {
         init();
         let mut octx = ff::format::output(path).map_err(|e| MediaError::Encode(format!("{}: {e}", path.display())))?;
-        let names: &[&str] = match s.codec {
-            VideoCodec::H264 => &H264_ENCODERS,
-            VideoCodec::Hevc => &["hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_mf"],
-            VideoCodec::ProRes => &["prores_ks"],
-            VideoCodec::Av1 => &["av1_nvenc", "av1_qsv", "av1_amf"],
-        };
-        let fps = ff::Rational::new(s.fps.as_f64().round() as i32 * 1000, 1000);
-        let fps = if (s.fps.as_f64() - s.fps.as_f64().round()).abs() > 1e-6 {
-            ff::Rational::new((s.fps.as_f64() * 1001.0).round() as i32, 1001)
-        } else {
-            fps
-        };
-        let vtb = fps.invert();
-        let mut last_err = String::new();
-        let mut opened = None;
-        for name in names {
-            let Some(codec) = ff::encoder::find_by_name(name) else { continue };
-            let mut enc = match ff::codec::context::Context::new_with_codec(codec).encoder().video() {
-                Ok(e) => e,
-                Err(e) => {
-                    last_err = e.to_string();
-                    continue;
-                }
-            };
-            enc.set_width(s.width);
-            enc.set_height(s.height);
-            enc.set_format(Pixel::NV12);
-            enc.set_time_base(vtb);
-            enc.set_frame_rate(Some(fps));
-            enc.set_gop(s.gop);
-            enc.set_max_b_frames(usize::from(s.b_frames));
-            if s.rec709 {
-                // the GPU output transform writes BT.709 limited range: say so in the stream
-                enc.set_colorspace(ff::color::Space::BT709);
-                enc.set_color_range(ff::color::Range::MPEG);
-            }
-            if octx.format().flags().contains(ff::format::Flags::GLOBAL_HEADER) {
-                enc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
-            }
-            let mut opts = ff::Dictionary::new();
-            match s.rate {
-                RateControl::Cbr { kbps } => {
-                    enc.set_bit_rate(kbps as usize * 1000);
-                    enc.set_max_bit_rate(kbps as usize * 1000);
-                    opts.set("rc", "cbr");
-                }
-                RateControl::Cq { q } => {
-                    // constant QP: a closed GOP's bits depend only on its own frames, so a GOP
-                    // spliced from the cache is the GOP a fresh encode would write (01 §10)
-                    opts.set("rc", "constqp");
-                    opts.set("qp", &q.to_string());
-                    opts.set("rc_mode", "CQP");
-                    opts.set("global_quality", &q.to_string());
-                    opts.set("qp_i", &q.to_string());
-                    opts.set("qp_p", &q.to_string());
-                }
-            }
-            if s.closed_gop {
-                opts.set("forced-idr", "1");
-            }
-            if s.low_latency {
-                opts.set("delay", "0");
-                opts.set("zerolatency", "1");
-            }
-            match enc.open_as_with(codec, opts) {
-                Ok(v) => {
-                    opened = Some((v, (*name).to_owned(), codec));
-                    break;
-                }
-                Err(e) => last_err = format!("{name}: {e}"),
-            }
-        }
-        let Some((venc, backend, codec)) = opened else {
-            return Err(MediaError::Encode(format!("no encoder opened ({last_err})")));
-        };
+        let global = octx.format().flags().contains(ff::format::Flags::GLOBAL_HEADER);
+        let (venc, backend, codec, vtb) = open_video_encoder(s, global)?;
         let mut vs = octx.add_stream(codec).map_err(err)?;
         vs.set_parameters(&venc);
         vs.set_time_base(vtb);
@@ -641,20 +657,7 @@ impl Mp4Writer {
 
     /// Encode one NV12 frame at output frame index `index` (frames between spliced GOPs).
     pub fn push_nv12_at(&mut self, f: &CpuFrame, force_idr: bool, index: i64) -> Result<(), MediaError> {
-        let (w, h) = (f.desc.w as usize, f.desc.h as usize);
-        if f.data.len() < w * h * 3 / 2 {
-            return Err(MediaError::Encode("short NV12 frame".into()));
-        }
-        let mut nv = ff::frame::Video::new(Pixel::NV12, f.desc.w, f.desc.h);
-        let ys = nv.stride(0);
-        for y in 0..h {
-            nv.data_mut(0)[y * ys..y * ys + w].copy_from_slice(&f.data[y * w..y * w + w]);
-        }
-        let uvs = nv.stride(1);
-        let base = w * h;
-        for y in 0..h / 2 {
-            nv.data_mut(1)[y * uvs..y * uvs + w].copy_from_slice(&f.data[base + y * w..base + y * w + w]);
-        }
+        let mut nv = nv12_frame(f)?;
         nv.set_pts(Some(index));
         if force_idr {
             nv.set_kind(ff::picture::Type::I);
@@ -743,4 +746,342 @@ impl Mp4Writer {
         self.octx.write_trailer().map_err(err)?;
         Ok((self.frames, self.backend, self.record.take().unwrap_or_default()))
     }
+}
+
+/// A packed NV12 `CpuFrame` (Y rows then interleaved UV rows, stride = width) as an FFmpeg frame.
+fn nv12_frame(f: &CpuFrame) -> Result<ff::frame::Video, MediaError> {
+    let (w, h) = (f.desc.w as usize, f.desc.h as usize);
+    if f.desc.format != PixelFormat::Nv12 || f.data.len() < w * h * 3 / 2 {
+        return Err(MediaError::Encode(format!("not a packed NV12 frame ({:?} {w}x{h})", f.desc.format)));
+    }
+    let mut nv = ff::frame::Video::new(Pixel::NV12, f.desc.w, f.desc.h);
+    let ys = nv.stride(0);
+    for y in 0..h {
+        nv.data_mut(0)[y * ys..y * ys + w].copy_from_slice(&f.data[y * w..y * w + w]);
+    }
+    let uvs = nv.stride(1);
+    let base = w * h;
+    for y in 0..h / 2 {
+        nv.data_mut(1)[y * uvs..y * uvs + w].copy_from_slice(&f.data[base + y * w..base + y * w + w]);
+    }
+    Ok(nv)
+}
+
+/// An FFmpeg NV12 frame as a packed `CpuFrame`.
+fn packed_nv12(f: &ff::frame::Video, pts: Ticks) -> CpuFrame {
+    let (w, h) = (f.width() as usize, f.height() as usize);
+    let mut data = Vec::with_capacity(w * h * 3 / 2);
+    for y in 0..h {
+        data.extend_from_slice(&f.data(0)[y * f.stride(0)..y * f.stride(0) + w]);
+    }
+    for y in 0..h / 2 {
+        data.extend_from_slice(&f.data(1)[y * f.stride(1)..y * f.stride(1) + w]);
+    }
+    CpuFrame {
+        desc: FrameDesc { w: f.width(), h: f.height(), format: PixelFormat::Nv12 },
+        stride: f.width(),
+        pts,
+        data,
+    }
+}
+
+/// BT.709 limited-range luma and chroma of one sRGB-encoded pixel (the engine's output
+/// transform, 01 §10), unrounded.
+fn ycbcr709(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    let (r, g, b) = (f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0);
+    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    (16.0 + 219.0 * y, 128.0 + 224.0 * (b - y) / 1.8556, 128.0 + 224.0 * (r - y) / 1.5748)
+}
+
+/// RGBA8 (straight alpha, opaque frames) to packed BT.709 limited-range NV12, chroma averaged
+/// over each 2×2 block. Deterministic: the same arithmetic as the GPU output transform.
+pub fn rgba_to_nv12_709(f: &CpuFrame) -> Result<CpuFrame, MediaError> {
+    let (w, h) = (f.desc.w as usize, f.desc.h as usize);
+    if f.desc.format != PixelFormat::Rgba8 || !w.is_multiple_of(2) || !h.is_multiple_of(2) {
+        return Err(MediaError::Encode(format!("RGBA→NV12 needs an even RGBA8 frame ({:?} {w}x{h})", f.desc.format)));
+    }
+    let st = f.stride as usize;
+    let mut data = vec![0u8; w * h * 3 / 2];
+    let (luma, chroma) = data.split_at_mut(w * h);
+    for by in 0..h / 2 {
+        for bx in 0..w / 2 {
+            let (mut cb, mut cr) = (0.0, 0.0);
+            for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                let (x, y) = (bx * 2 + dx, by * 2 + dy);
+                let p = &f.data[y * st + x * 4..y * st + x * 4 + 3];
+                let (yy, u, v) = ycbcr709(p[0], p[1], p[2]);
+                luma[y * w + x] = yy.round().clamp(0.0, 255.0) as u8;
+                cb += u;
+                cr += v;
+            }
+            chroma[by * w + bx * 2] = (cb / 4.0).round().clamp(0.0, 255.0) as u8;
+            chroma[by * w + bx * 2 + 1] = (cr / 4.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    Ok(CpuFrame {
+        desc: FrameDesc { w: f.desc.w, h: f.desc.h, format: PixelFormat::Nv12 },
+        stride: f.desc.w,
+        pts: f.pts,
+        data,
+    })
+}
+
+/// Packed BT.709 limited-range NV12 to opaque RGBA8 (the raw preview fallback, 01 §10).
+pub fn nv12_to_rgba_709(f: &CpuFrame) -> Result<CpuFrame, MediaError> {
+    let (w, h) = (f.desc.w as usize, f.desc.h as usize);
+    if f.desc.format != PixelFormat::Nv12 || f.data.len() < w * h * 3 / 2 {
+        return Err(MediaError::Decode { at: f.pts, msg: "not a packed NV12 frame".into() });
+    }
+    let mut data = vec![255u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let yy = (f32::from(f.data[y * w + x]) - 16.0) / 219.0;
+            let c = w * h + (y / 2) * w + (x / 2) * 2;
+            let cb = (f32::from(f.data[c]) - 128.0) / 224.0;
+            let cr = (f32::from(f.data[c + 1]) - 128.0) / 224.0;
+            let r = yy + 1.5748 * cr;
+            let b = yy + 1.8556 * cb;
+            let g = (yy - 0.2126 * r - 0.0722 * b) / 0.7152;
+            let o = (y * w + x) * 4;
+            for (i, v) in [r, g, b].into_iter().enumerate() {
+                data[o + i] = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    Ok(CpuFrame {
+        desc: FrameDesc { w: f.desc.w, h: f.desc.h, format: PixelFormat::Rgba8 },
+        stride: f.desc.w * 4,
+        pts: f.pts,
+        data,
+    })
+}
+
+/// Fits any RGBA8 or NV12 frame to a target size and format: colour conversion in Rust (BT.709,
+/// as the engine writes it), scaling by swscale within one format (no matrix involved), the
+/// scaler cached per size.
+#[derive(Default)]
+pub struct Fit {
+    scaler: Option<(Pixel, u32, u32, u32, u32, Scaler)>,
+}
+
+impl std::fmt::Debug for Fit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Fit").finish_non_exhaustive()
+    }
+}
+
+impl Fit {
+    fn scale(&mut self, src: &ff::frame::Video, fmt: Pixel, w: u32, h: u32) -> Result<ff::frame::Video, MediaError> {
+        let (sw, sh) = (src.width(), src.height());
+        let stale = self.scaler.as_ref().is_none_or(|(p, a, b, c, d, _)| (*p, *a, *b, *c, *d) != (fmt, sw, sh, w, h));
+        if stale {
+            let sc = Scaler::get(fmt, sw, sh, fmt, w, h, Flags::BITEXACT | Flags::ACCURATE_RND | Flags::BICUBIC)
+                .map_err(err)?;
+            self.scaler = Some((fmt, sw, sh, w, h, sc));
+        }
+        let mut out = ff::frame::Video::empty();
+        if let Some((.., sc)) = &mut self.scaler {
+            sc.run(src, &mut out).map_err(err)?;
+        }
+        Ok(out)
+    }
+
+    /// `f` as packed BT.709 NV12 at `w × h` (both even).
+    pub fn nv12(&mut self, f: &CpuFrame, w: u32, h: u32) -> Result<CpuFrame, MediaError> {
+        let nv = match f.desc.format {
+            PixelFormat::Nv12 => std::borrow::Cow::Borrowed(f),
+            PixelFormat::Rgba8 => std::borrow::Cow::Owned(rgba_to_nv12_709(f)?),
+            other => return Err(MediaError::Encode(format!("cannot encode {other:?} frames"))),
+        };
+        if nv.desc.w == w && nv.desc.h == h {
+            return Ok(nv.into_owned());
+        }
+        let src = nv12_frame(&nv)?;
+        let out = self.scale(&src, Pixel::NV12, w, h)?;
+        Ok(packed_nv12(&out, f.pts))
+    }
+
+    /// `f` as opaque RGBA8 at `w × h`.
+    pub fn rgba(&mut self, f: &CpuFrame, w: u32, h: u32) -> Result<CpuFrame, MediaError> {
+        let rgba = match f.desc.format {
+            PixelFormat::Rgba8 => std::borrow::Cow::Borrowed(f),
+            PixelFormat::Nv12 => std::borrow::Cow::Owned(nv12_to_rgba_709(f)?),
+            other => return Err(MediaError::Encode(format!("cannot convert {other:?} frames"))),
+        };
+        if rgba.desc.w == w && rgba.desc.h == h {
+            return Ok(rgba.into_owned());
+        }
+        let mut src = ff::frame::Video::new(Pixel::RGBA, rgba.desc.w, rgba.desc.h);
+        let st = src.stride(0);
+        let row = rgba.desc.w as usize * 4;
+        for y in 0..rgba.desc.h as usize {
+            let s = y * rgba.stride as usize;
+            src.data_mut(0)[y * st..y * st + row].copy_from_slice(&rgba.data[s..s + row]);
+        }
+        let out = self.scale(&src, Pixel::RGBA, w, h)?;
+        let mut data = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h as usize {
+            data.extend_from_slice(&out.data(0)[y * out.stride(0)..y * out.stride(0) + w as usize * 4]);
+        }
+        Ok(CpuFrame { desc: FrameDesc { w, h, format: PixelFormat::Rgba8 }, stride: w * 4, pts: f.pts, data })
+    }
+}
+
+/// A muxer-free encoder for the preview stream (01 §10): Annex-B packets with in-band parameter
+/// sets, one packet out per frame in (no B-frames, no lookahead), returned as they come.
+pub struct PacketEncoder {
+    enc: ff::encoder::Video,
+    backend: String,
+    fps: Fps,
+    w: u32,
+    h: u32,
+    frames: i64,
+    seq: u64,
+    fit: Fit,
+}
+
+impl std::fmt::Debug for PacketEncoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PacketEncoder")
+            .field("backend", &self.backend)
+            .field("frames", &self.frames)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PacketEncoder {
+    /// Open the first working encoder for `s` (hardware first).
+    pub fn open(s: &EncodeSettings) -> Result<PacketEncoder, MediaError> {
+        let (enc, backend, _, _) = open_video_encoder(s, false)?;
+        Ok(PacketEncoder { enc, backend, fps: s.fps, w: s.width, h: s.height, frames: 0, seq: 0, fit: Fit::default() })
+    }
+
+    #[must_use]
+    pub fn backend(&self) -> &str {
+        &self.backend
+    }
+
+    #[must_use]
+    pub fn frames(&self) -> i64 {
+        self.frames
+    }
+
+    fn drain(&mut self) -> Vec<EncodedPacket> {
+        let mut out = Vec::new();
+        let mut p = ff::Packet::empty();
+        while self.enc.receive_packet(&mut p).is_ok() {
+            out.push(EncodedPacket {
+                seq: self.seq,
+                pts: self.fps.frame_start(p.pts().unwrap_or(0)),
+                keyframe: p.is_key(),
+                bytes: p.data().map(<[u8]>::to_vec).unwrap_or_default(),
+            });
+            self.seq += 1;
+        }
+        out
+    }
+
+    /// Encode one frame (any size, RGBA8 or NV12: fitted to the stream). `force_idr` makes it
+    /// an IDR (seek, recovery after a dropped window).
+    pub fn push(&mut self, f: &CpuFrame, force_idr: bool) -> Result<Vec<EncodedPacket>, MediaError> {
+        let nv = self.fit.nv12(f, self.w, self.h)?;
+        let mut fr = nv12_frame(&nv)?;
+        fr.set_pts(Some(self.frames));
+        if force_idr {
+            fr.set_kind(ff::picture::Type::I);
+        }
+        self.enc.send_frame(&fr).map_err(|e| MediaError::Encode(e.to_string()))?;
+        self.frames += 1;
+        Ok(self.drain())
+    }
+
+    /// Flush the encoder: whatever it still holds.
+    pub fn flush(&mut self) -> Result<Vec<EncodedPacket>, MediaError> {
+        self.enc.send_eof().map_err(|e| MediaError::Encode(e.to_string()))?;
+        Ok(self.drain())
+    }
+}
+
+/// The video encoders this machine opens (a tiny real encoder each), by codec.
+#[must_use]
+pub fn working_encoders() -> Vec<(VideoCodec, &'static str)> {
+    let mut out = Vec::new();
+    for (codec, names) in [
+        (VideoCodec::H264, &["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf"][..]),
+        (VideoCodec::Hevc, &["hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_mf"][..]),
+        (VideoCodec::Av1, &["av1_nvenc", "av1_qsv", "av1_amf"][..]),
+    ] {
+        for name in names {
+            init();
+            let Some(c) = ff::encoder::find_by_name(name) else { continue };
+            let Ok(mut e) = ff::codec::context::Context::new_with_codec(c).encoder().video() else { continue };
+            e.set_width(256);
+            e.set_height(256);
+            e.set_format(Pixel::NV12);
+            e.set_time_base(ff::Rational::new(1, 30));
+            e.set_frame_rate(Some(ff::Rational::new(30, 1)));
+            e.set_bit_rate(1_000_000);
+            if e.open_as(c).is_ok() {
+                out.push((codec, *name));
+            }
+        }
+    }
+    out
+}
+
+/// The keyframe flag of every video packet of a file, in file order.
+pub fn video_keyframes(path: &Path) -> Result<Vec<bool>, MediaError> {
+    init();
+    let mut ictx = ff::format::input(path).map_err(|e| MediaError::Open(format!("{}: {e}", path.display())))?;
+    let idx =
+        ictx.streams().best(ff::media::Type::Video).ok_or_else(|| MediaError::Open("no video stream".into()))?.index();
+    Ok(ictx.packets().filter(|(s, _)| s.index() == idx).map(|(_, p)| p.is_key()).collect())
+}
+
+/// Make the intra-frame proxy of a clip (02 stage 1, 01 §13): every frame an IDR (any frame
+/// decodes alone, so scrubbing never waits on a GOP), `height` tall with the source aspect at
+/// even dimensions, on the source frame grid, with the source audio as AAC. Written to a
+/// temporary file and renamed, so a proxy that exists is complete.
+pub fn make_proxy(src: &Path, out: &Path, height: u32) -> Result<MediaInfo, MediaError> {
+    let info = probe(src)?;
+    if info.height == 0 || info.width == 0 {
+        return Err(MediaError::Open(format!("{}: no picture size", src.display())));
+    }
+    let h = (height.min(info.height) / 2 * 2).max(2);
+    let w = ((f64::from(info.width) * f64::from(h) / f64::from(info.height) / 2.0).round() as u32 * 2).max(2);
+    let rate = f64::from(info.fps_num) / f64::from(info.fps_den.max(1));
+    let fps = Fps::from_f64(rate)
+        .ok_or_else(|| MediaError::Unsupported(format!("frame rate {rate:.3} has no timeline fps")))?;
+    let settings = EncodeSettings {
+        codec: VideoCodec::H264,
+        width: w,
+        height: h,
+        fps,
+        ten_bit: false,
+        rate: RateControl::Cq { q: 23 },
+        gop: 1,
+        b_frames: 0,
+        low_latency: false,
+        closed_gop: true,
+        rec709: true,
+    };
+    let with_audio = info.audio_codec.is_some();
+    let part = out.with_extension("part.mp4");
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir).map_err(err)?;
+    }
+    let mut writer = Mp4Writer::create(&part, &settings, with_audio)?;
+    let mut reader = VideoReader::open(src)?;
+    let mut fit = Fit::default();
+    let n = (info.duration.as_secs_f64() * fps.as_f64()).round().max(1.0) as i64;
+    for i in 0..n {
+        let f = reader.frame_at(fps.frame_start(i))?;
+        writer.push_nv12(&fit.nv12(&f, w, h)?, true)?;
+    }
+    if with_audio {
+        writer.push_audio(&read_audio(src)?.s)?;
+    }
+    writer.finish()?;
+    std::fs::rename(&part, out).map_err(err)?;
+    probe(out)
 }
