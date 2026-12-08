@@ -1,15 +1,20 @@
 // The glue pass (01 §8.2): one film over the composited frame. Black/white points, halation,
 // motion-modulated chromatic aberration, vignette, seeded grain, gate weave, sRGB encode.
+// The template's 3D LUT grades the display-referred (sRGB-encoded) image after the black point,
+// read with manual trilinear interpolation for full float precision.
 
 struct Glue {
     size: vec4<f32>,     // width, height, frame seed, grain amount
     optics: vec4<f32>,   // halation, threshold, aberration (this frame), vignette
     extra: vec4<f32>,    // grain kind (0 film 1 scanlines 2 paper), weave x px, weave y px, black point
+    lut_min: vec4<f32>,  // LUT domain min, w = LUT on
+    lut_max: vec4<f32>,  // LUT domain max, w = grid size
 };
 
 @group(0) @binding(0) var<uniform> g: Glue;
 @group(0) @binding(1) var hdr: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
+@group(0) @binding(3) var lut: texture_3d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -41,6 +46,31 @@ fn to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, c <= vec3(0.0031308));
 }
 
+fn from_srgb(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow((c + 0.055) / 1.055, vec3(2.4));
+    return select(hi, lo, c <= vec3(0.04045));
+}
+
+fn lut_at(i: vec3<i32>) -> vec3<f32> {
+    return textureLoad(lut, i, 0).rgb;
+}
+
+// Trilinear lookup, the same arithmetic as `Lut3d::apply`.
+fn grade(c: vec3<f32>) -> vec3<f32> {
+    let n = g.lut_max.w;
+    let s = n - 1.0;
+    let x = clamp((c - g.lut_min.xyz) / (g.lut_max.xyz - g.lut_min.xyz), vec3(0.0), vec3(1.0)) * s;
+    let fl = min(floor(x), vec3(s - 1.0));
+    let f = x - fl;
+    let i = vec3<i32>(fl);
+    let c00 = mix(lut_at(i), lut_at(i + vec3(1, 0, 0)), f.x);
+    let c10 = mix(lut_at(i + vec3(0, 1, 0)), lut_at(i + vec3(1, 1, 0)), f.x);
+    let c01 = mix(lut_at(i + vec3(0, 0, 1)), lut_at(i + vec3(1, 0, 1)), f.x);
+    let c11 = mix(lut_at(i + vec3(0, 1, 1)), lut_at(i + vec3(1, 1, 1)), f.x);
+    return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z);
+}
+
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
     let px = 1.0 / g.size.xy;
@@ -66,6 +96,12 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     }
     // black point
     col = max(col - vec3(g.extra.w), vec3(0.0)) / (1.0 - g.extra.w);
+    // template LUT (stage 1), on the display-referred image
+    // (the in-gamut part is graded; HDR excess above 1 rides through to the vignette untouched)
+    if (g.lut_min.w > 0.5) {
+        let inside = clamp(col, vec3(0.0), vec3(1.0));
+        col = from_srgb(clamp(grade(to_srgb(inside)), vec3(0.0), vec3(1.0))) + (col - inside);
+    }
     // vignette
     let v = 1.0 - g.optics.w * smoothstep(0.35, 0.9, length(d * vec2(g.size.x / g.size.y, 1.0)) * 1.2);
     col = col * v;

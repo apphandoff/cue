@@ -347,6 +347,9 @@ pub struct Ir {
     pub audio: Vec<IrAudio>,
     pub palette: BTreeMap<String, Rgba>,
     pub optics: Optics,
+    /// The template's 3D LUT (`[optics].lut`), resolved; read by the glue pass (01 §8.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lut: Option<ResolvedRes>,
     pub hold_max: Ticks,
     pub events: Vec<BusEvent>,
     pub graph_hash: ContentHash,

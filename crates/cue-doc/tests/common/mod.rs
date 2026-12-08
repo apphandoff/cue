@@ -78,6 +78,11 @@ impl Resources for FileRes {
         let src = fs::read_to_string(self.dir.join(rel).join("parts.kdl")).ok()?;
         parse_parts(&src).doc
     }
+    fn template_file(&self, rel: &str) -> Option<ResolvedRes> {
+        let p = self.dir.join("template").join(rel);
+        let bytes = fs::read(&p).ok()?;
+        Some(ResolvedRes { hash: ContentHash::of(&bytes), path: p.display().to_string(), w: 0, h: 0, alpha: false })
+    }
 }
 
 fn word(id: u32, text: &str, start: f64, end: f64, stress: Option<f64>) -> WordRec {

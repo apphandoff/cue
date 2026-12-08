@@ -36,6 +36,9 @@ pub trait Resources {
     fn vector(&self, r: &ResRef) -> Option<ResolvedRes>;
     /// A part set manifest.
     fn part_set(&self, r: &ResRef) -> Option<PartSet>;
+    /// A file inside the pinned template's folder (`[optics].lut`, 04 §2), by its path relative
+    /// to that folder.
+    fn template_file(&self, rel: &str) -> Option<ResolvedRes>;
 }
 
 /// The component registry: validated components with their source text (layers are

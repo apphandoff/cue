@@ -126,7 +126,45 @@ struct CardU {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct GlueU {
-    v: [[f32; 4]; 3],
+    /// size/seed/grain, optics, extra, LUT domain min (w = on), LUT domain max (w = grid size).
+    v: [[f32; 4]; 5],
+}
+
+/// A template LUT resident on the GPU: an `Rgba32Float` 3D texture read with manual trilinear
+/// interpolation (hardware filtering weights are 8-bit on common GPUs, a visible step on a grade).
+struct GpuLut {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    size: u32,
+    domain_min: [f32; 3],
+    domain_max: [f32; 3],
+}
+
+fn lut_texture(gpu: &Gpu, lut: &crate::lut::Lut3d) -> GpuLut {
+    let n = lut.size;
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("cue.lut"),
+        size: wgpu::Extent3d { width: n, height: n, depth_or_array_layers: n },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::Rgba32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    gpu.queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &lut.texels(),
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n * 16), rows_per_image: Some(n) },
+        wgpu::Extent3d { width: n, height: n, depth_or_array_layers: n },
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    GpuLut { _texture: texture, view, size: n, domain_min: lut.domain_min, domain_max: lut.domain_max }
 }
 
 enum Tex {
@@ -179,6 +217,9 @@ pub struct Engine {
     images: HashMap<ContentHash, (Lease, u32, u32)>,
     /// A 1×1 white R8 texture bound as the matte of cards without one.
     white: Lease,
+    /// Template LUTs by content hash, and the identity bound when a template has none.
+    luts: HashMap<ContentHash, GpuLut>,
+    identity_lut: GpuLut,
     /// The frame tile cache (01 §10).
     pub tiles: TileCache,
     /// Hash of everything in the engine that changes pixels: shaders, library, fonts, version.
@@ -239,6 +280,44 @@ fn bgl(device: &wgpu::Device, label: &str, with_matte: bool) -> wgpu::BindGroupL
                 count: None,
             },
         ][..n],
+    })
+}
+
+/// The glue pass layout: uniforms, the HDR frame, its sampler, and the template's 3D LUT
+/// (unfilterable: read with `textureLoad`).
+fn glue_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let tex = |binding, dim, filterable| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable },
+            view_dimension: dim,
+            multisampled: false,
+        },
+        count: None,
+    };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("glue"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            tex(1, wgpu::TextureViewDimension::D2, true),
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            tex(3, wgpu::TextureViewDimension::D3, false),
+        ],
     })
 }
 
@@ -354,7 +433,7 @@ impl Engine {
         let lib = Library::load(library_dir).map_err(|e| EngineError::Library(e.to_string()))?;
         let fonts = FontLibrary::load(&library_dir.join("fonts")).map_err(|e| EngineError::Library(e.to_string()))?;
         let card_bgl = bgl(&gpu.device, "card", true);
-        let glue_bgl = bgl(&gpu.device, "glue", false);
+        let glue_bgl = glue_layout(&gpu.device);
         let premult_over = wgpu::BlendState {
             color: wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::One,
@@ -506,6 +585,7 @@ impl Engine {
             wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
         );
         let fingerprint = engine_fingerprint(library_dir);
+        let identity_lut = lut_texture(&gpu, &crate::lut::Lut3d::identity(2));
         Ok(Engine {
             tiles: TileCache::default(),
             fingerprint,
@@ -525,6 +605,8 @@ impl Engine {
             sampler,
             images: HashMap::new(),
             white,
+            luts: HashMap::new(),
+            identity_lut,
         })
     }
 
@@ -593,6 +675,20 @@ impl Engine {
         let lease = self.upload(&f, true);
         self.images.insert(hash.clone(), (lease, w, h));
         Ok((w, h))
+    }
+
+    /// Load the template LUT of `ir` once per content hash. A malformed `.cube` is an asset
+    /// error, never a silent identity grade.
+    fn ensure_lut(&mut self, ir: &Ir) -> Result<(), EngineError> {
+        let Some(r) = &ir.lut else { return Ok(()) };
+        if self.luts.contains_key(&r.hash) {
+            return Ok(());
+        }
+        let src = std::fs::read_to_string(&r.path).map_err(|e| EngineError::Asset(format!("{}: {e}", r.path)))?;
+        let lut = crate::lut::parse_cube(&src).map_err(|e| EngineError::Asset(format!("{}: {e}", r.path)))?;
+        let g = lut_texture(&self.gpu, &lut);
+        self.luts.insert(r.hash.clone(), g);
+        Ok(())
     }
 
     fn cached(&mut self, f: &CpuFrame) -> (ContentHash, u32, u32) {
@@ -679,6 +775,7 @@ impl Engine {
         let t_start = std::time::Instant::now();
         let tpf = ir.fps.ticks_per_frame();
         let t = Ticks(frame * tpf);
+        self.ensure_lut(ir)?;
         let key = frame_key(ir, frame, w, h, &self.fingerprint, media, &tracks.fingerprint());
         let fmt = if nv12 { TileFormat::Nv12 } else { TileFormat::Rgba8 };
         if let Some(out) = self.tiles.take_gpu(&key) {
@@ -1045,6 +1142,8 @@ impl Engine {
             .iter()
             .any(|e| matches!(e.kind, BusKind::Hit | BusKind::Transition) && (e.t.0 - t.0).abs() <= 2 * tpf);
         let o = &ir.optics;
+        let lut_on = ir.lut.is_some();
+        let lut = ir.lut.as_ref().and_then(|r| self.luts.get(&r.hash)).unwrap_or(&self.identity_lut);
         // zero-ish at rest, blooming on hits and with camera angular speed (01 §8.2 stage 3)
         let motion = (cam.angular_speed / 120.0).clamp(0.0, 1.0);
         let ab = o.aberration.as_ref().map_or(0.0, |a| a.at_rest + a.on_hit * if hit { 1.0 } else { motion });
@@ -1063,6 +1162,8 @@ impl Engine {
                     (o.gate_weave.unwrap_or(0.0) * crate::noise::noise1(11, t.as_secs_f64() * 3.0)) as f32,
                     0.0,
                 ],
+                [lut.domain_min[0], lut.domain_min[1], lut.domain_min[2], if lut_on { 1.0 } else { 0.0 }],
+                [lut.domain_max[0], lut.domain_max[1], lut.domain_max[2], lut.size as f32],
             ],
         };
         let goff = slot * USTRIDE;
@@ -1082,6 +1183,7 @@ impl Engine {
                 },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&hdr.view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&lut.view) },
             ],
         });
         {

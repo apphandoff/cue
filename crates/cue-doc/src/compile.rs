@@ -138,6 +138,23 @@ impl DocCompiler {
             .iter()
             .filter_map(|(k, v)| Rgba::from_hex(v).map(|c| (k.to_string(), c)))
             .collect();
+        let lut = match &ctx.style.header.optics.lut {
+            Some(rel) => match ctx.res.template_file(rel) {
+                Some(r) => Some(r),
+                None => {
+                    let mut d = Diagnostics::default();
+                    d.push(
+                        Diagnostic::new(
+                            cue_contracts::codes::Code::ResMissing,
+                            format!("the template LUT {rel} does not resolve"),
+                        )
+                        .path("[optics].lut"),
+                    );
+                    return Err(d);
+                }
+            },
+            None => None,
+        };
         let mut ir = Ir {
             canvas: [doc.header.canvas.w, doc.header.canvas.h],
             fps: doc.header.fps,
@@ -148,6 +165,7 @@ impl DocCompiler {
             audio: resolved.audio,
             palette,
             optics: ctx.style.header.optics.clone(),
+            lut,
             hold_max,
             events,
             graph_hash: ContentHash::of(b""),
@@ -173,7 +191,10 @@ impl DocCompiler {
 #[must_use]
 pub fn invalidation(old: &Ir, new: &Ir) -> Vec<FrameRange> {
     let tpf = new.fps.ticks_per_frame();
-    if old.fps != new.fps || old.canvas != new.canvas || old.optics != new.optics || old.palette != new.palette {
+    if old.fps != new.fps || old.canvas != new.canvas || old.optics != new.optics
+        || old.lut != new.lut
+        || old.palette != new.palette
+    {
         return vec![FrameRange { start: 0, end: new.frames.max(old.frames) }];
     }
     let mut out = Vec::new();

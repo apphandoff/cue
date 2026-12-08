@@ -325,3 +325,25 @@ fn p2_incremental_compile_budget() {
     println!("P2_INCREMENTAL_COMPILE worst {worst:?}");
     assert!(worst <= std::time::Duration::from_millis(50), "{worst:?}");
 }
+
+/// `[optics].lut` resolves through the template folder into the IR (content-hashed, so a regrade
+/// invalidates every frame); a LUT that does not resolve is E_RES_MISSING, not an ungraded film.
+#[test]
+fn template_lut_resolves_or_is_res_missing() {
+    let mut w = World::arthur();
+    let src = fixture("scene/valid/arthur-b07.kdl");
+    assert_eq!(w.style.header.optics.lut.as_deref(), Some("resources/luts/warm-gallery.cube"));
+    w.style.header.optics.lut = None;
+    let plain = DocCompiler::new().compile_src(&src, &w.ctx(), 0).unwrap().ir;
+    assert!(plain.lut.is_none());
+    w.style.header.optics.lut = Some("resources/luts/warm-gallery.cube".into());
+    let mut c = DocCompiler::new();
+    c.compile_src(&src, &w.ctx(), 0).unwrap();
+    let graded = c.last().unwrap().clone();
+    assert!(graded.lut.as_ref().is_some_and(|l| l.path.ends_with("warm-gallery.cube")));
+    assert_ne!(plain.graph_hash, graded.graph_hash);
+    let inv = cue_doc::compile::invalidation(&plain, &graded);
+    assert_eq!(inv.iter().map(|r| r.end - r.start).sum::<i64>(), graded.frames, "a regrade touches every frame");
+    w.style.header.optics.lut = Some("resources/luts/missing.cube".into());
+    assert!(codes(&src, &w).contains(&Code::ResMissing));
+}

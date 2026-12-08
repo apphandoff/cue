@@ -53,9 +53,16 @@ fn engine() -> Engine {
     Engine::new(&root().join("library")).expect("a GPU adapter and the library")
 }
 
+/// Compile with the arthur style as pinned (its own `warm-gallery` LUT).
 fn compile(src: &str) -> cue_doc::Ir {
-    let (lib, style, records, res, reg) =
+    compile_graded(src, Some("resources/luts/warm-gallery.cube"))
+}
+
+/// Compile with the arthur style, its `[optics].lut` overridden (`None` = ungraded).
+fn compile_graded(src: &str, lut: Option<&str>) -> cue_doc::Ir {
+    let (lib, mut style, records, res, reg) =
         (library(), style("arthur"), records(), FileRes::new(), registry(&["step-sequence"]));
+    style.header.optics.lut = lut.map(str::to_owned);
     let ctx = Ctx { lib: &lib, style: &style, records: &records, res: &res, registry: &reg };
     DocCompiler::new().compile_src(src, &ctx, 0).unwrap_or_else(|d| panic!("{d:?}")).ir
 }
@@ -243,4 +250,44 @@ fn rack_focus_softens_then_resolves_the_keyword() {
     assert!(racking < settled * 0.7, "the rack-focus frame is softer ({racking:.0} vs {settled:.0})");
     e.clear_tiles();
     assert!((energy(&mut e, 0.08) - racking).abs() < 1e-9, "and deterministic");
+}
+
+/// The template LUT in the glue pass (01 §8.2 stage 1): an identity `.cube` leaves the frame
+/// within one code value (sRGB round trip in f32), a warm grade moves the whole frame warmer
+/// (red up, blue down), and the CPU trilinear reference predicts the graded pixels.
+#[test]
+fn template_lut_grades_the_frame() {
+    let mut e = engine();
+    let src = fixture("scene/valid/arthur-b07.kdl");
+    let plain = compile_graded(&src, None);
+    let ident = compile_graded(&src, Some("resources/luts/identity.cube"));
+    let warm = compile_graded(&src, Some("resources/luts/warm-gallery.cube"));
+    let f = b07_frame(&plain, 0.5);
+    let p = e.render(&plain, f, 270, 480, &FileMedia, &NoTracks).unwrap();
+    let i = e.render(&ident, f, 270, 480, &FileMedia, &NoTracks).unwrap();
+    let w = e.render(&warm, f, 270, 480, &FileMedia, &NoTracks).unwrap();
+    let max_id = p.pixels.data.iter().zip(&i.pixels.data).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+    assert!(max_id <= 1, "identity LUT moves a pixel by {max_id}");
+    let mean = |d: &[u8], c: usize| d.as_chunks::<4>().0.iter().map(|px| f64::from(px[c])).sum::<f64>() / (270.0 * 480.0);
+    let (pr, pb) = (mean(&p.pixels.data, 0), mean(&p.pixels.data, 2));
+    let (wr, wb) = (mean(&w.pixels.data, 0), mean(&w.pixels.data, 2));
+    eprintln!("mean R {pr:.1} -> {wr:.1}, mean B {pb:.1} -> {wb:.1}");
+    assert!(wr > pr + 2.0 && wb < pb - 5.0, "the warm grade warms the frame");
+    // the CPU reference: grading the ungraded frame's display values predicts the GPU result
+    // (grain is applied after the grade, so compare away from the 8-bit grain amplitude)
+    let lut = cue_core::lut::parse_cube(
+        &std::fs::read_to_string(root().join("crates/cue-doc/tests/assets/template/resources/luts/warm-gallery.cube"))
+            .unwrap(),
+    )
+    .unwrap();
+    let (mut err, mut n) = (0.0f64, 0.0f64);
+    for (a, b) in p.pixels.data.as_chunks::<4>().0.iter().zip(w.pixels.data.as_chunks::<4>().0) {
+        let o = lut.apply([f32::from(a[0]) / 255.0, f32::from(a[1]) / 255.0, f32::from(a[2]) / 255.0]);
+        for k in 0..3 {
+            err += (f64::from(o[k]) * 255.0 - f64::from(b[k])).abs();
+            n += 1.0;
+        }
+    }
+    eprintln!("mean |CPU reference - GPU| = {:.2} code values", err / n);
+    assert!(err / n < 2.5, "GPU grade matches the CPU trilinear reference");
 }
