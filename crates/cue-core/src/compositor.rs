@@ -120,7 +120,7 @@ const USTRIDE: u64 = 512;
 struct CardU {
     clip: [[f32; 4]; 4],
     world: [[f32; 4]; 4],
-    v: [[f32; 4]; 15],
+    v: [[f32; 4]; 14],
 }
 
 #[repr(C)]
@@ -174,8 +174,6 @@ enum Tex {
 
 struct CardDraw {
     tex: Tex,
-    /// The subject matte (a temp lease index) multiplied into alpha.
-    matte: Option<usize>,
     /// Screen-aligned footage card (no projection): zoom, roll.
     screen: Option<(f64, f64)>,
     center: [f64; 3],
@@ -215,11 +213,11 @@ pub struct Engine {
     glue_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     images: HashMap<ContentHash, (Lease, u32, u32)>,
-    /// A 1×1 white R8 texture bound as the matte of cards without one.
-    white: Lease,
     /// Template LUTs by content hash, and the identity bound when a template has none.
     luts: HashMap<ContentHash, GpuLut>,
     identity_lut: GpuLut,
+    /// Guided-filter matte refinement (01 §15).
+    matte_refine: crate::matte::MatteRefine,
     /// The frame tile cache (01 §10).
     pub tiles: TileCache,
     /// Hash of everything in the engine that changes pixels: shaders, library, fonts, version.
@@ -238,8 +236,7 @@ impl std::fmt::Debug for Engine {
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const OUT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-fn bgl(device: &wgpu::Device, label: &str, with_matte: bool) -> wgpu::BindGroupLayout {
-    let n = if with_matte { 4 } else { 3 };
+fn bgl(device: &wgpu::Device, label: &str) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(label),
         entries: &[
@@ -269,17 +266,7 @@ fn bgl(device: &wgpu::Device, label: &str, with_matte: bool) -> wgpu::BindGroupL
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
-            wgpu::BindGroupLayoutEntry {
-                binding: 3,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-        ][..n],
+        ],
     })
 }
 
@@ -432,7 +419,7 @@ impl Engine {
         let gpu = Gpu::new()?;
         let lib = Library::load(library_dir).map_err(|e| EngineError::Library(e.to_string()))?;
         let fonts = FontLibrary::load(&library_dir.join("fonts")).map_err(|e| EngineError::Library(e.to_string()))?;
-        let card_bgl = bgl(&gpu.device, "card", true);
+        let card_bgl = bgl(&gpu.device, "card");
         let glue_bgl = glue_layout(&gpu.device);
         let premult_over = wgpu::BlendState {
             color: wgpu::BlendComponent {
@@ -562,30 +549,10 @@ impl Engine {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let mut pool = GpuPool::default();
-        let white = pool.lease(
-            &gpu.device,
-            PoolKey {
-                format: wgpu::TextureFormat::R8Unorm,
-                w: 1,
-                h: 1,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                mips: 1,
-            },
-        );
-        gpu.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &white.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &[255],
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(1), rows_per_image: Some(1) },
-            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-        );
+        let pool = GpuPool::default();
         let fingerprint = engine_fingerprint(library_dir);
         let identity_lut = lut_texture(&gpu, &crate::lut::Lut3d::identity(2));
+        let matte_refine = crate::matte::MatteRefine::new(&gpu.device);
         Ok(Engine {
             tiles: TileCache::default(),
             fingerprint,
@@ -604,9 +571,9 @@ impl Engine {
             glue_bgl,
             sampler,
             images: HashMap::new(),
-            white,
             luts: HashMap::new(),
             identity_lut,
+            matte_refine,
         })
     }
 
@@ -870,7 +837,9 @@ impl Engine {
                 let mat = n.material.as_ref().map(|x| x.1.clone());
                 let foot = self.footage_temp(media, m, src_t, &mut temps, &mut seen, &mut conv, &mut fbufs);
                 if let Some(c) =
-                    foot.and_then(|fi| self.subject(media, m, src_t, fi, zoom, cam.rz, mat, n.z, &mut temps))
+                    foot.and_then(|fi| {
+                        self.subject(media, m, src_t, fi, zoom, cam.rz, mat, n.z, &mut temps, &mut conv, &mut fbufs)
+                    })
                 {
                     draws.push(c);
                 }
@@ -880,7 +849,8 @@ impl Engine {
         if subject_needed
             && let Some(m) = &source
             && let Some(fi) = self.footage_temp(media, m, src_t, &mut temps, &mut seen, &mut conv, &mut fbufs)
-            && let Some(c) = self.subject(media, m, src_t, fi, zoom, cam.rz, None, 0.0, &mut temps)
+            && let Some(c) =
+                self.subject(media, m, src_t, fi, zoom, cam.rz, None, 0.0, &mut temps, &mut conv, &mut fbufs)
         {
             draws.push(c);
         }
@@ -908,7 +878,6 @@ impl Engine {
                 mat.as_ref().and_then(|m| m.boil.as_ref()).map_or(0, |b| (t.as_secs_f64() * b.fps).floor() as u32);
             let base = CardDraw {
                 tex: Tex::Temp(0),
-                matte: None,
                 screen: None,
                 center: [st.pos[0], st.pos[1], n.z],
                 size: [0.3, 0.3],
@@ -993,7 +962,6 @@ impl Engine {
                         });
                         draws.push(CardDraw {
                             tex: Tex::Cached(image.hash.clone()),
-                            matte: None,
                             center: [st.pos[0] + dir[0] * 0.012, st.pos[1] + dir[1] * 0.012, n.z - 0.001],
                             size,
                             shadow: true,
@@ -1089,7 +1057,6 @@ impl Engine {
                 Tex::Temp(i) => temps.get(*i).map(|x| &x.0.view),
             };
             let Some(view) = view else { continue };
-            let matte_view = d.matte.and_then(|i| temps.get(i)).map_or(&self.white.view, |x| &x.0.view);
             let off = slot * USTRIDE;
             let ub = bytemuck::bytes_of(&u);
             ubytes[off as usize..off as usize + ub.len()].copy_from_slice(ub);
@@ -1108,7 +1075,6 @@ impl Engine {
                     },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(matte_view) },
                 ],
             });
             groups.push(bg);
@@ -1596,14 +1562,25 @@ impl Engine {
         material: Option<Material>,
         z: f64,
         temps: &mut Vec<(Lease, u32, u32)>,
+        conv: &mut wgpu::CommandEncoder,
+        bufs: &mut Vec<BufLease>,
     ) -> Option<CardDraw> {
         let a = media.matte(m, src_t)?;
-        if a.desc.w == 0 || a.desc.h == 0 {
+        let matte_idx = self.matte_temp(&a, temps)?;
+        // the half-resolution matte becomes a full-resolution alpha guided by the frame, with the
+        // edge band decontaminated (01 §15); the subject card samples that texture directly
+        let refined =
+            self.matte_refine.record(&self.gpu, &mut self.pool, conv, &self.sampler, temps, footage, matte_idx, bufs)?;
+        let mut c = footage_card(Tex::Temp(refined), zoom, roll, material, z);
+        c.order = (z, "~subject".into());
+        Some(c)
+    }
+
+    /// Upload a matte frame (R8) as a temp texture.
+    fn matte_temp(&mut self, a: &CpuFrame, temps: &mut Vec<(Lease, u32, u32)>) -> Option<usize> {
+        if a.desc.w == 0 || a.desc.h == 0 || a.desc.format != PixelFormat::R8 {
             return None;
         }
-        // combine footage + matte (the guided-filter edge restoration of 01 §15 belongs to the
-        // matte stage in cue-index; here the half-resolution alpha is upsampled bilinearly)
-        // the matte stays a half-resolution R8 texture; the card shader multiplies it into alpha
         let mkey = PoolKey {
             format: wgpu::TextureFormat::R8Unorm,
             w: a.desc.w,
@@ -1624,11 +1601,75 @@ impl Engine {
             wgpu::Extent3d { width: a.desc.w, height: a.desc.h, depth_or_array_layers: 1 },
         );
         temps.push((ml, a.desc.w, a.desc.h));
-        let matte_idx = temps.len() - 1;
-        let mut c = footage_card(Tex::Temp(footage), zoom, roll, material, z);
-        c.matte = Some(matte_idx);
-        c.order = (z, "~subject".into());
-        Some(c)
+        Some(temps.len() - 1)
+    }
+
+    /// The refined subject of one footage frame and its half-resolution matte (01 §15), read
+    /// back as linear straight-alpha RGBA: decontaminated colour and full-resolution alpha.
+    /// The same passes the compositor records for a subject card (tests, Developer Mode).
+    pub fn refine_matte(&mut self, footage: &CpuFrame, matte: &CpuFrame) -> Result<Vec<[f32; 4]>, EngineError> {
+        let (w, h) = (footage.desc.w, footage.desc.h);
+        let mut conv =
+            self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("cue.refine") });
+        let mut temps = Vec::new();
+        let mut seen = Vec::new();
+        let mut bufs = Vec::new();
+        let one = OneFrame(footage.clone());
+        let key = MediaRef::parse("media:still").map_err(|e| EngineError::Asset(e.to_string()))?;
+        let fi = self
+            .footage_temp(&one, &key, footage.pts, &mut temps, &mut seen, &mut conv, &mut bufs)
+            .ok_or_else(|| EngineError::Asset("footage frame is not convertible".into()))?;
+        let mi = self.matte_temp(matte, &mut temps).ok_or_else(|| EngineError::Asset("matte is not R8".into()))?;
+        let oi = self
+            .matte_refine
+            .record(&self.gpu, &mut self.pool, &mut conv, &self.sampler, &mut temps, fi, mi, &mut bufs)
+            .ok_or_else(|| EngineError::Asset("matte refinement".into()))?;
+        let row = (w * 8).div_ceil(256) * 256;
+        let size = u64::from(row) * u64::from(h);
+        let rb = self
+            .pool
+            .lease_buffer(&self.gpu.device, BufKey::new(size, wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ));
+        conv.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &temps[oi].0.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &rb.buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        let sub = self.gpu.queue.submit([conv.finish()]);
+        rb.buffer.slice(..size).map_async(wgpu::MapMode::Read, |_| {});
+        self.gpu
+            .device
+            .poll(wgpu::PollType::Wait { submission_index: Some(sub), timeout: None })
+            .map_err(|e| EngineError::Gpu(GpuError::Readback(e.to_string())))?;
+        let mut out = Vec::with_capacity((w * h) as usize);
+        {
+            let mapped = rb
+                .buffer
+                .slice(..size)
+                .get_mapped_range()
+                .map_err(|e| EngineError::Gpu(GpuError::Readback(e.to_string())))?;
+            for y in 0..h as usize {
+                for px in mapped[y * row as usize..y * row as usize + w as usize * 8].as_chunks::<8>().0 {
+                    out.push(std::array::from_fn(|c| f16_to_f32(u16::from_le_bytes([px[c * 2], px[c * 2 + 1]]))));
+                }
+            }
+        }
+        rb.buffer.unmap();
+        self.pool.give_back_buffer(rb);
+        for b in bufs {
+            self.pool.give_back_buffer(b);
+        }
+        for (l, _, _) in temps {
+            self.pool.give_back(l);
+        }
+        Ok(out)
     }
 }
 
@@ -1682,7 +1723,6 @@ pub fn srgb_encode(v: f32) -> f32 {
 fn footage_card(tex: Tex, zoom: f64, roll: f64, material: Option<Material>, z: f64) -> CardDraw {
     CardDraw {
         tex,
-        matte: None,
         screen: Some((zoom, roll)),
         center: [0.0, 0.0, z],
         size: [1.0, 1.0],
@@ -1780,7 +1820,6 @@ fn velocity(
         let k = if st.scale.abs() > 1e-9 { s.scale / st.scale } else { 1.0 };
         CardDraw {
             tex: Tex::Temp(0),
-            matte: None,
             screen: None,
             center: [d.center[0] + s.pos[0] - st.pos[0], d.center[1] + s.pos[1] - st.pos[1], d.center[2]],
             size: [d.size[0] * k, d.size[1] * k],
@@ -1838,11 +1877,10 @@ fn card_uniform(d: &CardDraw, cam: &CameraState, aspect: f64, w: u32, h: u32) ->
         [0.0; 2]
     };
     let (clip, world, _, _) = project(d, cam, aspect, w, h, grow)?;
-    let mut v = [[0.0f32; 4]; 15];
-    v[1] = [if d.matte.is_some() { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0];
+    let mut v = [[0.0f32; 4]; 14];
     v[0] = [-grow[0] as f32, -grow[1] as f32, (1.0 + grow[0]) as f32, (1.0 + grow[1]) as f32];
-    v[2] = [d.opacity as f32, radius as f32, if d.premult { 1.0 } else { 0.0 }, if d.shadow { 1.0 } else { 0.0 }];
-    v[3] = match d.tint {
+    v[1] = [d.opacity as f32, radius as f32, if d.premult { 1.0 } else { 0.0 }, if d.shadow { 1.0 } else { 0.0 }];
+    v[2] = match d.tint {
         Some(Rgba(c)) => [c[0], c[1], c[2], 1.0],
         None => [0.0; 4],
     };
@@ -1851,45 +1889,45 @@ fn card_uniform(d: &CardDraw, cam: &CameraState, aspect: f64, w: u32, h: u32) ->
             m.remap.iter().filter_map(|t| PALETTE.with(|p| p.borrow().get(t.as_str()).copied())).collect();
         let n = stops.len().min(3);
         for (k, s) in stops.iter().take(3).enumerate() {
-            v[4 + k] = [s[0], s[1], s[2], 0.0];
+            v[3 + k] = [s[0], s[1], s[2], 0.0];
         }
-        v[4][3] = n as f32;
-        v[5][3] = m.levels as f32;
-        v[6][3] = match m.texture.kind {
+        v[3][3] = n as f32;
+        v[4][3] = m.levels as f32;
+        v[5][3] = match m.texture.kind {
             TextureKind::Flat => 0.0,
             TextureKind::Stipple => 1.0,
             TextureKind::Halftone => 2.0,
             TextureKind::Chalk => 3.0,
             TextureKind::Riso => 4.0,
         };
-        v[10] = [
+        v[9] = [
             m.texture.density.unwrap_or(0.6) as f32,
             m.texture.dot.unwrap_or(1.0) as f32,
             0.25,
             m.edge.as_ref().map_or(0.0, |e| e.tooth) as f32,
         ];
     } else {
-        v[10] = [0.0, 0.0, 0.25, 0.0];
+        v[9] = [0.0, 0.0, 0.25, 0.0];
     }
     if let Some(l) = &d.light {
         let dir = [l.aim[0] - l.pos[0], l.aim[1] - l.pos[1], l.aim[2] - l.pos[2]];
         let m = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt().max(1e-6);
         let col = kelvin(l.warmth);
         let half = (l.angle / 2.0).to_radians();
-        v[7] = [l.pos[0] as f32, l.pos[1] as f32, l.pos[2] as f32, 1.0];
-        v[8] = [(dir[0] / m) as f32, (dir[1] / m) as f32, (dir[2] / m) as f32, half.cos() as f32];
-        v[9] = [
+        v[6] = [l.pos[0] as f32, l.pos[1] as f32, l.pos[2] as f32, 1.0];
+        v[7] = [(dir[0] / m) as f32, (dir[1] / m) as f32, (dir[2] / m) as f32, half.cos() as f32];
+        v[8] = [
             (col[0] * l.intensity) as f32,
             (col[1] * l.intensity) as f32,
             (col[2] * l.intensity) as f32,
             (half * (1.0 - l.softness)).cos() as f32,
         ];
-        v[10][2] = l.ambient as f32;
+        v[9][2] = l.ambient as f32;
     }
-    v[11] = [d.boil as f32, d.seed as f32, 0.0, 0.0];
-    v[12] = [w as f32, h as f32, (d.seed & 0xffff) as f32, d.glow as f32];
-    v[13] = [d.vel[0][0] as f32, d.vel[0][1] as f32, d.vel[1][0] as f32, d.vel[1][1] as f32];
-    v[14] = [d.vel[2][0] as f32, d.vel[2][1] as f32, d.vel[3][0] as f32, d.vel[3][1] as f32];
+    v[10] = [d.boil as f32, d.seed as f32, 0.0, 0.0];
+    v[11] = [w as f32, h as f32, (d.seed & 0xffff) as f32, d.glow as f32];
+    v[12] = [d.vel[0][0] as f32, d.vel[0][1] as f32, d.vel[1][0] as f32, d.vel[1][1] as f32];
+    v[13] = [d.vel[2][0] as f32, d.vel[2][1] as f32, d.vel[3][0] as f32, d.vel[3][1] as f32];
     Some(CardU { clip, world, v })
 }
 
@@ -1916,6 +1954,7 @@ fn engine_fingerprint(library_dir: &Path) -> ContentHash {
         include_str!("shaders/card.wgsl"),
         include_str!("shaders/glue.wgsl"),
         include_str!("shaders/nv12.wgsl"),
+        include_str!("shaders/matte.wgsl"),
         include_str!("shaders/yuv.wgsl"),
     ] {
         h.update(src.as_bytes());
@@ -1952,7 +1991,6 @@ mod tests {
     fn card(z: f64) -> CardDraw {
         CardDraw {
             tex: Tex::Temp(0),
-            matte: None,
             screen: None,
             center: [0.0, 0.0, z],
             size: [0.4, 0.2],
