@@ -361,8 +361,15 @@ fn accept(phase: &str) -> bool {
                 ]));
                 let line =
                     out.lines().find(|l| l.contains("P2_EXPORT_SPEED")).unwrap_or("no measurement").trim().to_owned();
+                // the gate is ≥ 3× realtime (60 s in ≤ 20 s, 01 §10); CUE_PERF_GATE=1 also makes
+                // the test itself assert it (the RTX-3060-class runner)
+                let factor = line
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|x| x.trim_end_matches('x').parse::<f64>().ok())
+                    .unwrap_or(0.0);
                 let gated = std::env::var("CUE_PERF_GATE").as_deref() == Ok("1");
-                (ok && gated, if gated { line } else { format!("{line}; NOT GATED on this hardware") })
+                (ok && factor >= 3.0, if gated { format!("{line}; gated") } else { line })
             });
             step("10-minute GPU budget soak (01 §13)", &mut || {
                 (false, "not built yet: needs the pressure ladder + DXGI budget discovery".into())

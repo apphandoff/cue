@@ -18,14 +18,18 @@ use cue_doc::compile::DocCompiler;
 use cue_doc::resolve::Ctx;
 use cue_media::audio::MixSettings;
 use cue_media::export::{Locator, export};
-use cue_media::ff::{VideoReader, probe};
+use cue_media::ff::{DecodePref, VideoReader, probe};
 
-/// A 20 s 540×960 30 fps clip with a 220 Hz "voice", made once by the FFmpeg CLI.
-fn clip() -> PathBuf {
+/// Make a 20 s 540×960 30 fps fixture with a 220 Hz "voice" once, with the first video encoder
+/// in `encoders` that works.
+fn make_clip(name: &str, encoders: &[&[&str]]) -> PathBuf {
     let dir = root().join("target/cue-media-fixtures");
     std::fs::create_dir_all(&dir).unwrap();
-    let p = dir.join("clip_a.mp4");
-    if !p.exists() {
+    let p = dir.join(name);
+    if p.exists() {
+        return p;
+    }
+    for enc in encoders {
         let ok = Command::new("ffmpeg")
             .args([
                 "-y",
@@ -40,14 +44,36 @@ fn clip() -> PathBuf {
                 "-i",
                 "sine=frequency=220:sample_rate=48000:duration=20",
             ])
-            .args(["-c:v", "mpeg4", "-q:v", "3", "-g", "30", "-c:a", "aac", "-shortest"])
+            .args(*enc)
+            .args(["-g", "30", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"])
             .arg(&p)
             .status()
             .expect("ffmpeg on PATH (source env.sh)")
             .success();
-        assert!(ok, "fixture clip generation failed");
+        if ok {
+            return p;
+        }
     }
-    p
+    panic!("fixture clip {name}: no encoder in {encoders:?} worked");
+}
+
+/// The main fixture: H.264, like every phone and camera clip (hardware encoders first, then
+/// MediaFoundation, which every Windows has).
+fn clip() -> PathBuf {
+    make_clip(
+        "clip_h264.mp4",
+        &[
+            &["-c:v", "h264_nvenc", "-rc", "constqp", "-qp", "18"],
+            &["-c:v", "h264_qsv", "-global_quality", "18"],
+            &["-c:v", "h264_amf", "-rc", "cqp", "-qp_i", "18", "-qp_p", "18"],
+            &["-c:v", "h264_mf", "-b:v", "8M"],
+        ],
+    )
+}
+
+/// An MPEG-4 Part 2 clip: a codec no D3D11VA/D3D12VA profile decodes (the software fallback).
+fn clip_mpeg4() -> PathBuf {
+    make_clip("clip_mpeg4.mp4", &[&["-c:v", "mpeg4", "-q:v", "3"]])
 }
 
 struct Loc {
@@ -290,4 +316,35 @@ fn decoder_is_bt709_nv12_and_gpu_input_transform_is_exact() {
     // rgba16f carries ~11 bits of mantissa: the round trip through linear light stays within 1 LSB
     assert!(maxd <= 1, "max {maxd}");
     assert!(mean < 0.1, "mean {mean}");
+}
+
+#[test]
+fn hardware_decode_is_bit_exact_with_software() {
+    let p = clip();
+    let mut hw = VideoReader::open_with(&p, DecodePref::Auto).unwrap();
+    let mut sw = VideoReader::open_with(&p, DecodePref::Software).unwrap();
+    assert_eq!(sw.backend(), "software");
+    for i in [0i64, 1, 2, 3, 29, 30, 31, 90, 45, 3] {
+        let a = hw.frame_at(Ticks(i * 8000)).unwrap();
+        let b = sw.frame_at(Ticks(i * 8000)).unwrap();
+        assert_eq!(a.desc, b.desc, "frame {i}");
+        assert!(a.data == b.data, "frame {i}: {} decode differs from software", hw.backend());
+    }
+    eprintln!("decode backend {}: {} hardware frames, all bit-exact with software", hw.backend(), hw.hw_frames);
+    if hw.backend() != "software" {
+        assert!(hw.hw_frames > 0, "{} attached but produced no hardware frames", hw.backend());
+    }
+}
+
+#[test]
+fn codec_without_hardware_profile_falls_back_to_software() {
+    let p = clip_mpeg4();
+    let mut auto = VideoReader::open(&p).unwrap();
+    let mut sw = VideoReader::open_with(&p, DecodePref::Software).unwrap();
+    for i in [0i64, 5, 2, 40] {
+        let a = auto.frame_at(Ticks(i * 8000)).unwrap();
+        let b = sw.frame_at(Ticks(i * 8000)).unwrap();
+        assert!(a.data == b.data, "frame {i}");
+    }
+    assert_eq!(auto.hw_frames, 0, "MPEG-4 Part 2 has no D3D11VA profile: decoded in software");
 }

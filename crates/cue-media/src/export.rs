@@ -204,7 +204,7 @@ impl Media for DecodeRing<'_> {
 
 /// One unit of work for the encoder thread.
 enum EncodeMsg {
-    Video { frame: CpuFrame, idr: bool, audio: Vec<f32> },
+    Video { frame: CpuFrame, idr: bool, index: i64 },
 }
 
 /// Lay a lane's source audio onto the output timeline through the cut (voice follows its
@@ -251,8 +251,63 @@ pub fn export_settings(ir: &Ir) -> EncodeSettings {
     }
 }
 
+/// The mastered programme audio and its measurements.
+#[derive(Debug, Clone)]
+pub struct Programme {
+    pub audio: Stereo,
+    pub lufs: f64,
+    pub true_peak_db: f64,
+}
+
+/// Lay out, duck, normalise and limit the audio lanes of an IR (01 §11): voice from the
+/// timeline source through the cut, music lanes from their start. Lanes decode in parallel.
+pub fn programme_audio(ir: &Ir, locator: &dyn Locator, mix_set: &MixSettings) -> Result<Programme, MediaError> {
+    let lanes: Vec<(Lane, bool, f64, PathBuf)> = ir
+        .audio
+        .iter()
+        .filter_map(|a| locator.media(&a.media).map(|p| (a.lane, a.id.is_none(), a.gain_db, p)))
+        .collect();
+    let decoded: Vec<Result<Stereo, MediaError>> = std::thread::scope(|sc| {
+        let hs: Vec<_> = lanes.iter().map(|(_, _, _, p)| sc.spawn(move || read_audio(p))).collect();
+        hs.into_iter()
+            .map(|h| {
+                h.join().unwrap_or_else(|_| {
+                    Err(MediaError::Decode { at: Ticks::ZERO, msg: "audio decode thread panicked".into() })
+                })
+            })
+            .collect()
+    });
+    let mut voice = Stereo::default();
+    let mut music = Stereo::default();
+    let mut music_gain = 0.0;
+    for ((lane, timeline, gain, _), pcm) in lanes.iter().zip(decoded) {
+        let pcm = pcm?;
+        match (lane, timeline) {
+            (Lane::Voice, true) => voice = voice_on_cut(ir, &pcm),
+            (Lane::Music, _) | (Lane::Voice, false) => {
+                music = pcm;
+                music_gain = *gain;
+            }
+        }
+    }
+    let n = voice.frames().max(1);
+    music.s.resize(n * 2, 0.0);
+    let (mixed, _) = mix(&voice, &music, music_gain, mix_set);
+    let audio = master(mixed, mix_set);
+    let (lufs, tp) = std::thread::scope(|sc| {
+        let l = sc.spawn(|| integrated_lufs(&audio));
+        let tp = true_peak_db(&audio);
+        (l.join().unwrap_or(f64::NEG_INFINITY), tp)
+    });
+    Ok(Programme { audio, lufs, true_peak_db: tp })
+}
+
 /// Render and encode a whole IR. Returns the report and the hash of every rendered frame (the
 /// determinism record: two exports compare frame hashes, not container bytes).
+///
+/// Four stages overlap (01 §10): the decode ring reads ahead, the GPU renders frame N+1 while
+/// frame N is read back, the encoder thread encodes frame N−1, and the programme audio is mixed
+/// and mastered on its own thread, joining the encode as soon as it is ready.
 pub fn export(
     ir: &Ir,
     engine: &mut Engine,
@@ -263,56 +318,71 @@ pub fn export(
     mix_set: &MixSettings,
 ) -> Result<(EncodeReport, Vec<String>), MediaError> {
     let started = Instant::now();
+    let prof = std::env::var_os("CUE_PROFILE").is_some();
     let (w, h) = size.unwrap_or((ir.canvas[0], ir.canvas[1]));
     let mut settings = export_settings(ir);
     settings.width = w;
     settings.height = h;
-    // audio: voice from the timeline source through the cut, music lanes from the start
-    let mut voice = Stereo::default();
-    let mut music = Stereo::default();
-    let mut music_gain = 0.0;
-    for a in &ir.audio {
-        let Some(path) = locator.media(&a.media) else { continue };
-        let pcm = read_audio(&path)?;
-        match (a.lane, &a.id) {
-            (Lane::Voice, None) => voice = voice_on_cut(ir, &pcm),
-            (Lane::Music, _) | (Lane::Voice, Some(_)) => {
-                music = pcm;
-                music_gain = a.gain_db;
-            }
-        }
-    }
-    let n = voice.frames().max(1);
-    music.s.resize(n * 2, 0.0);
-    let (mixed, _) = mix(&voice, &music, music_gain, mix_set);
-    let mastered = master(mixed, mix_set);
-    let lufs = integrated_lufs(&mastered);
-    let tp = true_peak_db(&mastered);
-    let with_audio = !mastered.s.iter().all(|v| *v == 0.0);
+    let with_audio = ir.audio.iter().any(|a| locator.media(&a.media).is_some());
     let spf = (f64::from(RATE) / ir.fps.as_f64()) as usize;
     let gop = i64::from(settings.gop);
     let plan = footage_plan(ir);
-    // three stages overlap (01 §10): the decode ring runs ahead, the GPU renders frame N+1
-    // while frame N is read back, and the encoder thread encodes frame N−1 meanwhile
-    let (hashes, enc_result) = std::thread::scope(|scope| -> Result<_, MediaError> {
+    let (hashes, enc_result, prog) = std::thread::scope(|scope| -> Result<_, MediaError> {
         let ring = DecodeRing::start(scope, locator, plan, EXPORT_RING);
+        let (atx, arx) = sync_channel::<Result<Programme, MediaError>>(1);
+        let audio_job = scope.spawn(move || {
+            let t = Instant::now();
+            let p = programme_audio(ir, locator, mix_set);
+            if prof {
+                eprintln!("cue.export: audio ready after {:?}", t.elapsed());
+            }
+            let _ = atx.send(p.clone());
+            p
+        });
         let (etx, erx) = sync_channel::<EncodeMsg>(2);
         let settings_ref = &settings;
         let encoder = scope.spawn(move || -> Result<(u32, String), MediaError> {
+            let t_open = Instant::now();
             let mut writer = Mp4Writer::create(out, settings_ref, with_audio)?;
-            let prof = std::env::var_os("CUE_PROFILE").is_some();
+            if prof {
+                eprintln!("cue.encode: open {:?}", t_open.elapsed());
+            }
+            let mut audio: Option<Stereo> = None;
+            let mut audio_upto = 0usize; // output frames whose audio is pushed
+            let push_audio = |writer: &mut Mp4Writer, a: &Stereo, from: usize, to: usize| -> Result<(), MediaError> {
+                let a0 = (from * spf * 2).min(a.s.len());
+                let a1 = (to * spf * 2).min(a.s.len());
+                if a1 > a0 { writer.push_audio(&a.s[a0..a1]) } else { Ok(()) }
+            };
             let (mut busy, mut idle, mut n) = (std::time::Duration::ZERO, std::time::Duration::ZERO, 0u32);
             let mut t0 = Instant::now();
-            while let Ok(EncodeMsg::Video { frame, idr, audio }) = erx.recv() {
+            while let Ok(EncodeMsg::Video { frame, idr, index }) = erx.recv() {
                 idle += t0.elapsed();
                 let t1 = Instant::now();
                 writer.push_nv12(&frame, idr)?;
-                if !audio.is_empty() {
-                    writer.push_audio(&audio)?;
+                if with_audio {
+                    if audio.is_none()
+                        && let Ok(p) = arx.try_recv()
+                    {
+                        audio = Some(p?.audio);
+                    }
+                    if let Some(a) = &audio {
+                        push_audio(&mut writer, a, audio_upto, index as usize + 1)?;
+                        audio_upto = index as usize + 1;
+                    }
                 }
                 busy += t1.elapsed();
                 n += 1;
                 t0 = Instant::now();
+            }
+            if with_audio {
+                if audio.is_none() {
+                    let p = arx.recv().map_err(|_| MediaError::Encode("audio job ended without a result".into()))?;
+                    audio = Some(p?.audio);
+                }
+                if let Some(a) = &audio {
+                    push_audio(&mut writer, a, audio_upto, n as usize)?;
+                }
             }
             if prof && n > 0 {
                 eprintln!("cue.encode: {:?}/frame busy · {:?}/frame waiting for frames", busy / n, idle / n);
@@ -322,17 +392,10 @@ pub fn export(
         let mut hashes = Vec::with_capacity(ir.frames as usize);
         let send = |fr: Frame, hashes: &mut Vec<String>| -> bool {
             hashes.push(fr.hash.to_string());
-            let f = fr.index;
-            let audio = if with_audio {
-                let a0 = (f as usize * spf * 2).min(mastered.s.len());
-                let a1 = ((f as usize + 1) * spf * 2).min(mastered.s.len());
-                mastered.s[a0..a1].to_vec()
-            } else {
-                Vec::new()
-            };
+            let index = fr.index;
             let mut frame = fr.pixels;
             frame.desc.format = cue_contracts::media::PixelFormat::Nv12;
-            etx.send(EncodeMsg::Video { frame, idr: f % gop == 0, audio }).is_ok()
+            etx.send(EncodeMsg::Video { frame, idr: index % gop == 0, index }).is_ok()
         };
         let mut in_flight: Option<Pending> = None;
         let mut render_err = None;
@@ -370,12 +433,17 @@ pub fn export(
         }
         drop(etx);
         let enc = encoder.join().map_err(|_| MediaError::Encode("encoder thread panicked".into()))?;
+        let prog = audio_job.join().map_err(|_| MediaError::Encode("audio thread panicked".into()))?;
         if let Some(e) = render_err {
             return Err(e);
         }
-        Ok((hashes, enc))
+        Ok((hashes, enc, prog))
     })?;
     let (frames, backend) = enc_result?;
+    let prog = prog?;
+    if prof {
+        eprintln!("cue.export: total {:?}", started.elapsed());
+    }
     let bytes = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
     Ok((
         EncodeReport {
@@ -384,8 +452,8 @@ pub fn export(
             frames,
             seconds: started.elapsed().as_secs_f64(),
             backend,
-            loudness_lufs: if lufs.is_finite() { lufs } else { -70.0 },
-            true_peak_db: tp,
+            loudness_lufs: if prog.lufs.is_finite() { prog.lufs } else { -70.0 },
+            true_peak_db: prog.true_peak_db,
         },
         hashes,
     ))

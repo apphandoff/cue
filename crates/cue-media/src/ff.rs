@@ -13,6 +13,17 @@ use ff::software::scaling::{Context as Scaler, Flags};
 use ffmpeg_next as ff;
 
 use crate::audio::{RATE, Stereo};
+use crate::hwdec::{self, HwDecode};
+
+/// Which decoder a reader uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecodePref {
+    /// Hardware (D3D11VA, then D3D12VA) with the software fallback; `CUE_HWDEC=off` forces
+    /// software.
+    Auto,
+    Software,
+    Hardware(HwDecode),
+}
 
 /// A media failure (mirrors `cue_contracts::traits::MediaError`).
 pub use cue_contracts::traits::MediaError;
@@ -84,6 +95,10 @@ fn nv12_native(f: &ff::frame::Video) -> bool {
 /// A frame-accurate video reader. Sequential reads decode forward; a backwards or far jump
 /// seeks to the preceding keyframe and decodes up to the target.
 pub struct VideoReader {
+    path: std::path::PathBuf,
+    hw: Option<HwDecode>,
+    /// Frames that came out of the hardware decoder.
+    pub hw_frames: u64,
     ictx: ff::format::context::Input,
     stream: usize,
     dec: ff::decoder::Video,
@@ -102,17 +117,62 @@ impl std::fmt::Debug for VideoReader {
 }
 
 impl VideoReader {
+    /// Open with hardware decode where available (`DecodePref::Auto`).
     pub fn open(path: &Path) -> Result<VideoReader, MediaError> {
+        Self::open_with(path, DecodePref::Auto)
+    }
+
+    pub fn open_with(path: &Path, pref: DecodePref) -> Result<VideoReader, MediaError> {
         init();
         let ictx = ff::format::input(path).map_err(|e| MediaError::Open(format!("{}: {e}", path.display())))?;
         let st =
             ictx.streams().best(ff::media::Type::Video).ok_or_else(|| MediaError::Open("no video stream".into()))?;
         let stream = st.index();
         let tb = f64::from(st.time_base());
-        let mut ctx = ff::codec::context::Context::from_parameters(st.parameters()).map_err(err)?;
-        ctx.set_threading(ff::threading::Config { kind: ff::threading::Type::Frame, count: 0 });
-        let dec = ctx.decoder().video().map_err(|e| MediaError::Unsupported(e.to_string()))?;
-        Ok(VideoReader { ictx, stream, dec, tb, scaler: None, last: None, pending: None, eof: false })
+        let order: Vec<HwDecode> = match pref {
+            DecodePref::Software => Vec::new(),
+            DecodePref::Hardware(k) => vec![k],
+            DecodePref::Auto if std::env::var("CUE_HWDEC").as_deref() == Ok("off") => Vec::new(),
+            DecodePref::Auto => HwDecode::ORDER.to_vec(),
+        };
+        let mut opened = None;
+        for kind in order {
+            let mut ctx = ff::codec::context::Context::from_parameters(st.parameters()).map_err(err)?;
+            if !hwdec::attach(&mut ctx, kind) {
+                continue;
+            }
+            if let Ok(dec) = ctx.decoder().video() {
+                opened = Some((dec, Some(kind)));
+                break;
+            }
+        }
+        let (dec, hw) = match opened {
+            Some(x) => x,
+            None => {
+                let mut ctx = ff::codec::context::Context::from_parameters(st.parameters()).map_err(err)?;
+                ctx.set_threading(ff::threading::Config { kind: ff::threading::Type::Frame, count: 0 });
+                (ctx.decoder().video().map_err(|e| MediaError::Unsupported(e.to_string()))?, None)
+            }
+        };
+        Ok(VideoReader {
+            path: path.to_path_buf(),
+            hw,
+            hw_frames: 0,
+            ictx,
+            stream,
+            dec,
+            tb,
+            scaler: None,
+            last: None,
+            pending: None,
+            eof: false,
+        })
+    }
+
+    /// The decoder in use: `d3d11va`, `d3d12va` or `software`.
+    #[must_use]
+    pub fn backend(&self) -> &'static str {
+        self.hw.map_or("software", HwDecode::name)
     }
 
     /// The native output of the reader: BT.709 limited-range 8-bit 4:2:0 sources (every HD
@@ -174,8 +234,21 @@ impl VideoReader {
         Ok(CpuFrame { desc: FrameDesc { w, h, format: PixelFormat::Rgba8 }, stride: w * 4, pts, data })
     }
 
-    /// The frame displayed at `t` (the last frame whose pts ≤ t).
+    /// The frame displayed at `t` (the last frame whose pts ≤ t). A hardware decoder that fails
+    /// mid-stream is replaced by the software decoder once, and the read retried (01 §12).
     pub fn frame_at(&mut self, t: Ticks) -> Result<CpuFrame, MediaError> {
+        match self.frame_at_inner(t) {
+            Err(e) if self.hw.is_some() => {
+                let mut sw = VideoReader::open_with(&self.path, DecodePref::Software).map_err(|_| e)?;
+                sw.hw_frames = self.hw_frames;
+                *self = sw;
+                self.frame_at_inner(t)
+            }
+            r => r,
+        }
+    }
+
+    fn frame_at_inner(&mut self, t: Ticks) -> Result<CpuFrame, MediaError> {
         let target = (t.as_secs_f64() / self.tb + 1e-6).floor() as i64;
         let need_seek = match (&self.last, &self.pending) {
             (Some((p, f)), _) if *p == target => return Ok(f.clone()),
@@ -202,7 +275,14 @@ impl VideoReader {
             match self.dec.receive_frame(&mut decoded) {
                 Ok(()) => {
                     let pts = decoded.pts().unwrap_or(0);
-                    let f = self.convert(&decoded)?;
+                    let f = if hwdec::is_hw_frame(&decoded) {
+                        self.hw_frames += 1;
+                        let sw =
+                            hwdec::transfer(&decoded).map_err(|e| MediaError::Decode { at: t, msg: e.to_string() })?;
+                        self.convert(&sw)?
+                    } else {
+                        self.convert(&decoded)?
+                    };
                     self.pending = Some((pts, f));
                     continue;
                 }
