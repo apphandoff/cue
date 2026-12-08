@@ -150,6 +150,7 @@ impl MatteRefine {
                         | wgpu::TextureUsages::STORAGE_BINDING
                         | wgpu::TextureUsages::COPY_SRC,
                     mips: 1,
+                    depth: 1,
                 },
             )
         };

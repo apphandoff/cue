@@ -75,13 +75,15 @@ pub struct PoolKey {
     pub h: u32,
     pub usage: wgpu::TextureUsages,
     pub mips: u32,
+    /// 1 for 2D textures; the depth of a 3D texture (LUTs) otherwise.
+    pub depth: u32,
 }
 
 impl PoolKey {
     #[must_use]
     pub fn bytes(&self) -> u64 {
         let bpp = self.format.block_copy_size(None).unwrap_or(4);
-        let base = u64::from(self.w) * u64::from(self.h) * u64::from(bpp);
+        let base = u64::from(self.w) * u64::from(self.h) * u64::from(self.depth.max(1)) * u64::from(bpp);
         if self.mips > 1 { base * 4 / 3 } else { base }
     }
 }
@@ -132,10 +134,14 @@ impl GpuPool {
                 self.created += 1;
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("cue.pool"),
-                    size: wgpu::Extent3d { width: key.w.max(1), height: key.h.max(1), depth_or_array_layers: 1 },
+                    size: wgpu::Extent3d {
+                        width: key.w.max(1),
+                        height: key.h.max(1),
+                        depth_or_array_layers: key.depth.max(1),
+                    },
                     mip_level_count: key.mips.max(1),
                     sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
+                    dimension: if key.depth > 1 { wgpu::TextureDimension::D3 } else { wgpu::TextureDimension::D2 },
                     format: key.format,
                     usage: key.usage,
                     view_formats: &[],

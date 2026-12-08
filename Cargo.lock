@@ -498,6 +498,7 @@ dependencies = [
  "unicode-script",
  "vello_cpu",
  "wgpu",
+ "windows",
 ]
 
 [[package]]

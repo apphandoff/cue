@@ -130,6 +130,35 @@ fn contracts(check: bool) -> bool {
 
 const STUB_MARKERS: &[&str] = &["todo!(", "unimplemented!(", "panic!(\"not implemented", "not yet implemented"];
 
+/// 01 §13 "one allocator": every GPU texture and buffer is leased from `GpuPool`, so nothing in
+/// the crates calls `create_texture`/`create_buffer` except the pool itself.
+fn one_allocator() -> Result<(), Vec<String>> {
+    let pool = root().join("crates").join("cue-core").join("src").join("gpu.rs");
+    let mut bad = Vec::new();
+    let mut stack = vec![root().join("crates")];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if p.file_name().is_some_and(|n| n != "target" && n != "tests") {
+                    stack.push(p);
+                }
+            } else if p.extension().is_some_and(|x| x == "rs")
+                && p != pool
+                && let Ok(src) = fs::read_to_string(&p)
+            {
+                for (i, line) in src.lines().enumerate() {
+                    if line.contains(".create_texture(") || line.contains(".create_buffer(") {
+                        bad.push(format!("{}:{}", p.display(), i + 1));
+                    }
+                }
+            }
+        }
+    }
+    if bad.is_empty() { Ok(()) } else { Err(bad) }
+}
+
 fn lint() -> Result<(), ()> {
     let mut bad = Vec::new();
     let mut stack = vec![root().join("crates"), root().join("xtask").join("src")];
@@ -371,8 +400,21 @@ fn accept(phase: &str) -> bool {
                 let gated = std::env::var("CUE_PERF_GATE").as_deref() == Ok("1");
                 (ok && factor >= 3.0, if gated { format!("{line}; gated") } else { line })
             });
+            step("one allocator: GPU textures and buffers only through GpuPool (01 §13)", &mut || {
+                match one_allocator() {
+                    Ok(()) => (true, "create_texture/create_buffer only in cue-core/src/gpu.rs".into()),
+                    Err(bad) => (false, bad.join("; ")),
+                }
+            });
             step("10-minute GPU budget soak (01 §13)", &mut || {
-                (false, "not built yet: needs the pressure ladder + DXGI budget discovery".into())
+                let mut c = cargo();
+                c.args(["test", "--release", "-p", "cue-media", "--test", "soak", "p2_gpu_budget", "--", "--ignored"])
+                    .args(["--nocapture"]);
+                if std::env::var_os("CUE_SOAK_SECS").is_none() {
+                    c.env("CUE_SOAK_SECS", "600");
+                }
+                let (ok, out) = run(&mut c);
+                (ok, out.lines().find(|l| l.contains("P2_SOAK")).unwrap_or("no measurement").trim().to_owned())
             });
             step("60 s export from a real 60 s clip with index records", &mut || {
                 (false, "not built yet: needs P3 cue-index for 60 s of real beats".into())

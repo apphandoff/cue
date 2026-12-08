@@ -133,28 +133,28 @@ struct GlueU {
 /// A template LUT resident on the GPU: an `Rgba32Float` 3D texture read with manual trilinear
 /// interpolation (hardware filtering weights are 8-bit on common GPUs, a visible step on a grade).
 struct GpuLut {
-    _texture: wgpu::Texture,
-    view: wgpu::TextureView,
+    lease: Lease,
     size: u32,
     domain_min: [f32; 3],
     domain_max: [f32; 3],
 }
 
-fn lut_texture(gpu: &Gpu, lut: &crate::lut::Lut3d) -> GpuLut {
+fn lut_texture(gpu: &Gpu, pool: &mut GpuPool, lut: &crate::lut::Lut3d) -> GpuLut {
     let n = lut.size;
-    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("cue.lut"),
-        size: wgpu::Extent3d { width: n, height: n, depth_or_array_layers: n },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D3,
-        format: wgpu::TextureFormat::Rgba32Float,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
+    let lease = pool.lease(
+        &gpu.device,
+        PoolKey {
+            format: wgpu::TextureFormat::Rgba32Float,
+            w: n,
+            h: n,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            mips: 1,
+            depth: n,
+        },
+    );
     gpu.queue.write_texture(
         wgpu::TexelCopyTextureInfo {
-            texture: &texture,
+            texture: &lease.texture,
             mip_level: 0,
             origin: wgpu::Origin3d::ZERO,
             aspect: wgpu::TextureAspect::All,
@@ -163,8 +163,7 @@ fn lut_texture(gpu: &Gpu, lut: &crate::lut::Lut3d) -> GpuLut {
         wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n * 16), rows_per_image: Some(n) },
         wgpu::Extent3d { width: n, height: n, depth_or_array_layers: n },
     );
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    GpuLut { _texture: texture, view, size: n, domain_min: lut.domain_min, domain_max: lut.domain_max }
+    GpuLut { lease, size: n, domain_min: lut.domain_min, domain_max: lut.domain_max }
 }
 
 enum Tex {
@@ -218,6 +217,16 @@ pub struct Engine {
     identity_lut: GpuLut,
     /// Guided-filter matte refinement (01 §15).
     matte_refine: crate::matte::MatteRefine,
+    /// The GPU memory budget and the pressure ladder (01 §13).
+    pub budget: crate::vram::VramBudget,
+    /// Whether an index job (ONNX, out of process) currently holds its class's share.
+    pub index_active: bool,
+    /// Frames submitted (the layer-texture LRU clock).
+    clock: u64,
+    /// When each cached layer texture (plate, prop, part, raster) was last used.
+    image_used: HashMap<ContentHash, u64>,
+    /// GPU allocation failures caught by the out-of-memory scope (a bug if ever non-zero).
+    pub alloc_failures: u64,
     /// The frame tile cache (01 §10).
     pub tiles: TileCache,
     /// Hash of everything in the engine that changes pixels: shaders, library, fonts, version.
@@ -549,10 +558,11 @@ impl Engine {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let pool = GpuPool::default();
+        let mut pool = GpuPool::default();
         let fingerprint = engine_fingerprint(library_dir);
-        let identity_lut = lut_texture(&gpu, &crate::lut::Lut3d::identity(2));
+        let identity_lut = lut_texture(&gpu, &mut pool, &crate::lut::Lut3d::identity(2));
         let matte_refine = crate::matte::MatteRefine::new(&gpu.device);
+        let budget = crate::vram::VramBudget::discover(gpu.info.vendor, gpu.info.device);
         Ok(Engine {
             tiles: TileCache::default(),
             fingerprint,
@@ -574,6 +584,11 @@ impl Engine {
             luts: HashMap::new(),
             identity_lut,
             matte_refine,
+            budget,
+            index_active: false,
+            clock: 0,
+            image_used: HashMap::new(),
+            alloc_failures: 0,
         })
     }
 
@@ -591,6 +606,7 @@ impl Engine {
             h: f.desc.h,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             mips,
+            depth: 1,
         };
         let lease = self.pool.lease(&self.gpu.device, key);
         // a CPU box-filtered mip chain: blur (depth of field, rack focus) samples coarser levels
@@ -635,12 +651,14 @@ impl Engine {
 
     fn image(&mut self, hash: &ContentHash, path: &str) -> Result<(u32, u32), EngineError> {
         if let Some((_, w, h)) = self.images.get(hash) {
+            self.image_used.insert(hash.clone(), self.clock);
             return Ok((*w, *h));
         }
         let f = load_png(Path::new(path))?;
         let (w, h) = (f.desc.w, f.desc.h);
         let lease = self.upload(&f, true);
         self.images.insert(hash.clone(), (lease, w, h));
+        self.image_used.insert(hash.clone(), self.clock);
         Ok((w, h))
     }
 
@@ -653,7 +671,7 @@ impl Engine {
         }
         let src = std::fs::read_to_string(&r.path).map_err(|e| EngineError::Asset(format!("{}: {e}", r.path)))?;
         let lut = crate::lut::parse_cube(&src).map_err(|e| EngineError::Asset(format!("{}: {e}", r.path)))?;
-        let g = lut_texture(&self.gpu, &lut);
+        let g = lut_texture(&self.gpu, &mut self.pool, &lut);
         self.luts.insert(r.hash.clone(), g);
         Ok(())
     }
@@ -664,6 +682,7 @@ impl Engine {
             let lease = self.upload(f, true);
             self.images.insert(hash.clone(), (lease, f.desc.w, f.desc.h));
         }
+        self.image_used.insert(hash.clone(), self.clock);
         (hash, f.desc.w, f.desc.h)
     }
 
@@ -729,6 +748,82 @@ impl Engine {
 
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     fn submit_impl(
+        &mut self,
+        ir: &Ir,
+        frame: i64,
+        w: u32,
+        h: u32,
+        media: &dyn Media,
+        tracks: &dyn Tracks,
+        nv12: bool,
+    ) -> Result<Pending, EngineError> {
+        self.clock += 1;
+        self.enforce_budget();
+        // every allocation of the frame happens inside an out-of-memory scope: a failure is
+        // counted (the soak asserts zero), the ladder climbs and idle memory is released
+        let scope = self.gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let r = self.submit_frame(ir, frame, w, h, media, tracks, nv12);
+        if pollster::block_on(scope.pop()).is_some() {
+            self.alloc_failures += 1;
+            self.budget.settle(u64::MAX);
+            self.tiles.shrink_gpu(0, &mut self.pool);
+            self.pool.trim();
+        }
+        r
+    }
+
+    /// Hold the engine inside its budget (01 §13), once per frame: re-read the OS budget on its
+    /// clock, apply the class caps (tile cache, layer textures), release idle pool memory, then
+    /// climb or descend the pressure ladder. Steps 2–5 are read by the preview, the decode rings
+    /// and the index through [`Engine::pressure`].
+    pub fn enforce_budget(&mut self) {
+        use crate::vram::Pressure;
+        self.budget.poll();
+        let caps = self.budget.split(self.index_active, true);
+        let cap = self.budget.cap();
+        // (1) cold tiles out of VRAM: under pressure the GPU tier holds nothing; frames already
+        // collected stay in the RAM tier
+        self.tiles.gpu_cap = if self.budget.pressure >= Pressure::TilesOut { 0 } else { caps.tiles };
+        self.tiles.shrink_gpu(self.tiles.gpu_cap, &mut self.pool);
+        // layer textures: least-recently-used plates, props, parts and rasters leave VRAM; they
+        // re-upload (or re-rasterise) on their next use
+        let mut layer_bytes: u64 = self.images.values().map(|(l, _, _)| l.key.bytes()).sum();
+        if layer_bytes > caps.layers {
+            let mut cold: Vec<(u64, ContentHash)> = self
+                .images
+                .keys()
+                .map(|k| (self.image_used.get(k).copied().unwrap_or(0), k.clone()))
+                .filter(|(at, _)| *at < self.clock)
+                .collect();
+            cold.sort();
+            for (_, k) in cold {
+                if layer_bytes <= caps.layers {
+                    break;
+                }
+                if let Some((l, _, _)) = self.images.remove(&k) {
+                    layer_bytes = layer_bytes.saturating_sub(l.key.bytes());
+                    self.image_used.remove(&k);
+                    self.pool.give_back(l);
+                }
+            }
+        }
+        // idle pooled memory beyond 5 % of the cap is released to the driver
+        self.pool.trim_to(cap / 20);
+        if self.pool.resident_bytes() > cap {
+            self.tiles.shrink_gpu(0, &mut self.pool);
+            self.pool.trim();
+        }
+        self.budget.settle(self.pool.resident_bytes());
+    }
+
+    /// The ladder step the preview, decode rings and index obey.
+    #[must_use]
+    pub fn pressure(&self) -> crate::vram::Pressure {
+        self.budget.pressure
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit_frame(
         &mut self,
         ir: &Ir,
         frame: i64,
@@ -1025,6 +1120,7 @@ impl Engine {
                 h,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                 mips: 1,
+                depth: 1,
             },
         );
         let out = self.pool.lease(
@@ -1037,6 +1133,7 @@ impl Engine {
                     | wgpu::TextureUsages::COPY_SRC
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 mips: 1,
+                depth: 1,
             },
         );
         let mut enc =
@@ -1149,7 +1246,7 @@ impl Engine {
                 },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&hdr.view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&lut.view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&lut.lease.view) },
             ],
         });
         {
@@ -1459,6 +1556,7 @@ impl Engine {
                         h: h * 3 / 2,
                         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                         mips: 1,
+                        depth: 1,
                     },
                 );
                 self.gpu.queue.write_texture(
@@ -1482,6 +1580,7 @@ impl Engine {
                             | wgpu::TextureUsages::STORAGE_BINDING
                             | wgpu::TextureUsages::COPY_SRC,
                         mips: 1,
+                        depth: 1,
                     },
                 );
                 let ub = self.pool.lease_buffer(
@@ -1530,7 +1629,12 @@ impl Engine {
 
     /// Rasterise on the CPU (deterministic) once per content key; upload with its mip chain.
     fn raster_cached(&mut self, key: ContentHash, make: impl FnOnce() -> raster::Raster) -> (ContentHash, u32, u32) {
-        if let Some(v) = self.rasters.get(&key) {
+        // a raster whose texture the budget evicted is rasterised again (deterministic, so the
+        // same pixels come back)
+        if let Some(v) = self.rasters.get(&key)
+            && self.images.contains_key(&v.0)
+        {
+            self.image_used.insert(v.0.clone(), self.clock);
             return v.clone();
         }
         let r = make();
@@ -1545,6 +1649,7 @@ impl Engine {
             let lease = self.upload(&f, false);
             self.images.insert(hash.clone(), (lease, f.desc.w, f.desc.h));
         }
+        self.image_used.insert(hash.clone(), self.clock);
         let v = (hash, r.w, r.h);
         self.rasters.insert(key, v.clone());
         v
@@ -1587,6 +1692,7 @@ impl Engine {
             h: a.desc.h,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             mips: 1,
+            depth: 1,
         };
         let ml = self.pool.lease(&self.gpu.device, mkey);
         self.gpu.queue.write_texture(
