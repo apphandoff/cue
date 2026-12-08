@@ -5,9 +5,9 @@ struct Card {
     // flags: x = sample the subject matte (binding 3) into alpha
     clip: array<vec4<f32>, 4>,   // projected corners: TL, TR, BL, BR (x·w, y·w, 0.5·w, w)
     world: array<vec4<f32>, 4>,  // world positions of the corners (lighting)
-    uv: vec4<f32>,               // u0, v0, u1, v1
+    uv: vec4<f32>,               // u0, v0, u1, v1 (beyond 0..1 on blur-grown cards)
     flags: vec4<f32>,            // matte (0/1), unused ×3
-    p0: vec4<f32>,               // opacity, lod, premultiplied-sRGB input (0/1), shadow pass (0/1)
+    p0: vec4<f32>,               // opacity, blur radius (px), premultiplied-sRGB input (0/1), shadow pass (0/1)
     tint: vec4<f32>,             // rgb (linear), enabled
     remap0: vec4<f32>,           // stop 0 rgb, stop count (0 = no material)
     remap1: vec4<f32>,           // stop 1 rgb, posterize levels
@@ -18,6 +18,8 @@ struct Card {
     mat: vec4<f32>,              // density, dot size (px), ambient, edge tooth
     mat2: vec4<f32>,             // boil strength, boil seed, misregister (px), bleed
     misc: vec4<f32>,             // out width, out height, card seed, glow
+    vel01: vec4<f32>,            // corner 0 and 1 screen velocity across the shutter (px)
+    vel23: vec4<f32>,            // corner 2 and 3
 };
 
 @group(0) @binding(0) var<uniform> card: Card;
@@ -29,6 +31,7 @@ struct VsOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) world: vec3<f32>,
+    @location(2) vel: vec2<f32>,
 };
 
 @vertex
@@ -39,6 +42,8 @@ fn vs(@builtin(vertex_index) i: u32) -> VsOut {
     o.pos = card.clip[i];
     o.uv = mix(card.uv.xy, card.uv.zw, c);
     o.world = card.world[i].xyz;
+    var vels = array<vec2<f32>, 4>(card.vel01.xy, card.vel01.zw, card.vel23.xy, card.vel23.zw);
+    o.vel = vels[i];
     return o;
 }
 
@@ -50,6 +55,18 @@ fn pcg(v: u32) -> u32 {
 
 fn hash2(p: vec2<u32>, seed: u32) -> f32 {
     return f32(pcg(p.x ^ pcg(p.y ^ pcg(seed)))) / 4294967295.0;
+}
+
+// One premultiplied tap of the card's texture; outside the card is transparent.
+fn tap(uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    if (any(uv < vec2(0.0)) || any(uv > vec2(1.0))) {
+        return vec4(0.0);
+    }
+    let c = textureSampleLevel(tex, samp, uv, lod);
+    if (card.p0.z > 0.5) {
+        return c;
+    }
+    return vec4(c.rgb * c.a, c.a);
 }
 
 fn to_linear(c: vec3<f32>) -> vec3<f32> {
@@ -108,7 +125,35 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         let j = vec2(hash2(cell, seed), hash2(cell + vec2(7u, 13u), seed)) - 0.5;
         uv = uv + j * card.mat2.x * 0.004;
     }
-    let c = textureSampleLevel(tex, samp, uv, card.p0.y);
+    // depth of field (a disc of the CoC radius) and motion blur (a streak along the corner
+    // velocity over the shutter) as one gather: 24 Vogel-spiral taps spread along the velocity,
+    // in premultiplied space, at the mip whose texels match the tap spacing
+    let duvdx = dpdx(uv);
+    let duvdy = dpdy(uv);
+    let radius = card.p0.y;
+    let speed = length(in.vel);
+    var pm: vec4<f32>;
+    if (radius < 0.25 && speed < 0.5) {
+        pm = tap(uv, 0.0);
+    } else {
+        let tsz = vec2<f32>(textureDimensions(tex, 0));
+        let texel_per_px = max(length(duvdx * tsz), length(duvdy * tsz));
+        let spacing = (radius + 0.5 * speed) / 4.9;
+        let lod = log2(max(spacing * texel_per_px, 1.0));
+        var acc = vec4(0.0);
+        for (var k = 0u; k < 24u; k = k + 1u) {
+            let fk = f32(k) + 0.5;
+            let ang = f32(k) * 2.39996323;
+            let off = in.vel * (fk / 24.0 - 0.5) + vec2(cos(ang), sin(ang)) * sqrt(fk / 24.0) * radius;
+            acc = acc + tap(uv + duvdx * off.x + duvdy * off.y, lod);
+        }
+        pm = acc / 24.0;
+    }
+    // back to the input's own form: premultiplied sRGB (Vello) or straight linear (images)
+    var c = pm;
+    if (card.p0.z < 0.5) {
+        c = vec4(select(pm.rgb / pm.a, vec3(0.0), pm.a <= 0.0), pm.a);
+    }
     var a = c.a * card.p0.x;
     if (card.flags.x > 0.5) {
         // the half-resolution matte, upsampled by the linear sampler (01 §15)

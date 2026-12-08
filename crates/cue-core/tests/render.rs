@@ -215,3 +215,32 @@ fn tile_cache_hits_and_edits_invalidate_only_their_beat() {
     assert_eq!(changed.len(), b07_frames, "every b07 frame is invalidated");
     eprintln!("edit invalidated {} of {} frames (b07 only)", changed.len(), ir.frames);
 }
+
+/// DoF on the real device (01 §4): while the keyword racks into focus its glyph edges are
+/// soft; once settled they are sharp. Measured as gradient energy over the keyword's region.
+#[test]
+fn rack_focus_softens_then_resolves_the_keyword() {
+    let mut e = engine();
+    let ir = compile(&fixture("scene/valid/arthur-b07.kdl"));
+    let energy = |e: &mut Engine, at: f64| -> f64 {
+        let fr = e.render(&ir, b07_frame(&ir, at), 540, 960, &FileMedia, &NoTracks).unwrap();
+        let px = &fr.pixels.data;
+        let l = |x: u32, y: u32| {
+            let i = ((y * 540 + x) * 4) as usize;
+            f64::from(px[i]) + f64::from(px[i + 1]) + f64::from(px[i + 2])
+        };
+        let mut s = 0.0;
+        for y in 220..640u32 {
+            for x in 420..538u32 {
+                s += (l(x + 1, y) - l(x, y)).powi(2) + (l(x, y + 1) - l(x, y)).powi(2);
+            }
+        }
+        s
+    };
+    let racking = energy(&mut e, 0.08);
+    let settled = energy(&mut e, 0.5);
+    eprintln!("keyword gradient energy: racking {racking:.0}, settled {settled:.0}");
+    assert!(racking < settled * 0.7, "the rack-focus frame is softer ({racking:.0} vs {settled:.0})");
+    e.clear_tiles();
+    assert!((energy(&mut e, 0.08) - racking).abs() < 1e-9, "and deterministic");
+}

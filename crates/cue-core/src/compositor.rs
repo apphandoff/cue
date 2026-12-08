@@ -120,7 +120,7 @@ const USTRIDE: u64 = 512;
 struct CardU {
     clip: [[f32; 4]; 4],
     world: [[f32; 4]; 4],
-    v: [[f32; 4]; 13],
+    v: [[f32; 4]; 15],
 }
 
 #[repr(C)]
@@ -145,7 +145,10 @@ struct CardDraw {
     rotation: f64,
     tilt: f64,
     opacity: f64,
-    lod: f64,
+    /// Extra blur in 0..1 (rack-focus presets, `blur`), on top of the thin-lens CoC.
+    blur: f64,
+    /// Screen velocity of each corner across the shutter, output pixels (motion blur).
+    vel: [[f64; 2]; 4],
     premult: bool,
     shadow: bool,
     tint: Option<Rgba>,
@@ -729,6 +732,8 @@ impl Engine {
         let beat: Option<&IrBeat> = ir.beats.iter().find(|b| b.span.contains(t)).or(ir.beats.last());
         let z_of = |id: &str| ir.walk().into_iter().find(|n| n.id.as_str() == id).map(|n| n.z);
         let cam = beat.map_or_else(CameraState::default, |b| solver.camera(b, t, &z_of));
+        let cam_open = beat.map_or_else(CameraState::default, |b| solver.camera(b, Ticks(t.0 - tpf / 4), &z_of));
+        let cam_close = beat.map_or_else(CameraState::default, |b| solver.camera(b, Ticks(t.0 + tpf / 4), &z_of));
         let mut warnings = Vec::new();
 
         // ── collect cards ────────────────────────────────────────────────────────────────
@@ -792,7 +797,11 @@ impl Engine {
             if st.opacity <= 0.0 {
                 continue;
             }
-            let lod = st.blur * 6.0;
+            // the shutter: 180° = half a frame, centred on t (01 §6 motion blur)
+            let st_open = solver.node(n, Ticks(t.0 - tpf / 4), beat, tracks);
+            let st_close = solver.node(n, Ticks(t.0 + tpf / 4), beat, tracks);
+            let first_draw = draws.len();
+            let blur = st.blur;
             let mat = n.material.as_ref().map(|m| m.1.clone());
             let seed =
                 (crate::noise::mix(u64::from_le_bytes(n.hash.as_str().as_bytes()[..8].try_into().unwrap_or([0; 8])))
@@ -809,7 +818,8 @@ impl Engine {
                 rotation: st.rotation + st.hinge_deg,
                 tilt: st.tilt,
                 opacity: st.opacity,
-                lod,
+                blur,
+                vel: [[0.0; 2]; 4],
                 premult: false,
                 shadow: false,
                 tint: n.tint,
@@ -890,7 +900,8 @@ impl Engine {
                             center: [st.pos[0] + dir[0] * 0.012, st.pos[1] + dir[1] * 0.012, n.z - 0.001],
                             size,
                             shadow: true,
-                            lod: 2.5,
+                            blur: 0.2,
+                            vel: [[0.0; 2]; 4],
                             order: (n.z - 0.001, format!("{}~shadow", n.id)),
                             material: None,
                             tint: None,
@@ -922,6 +933,11 @@ impl Engine {
                 }
                 IrKind::Fx { fx, amount } if fx == "halation" => fx_halation += amount,
                 _ => {}
+            }
+            for d in &mut draws[first_draw..] {
+                if d.screen.is_none() {
+                    d.vel = velocity(d, &st, &st_open, &st_close, &cam_open, &cam_close, aspect, w, h);
+                }
             }
         }
         let t_collect = t_start.elapsed();
@@ -1029,7 +1045,9 @@ impl Engine {
             .iter()
             .any(|e| matches!(e.kind, BusKind::Hit | BusKind::Transition) && (e.t.0 - t.0).abs() <= 2 * tpf);
         let o = &ir.optics;
-        let ab = o.aberration.as_ref().map_or(0.0, |a| a.at_rest + if hit { a.on_hit } else { 0.0 });
+        // zero-ish at rest, blooming on hits and with camera angular speed (01 §8.2 stage 3)
+        let motion = (cam.angular_speed / 120.0).clamp(0.0, 1.0);
+        let ab = o.aberration.as_ref().map_or(0.0, |a| a.at_rest + a.on_hit * if hit { 1.0 } else { motion });
         let frame_seed = (crate::noise::mix(frame as u64 ^ 0xC0E) & 0x00ff_ffff) as f32;
         let gu = GlueU {
             v: [
@@ -1569,7 +1587,8 @@ fn footage_card(tex: Tex, zoom: f64, roll: f64, material: Option<Material>, z: f
         rotation: 0.0,
         tilt: 0.0,
         opacity: 1.0,
-        lod: 0.0,
+        blur: 0.0,
+        vel: [[0.0; 2]; 4],
         premult: false,
         shadow: false,
         tint: None,
@@ -1582,25 +1601,41 @@ fn footage_card(tex: Tex, zoom: f64, roll: f64, material: Option<Material>, z: f
     }
 }
 
-/// Project a card and fill its uniforms. `None` when the card is behind the camera.
-fn card_uniform(d: &CardDraw, cam: &CameraState, aspect: f64, w: u32, h: u32) -> Option<CardU> {
+/// Projected corners of a card (TL, TR, BL, BR): clip positions, world positions, output
+/// pixel positions (y down), and the camera-space depth of its centre. `grow` enlarges the card
+/// in its own plane by that fraction of its size on each side (blur margins). `None` when the
+/// card is behind the camera.
+#[allow(clippy::type_complexity)]
+fn project(
+    d: &CardDraw,
+    cam: &CameraState,
+    aspect: f64,
+    w: u32,
+    h: u32,
+    grow: [f64; 2],
+) -> Option<([[f32; 4]; 4], [[f32; 4]; 4], [[f64; 2]; 4], f64)> {
     let corners = [[-0.5, 0.5], [0.5, 0.5], [-0.5, -0.5], [0.5, -0.5]];
     let mut clip = [[0.0f32; 4]; 4];
     let mut world = [[0.0f32; 4]; 4];
+    let mut px = [[0.0f64; 2]; 4];
     let dist = camera_distance(cam.fov);
+    let s0 = (-DEPTH_WARP * d.center[2]).exp();
+    let centre_depth = dist * s0 - cam.dolly * dist;
     for (i, c) in corners.iter().enumerate() {
+        let c = [c[0] * (1.0 + 2.0 * grow[0]), c[1] * (1.0 + 2.0 * grow[1])];
         if let Some((zoom, roll)) = d.screen {
             // footage fills the frame (a push on a talking head is a zoom into the footage)
             let (s, co) = roll.to_radians().sin_cos();
             let x = c[0] * 2.0 * zoom;
             let y = c[1] * 2.0 * zoom;
-            clip[i] = [(x * co - y * s) as f32, (x * s + y * co) as f32, 0.5, 1.0];
+            let (nx, ny) = (x * co - y * s, x * s + y * co);
+            clip[i] = [nx as f32, ny as f32, 0.5, 1.0];
             world[i] = [(c[0] * aspect) as f32, c[1] as f32, d.center[2] as f32, 1.0];
+            px[i] = [(nx + 1.0) * 0.5 * f64::from(w), (1.0 - ny) * 0.5 * f64::from(h)];
             continue;
         }
         // authored positions and sizes are screen units at rest; depth scales them so the card
         // projects where it was placed, and parallax emerges from camera motion (01 §3)
-        let s0 = (-DEPTH_WARP * d.center[2]).exp();
         let (sr, cr) = d.rotation.to_radians().sin_cos();
         let lx = c[0] * d.size[0];
         let ly = c[1] * d.size[1];
@@ -1619,11 +1654,92 @@ fn card_uniform(d: &CardDraw, cam: &CameraState, aspect: f64, w: u32, h: u32) ->
         let ndc_y = v[1] * dist / wz * 2.0;
         clip[i] = [(ndc_x * wz) as f32, (ndc_y * wz) as f32, (0.5 * wz) as f32, wz as f32];
         world[i] = [(d.center[0] + rx) as f32, (d.center[1] + ry) as f32, d.center[2] as f32, 1.0];
+        px[i] = [(ndc_x + 1.0) * 0.5 * f64::from(w), (1.0 - ndc_y) * 0.5 * f64::from(h)];
     }
-    let mut v = [[0.0f32; 4]; 13];
+    Some((clip, world, px, centre_depth))
+}
+
+/// The screen velocity of a card's corners across the shutter: the card re-posed with the
+/// node's state at shutter open and close, projected through the camera at those instants.
+/// Analytic (01 §6): computed from the motion, never from frame differences.
+#[allow(clippy::too_many_arguments)]
+fn velocity(
+    d: &CardDraw,
+    st: &NodeState,
+    open: &NodeState,
+    close: &NodeState,
+    cam_open: &CameraState,
+    cam_close: &CameraState,
+    aspect: f64,
+    w: u32,
+    h: u32,
+) -> [[f64; 2]; 4] {
+    let pose = |s: &NodeState| -> CardDraw {
+        let k = if st.scale.abs() > 1e-9 { s.scale / st.scale } else { 1.0 };
+        CardDraw {
+            tex: Tex::Temp(0),
+            matte: None,
+            screen: None,
+            center: [d.center[0] + s.pos[0] - st.pos[0], d.center[1] + s.pos[1] - st.pos[1], d.center[2]],
+            size: [d.size[0] * k, d.size[1] * k],
+            rotation: d.rotation + (s.rotation + s.hinge_deg) - (st.rotation + st.hinge_deg),
+            tilt: d.tilt + s.tilt - st.tilt,
+            opacity: d.opacity,
+            blur: 0.0,
+            vel: [[0.0; 2]; 4],
+            premult: d.premult,
+            shadow: d.shadow,
+            tint: None,
+            material: None,
+            light: None,
+            glow: 0.0,
+            seed: 0,
+            boil: 0.0,
+            order: (0.0, String::new()),
+        }
+    };
+    let (Some(a), Some(b)) =
+        (project(&pose(open), cam_open, aspect, w, h, [0.0; 2]), project(&pose(close), cam_close, aspect, w, h, [0.0; 2]))
+    else {
+        return [[0.0; 2]; 4];
+    };
+    std::array::from_fn(|i| [b.2[i][0] - a.2[i][0], b.2[i][1] - a.2[i][1]])
+}
+
+/// Blur radius of a card in output pixels: the thin-lens circle of confusion from the camera's
+/// focus and aperture (01 §4), plus the node's own `blur` (rack-focus presets).
+fn blur_radius_px(d: &CardDraw, cam: &CameraState, centre_depth: f64, h: u32) -> f64 {
+    let coc = match cam.focus_z {
+        Some(fz) if cam.aperture > 0.0 && d.screen.is_none() => {
+            let dist = camera_distance(cam.fov);
+            let df = dist * (-DEPTH_WARP * fz).exp() - cam.dolly * dist;
+            // CoC as a fraction of frame height: aperture · |d − d_f| / d, scaled so aperture 2
+            // blurs the far plate of a rack by ≈ 1.5 % of the frame
+            0.01 * cam.aperture * (centre_depth - df).abs() / centre_depth.max(1e-6)
+        }
+        _ => 0.0,
+    };
+    (coc * 0.5 + d.blur * 0.03) * f64::from(h)
+}
+
+/// Project a card and fill its uniforms. `None` when the card is behind the camera.
+fn card_uniform(d: &CardDraw, cam: &CameraState, aspect: f64, w: u32, h: u32) -> Option<CardU> {
+    let (_, _, base_px, depth) = project(d, cam, aspect, w, h, [0.0; 2])?;
+    let radius = blur_radius_px(d, cam, depth, h);
+    let speed = d.vel.iter().map(|v| (v[0] * v[0] + v[1] * v[1]).sqrt()).fold(0.0, f64::max);
+    // blurred cards grow by the blur's reach so their silhouettes soften outward too
+    let margin_px = if radius > 0.25 || speed > 0.5 { radius + 0.5 * speed + 1.0 } else { 0.0 };
+    let len = |a: [f64; 2], b: [f64; 2]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt().max(1.0);
+    let grow = if d.screen.is_none() && margin_px > 0.0 {
+        [margin_px / len(base_px[0], base_px[1]), margin_px / len(base_px[0], base_px[2])]
+    } else {
+        [0.0; 2]
+    };
+    let (clip, world, _, _) = project(d, cam, aspect, w, h, grow)?;
+    let mut v = [[0.0f32; 4]; 15];
     v[1] = [if d.matte.is_some() { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0];
-    v[0] = [0.0, 0.0, 1.0, 1.0];
-    v[2] = [d.opacity as f32, d.lod as f32, if d.premult { 1.0 } else { 0.0 }, if d.shadow { 1.0 } else { 0.0 }];
+    v[0] = [-grow[0] as f32, -grow[1] as f32, (1.0 + grow[0]) as f32, (1.0 + grow[1]) as f32];
+    v[2] = [d.opacity as f32, radius as f32, if d.premult { 1.0 } else { 0.0 }, if d.shadow { 1.0 } else { 0.0 }];
     v[3] = match d.tint {
         Some(Rgba(c)) => [c[0], c[1], c[2], 1.0],
         None => [0.0; 4],
@@ -1670,6 +1786,8 @@ fn card_uniform(d: &CardDraw, cam: &CameraState, aspect: f64, w: u32, h: u32) ->
     }
     v[11] = [d.boil as f32, d.seed as f32, 0.0, 0.0];
     v[12] = [w as f32, h as f32, (d.seed & 0xffff) as f32, d.glow as f32];
+    v[13] = [d.vel[0][0] as f32, d.vel[0][1] as f32, d.vel[1][0] as f32, d.vel[1][1] as f32];
+    v[14] = [d.vel[2][0] as f32, d.vel[2][1] as f32, d.vel[3][0] as f32, d.vel[3][1] as f32];
     Some(CardU { clip, world, v })
 }
 
@@ -1722,4 +1840,75 @@ pub fn set_palette(ir: &Ir) {
             p.insert(k.clone(), [c.0[0], c.0[1], c.0[2]]);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+
+    fn card(z: f64) -> CardDraw {
+        CardDraw {
+            tex: Tex::Temp(0),
+            matte: None,
+            screen: None,
+            center: [0.0, 0.0, z],
+            size: [0.4, 0.2],
+            rotation: 0.0,
+            tilt: 0.0,
+            opacity: 1.0,
+            blur: 0.0,
+            vel: [[0.0; 2]; 4],
+            premult: true,
+            shadow: false,
+            tint: None,
+            material: None,
+            light: None,
+            glow: 0.0,
+            seed: 0,
+            boil: 0.0,
+            order: (z, String::new()),
+        }
+    }
+
+    /// Thin-lens DoF: a card on the focal plane is sharp; off it the circle of confusion grows
+    /// with defocus and with aperture; no aperture means everything sharp.
+    #[test]
+    fn circle_of_confusion_follows_focus_and_aperture() {
+        let cam = CameraState { focus_z: Some(0.0), aperture: 2.0, ..CameraState::default() };
+        let depth = |d: &CardDraw| project(d, &cam, 0.5625, 1080, 1920, [0.0; 2]).unwrap().3;
+        let (near, focal, far) = (card(2.0), card(0.0), card(-8.0)); // a foreground card, the subject, a plate
+        assert!(blur_radius_px(&focal, &cam, depth(&focal), 1920) < 1e-9);
+        let r_far = blur_radius_px(&far, &cam, depth(&far), 1920);
+        let r_near = blur_radius_px(&near, &cam, depth(&near), 1920);
+        assert!(r_far > 10.0 && r_near > 3.0, "defocused cards blur ({r_near}, {r_far})");
+        assert!((r_far / 1920.0 - 0.0068).abs() < 0.002, "a plate at z=-8 blurs ≈ 1.4 % CoC: {r_far}");
+        let wide = CameraState { aperture: 4.0, ..cam };
+        assert!(blur_radius_px(&far, &wide, depth(&far), 1920) > r_far * 1.9);
+        let pinhole = CameraState { aperture: 0.0, ..cam };
+        assert!(blur_radius_px(&far, &pinhole, depth(&far), 1920) < 1e-9);
+    }
+
+    /// Analytic motion blur: a still card has zero shutter velocity; a card moving right moves
+    /// every corner right by its projected displacement; a camera pan moves it the other way.
+    #[test]
+    fn shutter_velocity_is_the_projected_motion() {
+        let d = card(0.0);
+        let cam = CameraState::default();
+        let st = NodeState::default();
+        let still = velocity(&d, &st, &st, &st, &cam, &cam, 0.5625, 1080, 1920);
+        assert!(still.iter().flatten().all(|v| v.abs() < 1e-9));
+        let open = NodeState { pos: [-0.01, 0.0], ..st };
+        let close = NodeState { pos: [0.01, 0.0], ..st };
+        let moving = velocity(&d, &st, &open, &close, &cam, &cam, 0.5625, 1080, 1920);
+        for c in moving {
+            assert!(c[0] > 10.0 && c[1].abs() < 1e-6, "rightward motion projects rightward: {c:?}");
+        }
+        let pan_open = CameraState { x: -0.01, ..cam };
+        let pan_close = CameraState { x: 0.01, ..cam };
+        let panned = velocity(&d, &st, &st, &st, &pan_open, &pan_close, 0.5625, 1080, 1920);
+        for c in panned {
+            assert!(c[0] < -10.0, "a pan right moves the card left on screen: {c:?}");
+        }
+    }
 }

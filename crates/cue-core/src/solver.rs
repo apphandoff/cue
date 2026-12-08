@@ -366,9 +366,20 @@ impl Default for CameraState {
 }
 
 impl Solver<'_> {
-    /// Evaluate a beat's camera at `t`, including mandatory ambient drift (01 §4).
+    /// Evaluate a beat's camera at `t`, including mandatory ambient drift (01 §4), with its
+    /// angular speed from a symmetric difference over ±1/120 s (motion-modulated optics).
     #[must_use]
     pub fn camera(&self, b: &IrBeat, t: Ticks, z_of: &dyn Fn(&str) -> Option<f64>) -> CameraState {
+        const DT: i64 = 2000; // 1/120 s in ticks
+        let mut c = self.camera_at(b, t, z_of);
+        let a = self.camera_at(b, Ticks(t.0 - DT), z_of);
+        let z = self.camera_at(b, Ticks(t.0 + DT), z_of);
+        let d = [z.rx - a.rx, z.ry - a.ry, z.rz - a.rz];
+        c.angular_speed = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() / (2.0 * DT as f64 / 240_000.0);
+        c
+    }
+
+    fn camera_at(&self, b: &IrBeat, t: Ticks, z_of: &dyn Fn(&str) -> Option<f64>) -> CameraState {
         let mut c = CameraState::default();
         let span = b.camera.span;
         let p = progress(t, span.start, Ticks(span.end.0 - span.start.0));
@@ -440,8 +451,6 @@ impl Solver<'_> {
             c.dolly += push * self.curve("glide", p);
             c.rz += 0.1 * fbm1(b.camera.seed ^ 0x9e37, t.as_secs_f64() * 0.25, 2);
         }
-        // angular speed from a symmetric difference (motion-modulated optics)
-        c.angular_speed = 0.0;
         c
     }
 }
