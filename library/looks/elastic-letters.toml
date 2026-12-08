@@ -1,0 +1,32 @@
+[look]
+name = "elastic-letters"
+
+[look.role.primary-text]
+in = "slam"
+out = "scale"
+curve = "elastic-letters"
+stagger = 1
+
+[look.role.secondary-text]
+in = "scale"
+out = "scale"
+curve = "elastic-letters"
+stagger = 1
+
+[look.role.container]
+in = "scale"
+out = "scale"
+curve = "elastic-letters"
+stagger = 0
+
+[look.role.number]
+in = "scale"
+out = "scale"
+curve = "elastic-letters"
+stagger = 1
+
+[look.role.media]
+in = "scale"
+out = "scale"
+curve = "elastic-letters"
+stagger = 1

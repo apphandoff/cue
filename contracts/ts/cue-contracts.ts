@@ -1609,6 +1609,11 @@ export type Placement = {
 	size?: number | null,
 	lag?: number | null,
 	follow_rotation?: boolean,
+	/**
+	 *  Offset from the anchored rest position in frame heights, always signed
+	 *  (`offset="+0.00,+0.06"`): where edit-mode moves and taste patches land (04 §6, 10 §5).
+	 */
+	offset?: [(number | null), (number | null)] | null,
 };
 
 /**  Playback control. */

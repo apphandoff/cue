@@ -1,0 +1,32 @@
+[look]
+name = "depth"
+
+[look.role.primary-text]
+in = "rack-focus"
+out = "rack-focus"
+curve = "depth"
+stagger = 3
+
+[look.role.secondary-text]
+in = "rack-focus"
+out = "rack-focus"
+curve = "depth"
+stagger = 3
+
+[look.role.container]
+in = "rack-focus"
+out = "rack-focus"
+curve = "depth"
+stagger = 0
+
+[look.role.number]
+in = "rack-focus"
+out = "rack-focus"
+curve = "depth"
+stagger = 3
+
+[look.role.media]
+in = "rack-focus"
+out = "rack-focus"
+curve = "depth"
+stagger = 3

@@ -1,0 +1,19 @@
+# pendulum arrival: 8% past, 3% back, settle
+[curve]
+name = "swing"
+doc = "pendulum arrival: 8% past, 3% back, settle"
+
+[[curve.segment]]
+c1 = [0.2, 0.7]
+c2 = [0.36, 1.1]
+to = [0.5, 1.08]
+
+[[curve.segment]]
+c1 = [0.62, 1.06]
+c2 = [0.72, 0.97]
+to = [0.8, 0.97]
+
+[[curve.segment]]
+c1 = [0.88, 0.97]
+c2 = [0.94, 1.0]
+to = [1, 1]

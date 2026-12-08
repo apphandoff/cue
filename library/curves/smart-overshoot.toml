@@ -1,0 +1,19 @@
+# a 12% overshoot, one counter-swing, then rest
+[curve]
+name = "smart-overshoot"
+doc = "a 12% overshoot, one counter-swing, then rest"
+
+[[curve.segment]]
+c1 = [0.18, 0.8]
+c2 = [0.32, 1.14]
+to = [0.45, 1.12]
+
+[[curve.segment]]
+c1 = [0.56, 1.1]
+c2 = [0.66, 0.97]
+to = [0.75, 0.98]
+
+[[curve.segment]]
+c1 = [0.84, 0.99]
+c2 = [0.92, 1.0]
+to = [1, 1]

@@ -1,0 +1,25 @@
+# Named springs: closed-form damped harmonic oscillators (01 §6).
+[spring.settle]
+stiffness = 170.0
+damping = 26.0
+mass = 1.0
+
+[spring.pop]
+stiffness = 320.0
+damping = 18.0
+mass = 1.0
+
+[spring.soft]
+stiffness = 90.0
+damping = 20.0
+mass = 1.0
+
+[spring.snappy]
+stiffness = 420.0
+damping = 34.0
+mass = 1.0
+
+[spring.follow]
+stiffness = 140.0
+damping = 23.7
+mass = 1.0

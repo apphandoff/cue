@@ -1,0 +1,32 @@
+[look]
+name = "smart-overshoot"
+
+[look.role.primary-text]
+in = "slam"
+out = "float"
+curve = "smart-overshoot"
+stagger = 2
+
+[look.role.secondary-text]
+in = "scale"
+out = "float"
+curve = "smart-overshoot"
+stagger = 2
+
+[look.role.container]
+in = "scale"
+out = "float"
+curve = "smart-overshoot"
+stagger = 0
+
+[look.role.number]
+in = "scale"
+out = "float"
+curve = "smart-overshoot"
+stagger = 2
+
+[look.role.media]
+in = "scale"
+out = "float"
+curve = "smart-overshoot"
+stagger = 2

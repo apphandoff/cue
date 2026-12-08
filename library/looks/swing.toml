@@ -1,0 +1,32 @@
+[look]
+name = "swing"
+
+[look.role.primary-text]
+in = "tilt-settle"
+out = "float"
+curve = "swing"
+stagger = 3
+
+[look.role.secondary-text]
+in = "tilt-settle"
+out = "float"
+curve = "swing"
+stagger = 3
+
+[look.role.container]
+in = "tilt-settle"
+out = "float"
+curve = "swing"
+stagger = 0
+
+[look.role.number]
+in = "tilt-settle"
+out = "float"
+curve = "swing"
+stagger = 3
+
+[look.role.media]
+in = "tilt-settle"
+out = "float"
+curve = "swing"
+stagger = 3

@@ -1,0 +1,9 @@
+# expo in-out for odometers and sweeping lines
+[curve]
+name = "counter-sweep"
+doc = "expo in-out for odometers and sweeping lines"
+
+[[curve.segment]]
+c1 = [0.83, 0.0]
+c2 = [0.17, 1.0]
+to = [1, 1]

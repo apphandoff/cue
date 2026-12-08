@@ -1,0 +1,51 @@
+# Light presets (01 §5). Angles in degrees, warmth in kelvin, positions are relative to the
+# frame (x right, y up, z toward camera, frame heights).
+[light.gallery-cone]
+kind = "cone"
+pos = [0.0, 1.2, 1.5]
+aim = [0.0, 0.0, -6.0]
+angle = 34.0
+softness = 0.55
+warmth = 3200.0
+intensity = 1.4
+ambient = 0.18
+
+[light.stage-top]
+kind = "cone"
+pos = [0.0, 2.0, 0.5]
+aim = [0.0, -0.6, -4.0]
+angle = 28.0
+softness = 0.4
+warmth = 3600.0
+intensity = 1.6
+ambient = 0.12
+
+[light.window-soft]
+kind = "area"
+pos = [-1.4, 0.8, 1.0]
+aim = [0.0, 0.0, -4.0]
+angle = 90.0
+softness = 0.9
+warmth = 5600.0
+intensity = 1.0
+ambient = 0.35
+
+[light.desk-lamp]
+kind = "cone"
+pos = [0.9, 0.9, 0.8]
+aim = [0.0, -0.4, -3.0]
+angle = 42.0
+softness = 0.5
+warmth = 2900.0
+intensity = 1.3
+ambient = 0.2
+
+[light.dark-spot]
+kind = "cone"
+pos = [0.0, 1.0, 1.2]
+aim = [0.0, 0.0, -3.0]
+angle = 22.0
+softness = 0.35
+warmth = 4300.0
+intensity = 1.8
+ambient = 0.06

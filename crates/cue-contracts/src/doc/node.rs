@@ -112,6 +112,11 @@ pub struct Placement {
     pub lag: Option<f64>,
     #[serde(default)]
     pub follow_rotation: bool,
+    /// Offset from the anchored rest position in frame heights, always signed
+    /// (`offset="+0.00,+0.06"`): where edit-mode moves and taste patches land (04 §6, 10 §5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub offset: Option<[f64; 2]>,
 }
 
 /// Style props: looks, presets, materials and tokens. Never hex or font names.
@@ -665,8 +670,21 @@ pub struct Node {
     pub children: Vec<Node>,
 }
 
-const PLACE_KEYS: &[&str] =
-    &["z", "anchor", "side", "zone", "band", "scale", "rotation", "tilt", "opacity", "size", "lag", "follow-rotation"];
+const PLACE_KEYS: &[&str] = &[
+    "z",
+    "anchor",
+    "side",
+    "zone",
+    "band",
+    "scale",
+    "rotation",
+    "tilt",
+    "opacity",
+    "size",
+    "lag",
+    "follow-rotation",
+    "offset",
+];
 const STYLE_KEYS: &[&str] = &["look", "in", "out", "speed", "material", "tint", "glow", "blur"];
 const TIME_KEYS: &[&str] = &["at", "until"];
 const MOTION_NODES: &[&str] = &[
@@ -1441,6 +1459,17 @@ pub fn parse_node(
         place.size = r.num_in(cx, "size", 0.0, 4.0);
         place.lag = r.num_in(cx, "lag", 0.0, 0.3);
         place.follow_rotation = r.bool(cx, "follow-rotation").unwrap_or(false);
+        if r.has("offset") {
+            let p = cx.node_pos(n);
+            if let Some(o) = r.str(cx, "offset") {
+                place.offset = parse_offset(&o)
+                    .map_err(|e| {
+                        let code = if e.starts_with("unsigned") { Code::SlopRawCoord } else { Code::BadValue };
+                        cx.emit(Diagnostic::new(code, e).at(at.clone()).path("offset").pos(Some(p)));
+                    })
+                    .ok();
+            }
+        }
         style.look = if r.has("look") { name_prop(cx, &mut r, "look") } else { None };
         style.in_ = if r.has("in") { name_prop(cx, &mut r, "in") } else { None };
         style.out = if r.has("out") { name_prop(cx, &mut r, "out") } else { None };
@@ -1689,6 +1718,25 @@ pub fn parse_node(
     };
     let body = body?;
     Some(Node { id, line: pos.0, body, place, style, timing, motion, children: kids })
+}
+
+/// Parse a signed relative offset `"+dx,+dy"` (frame heights). Unsigned components are raw
+/// coordinates and are rejected.
+pub fn parse_offset(s: &str) -> Result<[f64; 2], String> {
+    let parts: Vec<&str> = s.split(',').map(str::trim).collect();
+    let [a, b] = parts.as_slice() else { return Err("offset is \"+dx,+dy\" in frame heights".into()) };
+    let mut out = [0.0; 2];
+    for (i, p) in [a, b].iter().enumerate() {
+        if !(p.starts_with('+') || p.starts_with('-')) {
+            return Err(format!("unsigned offset component {p:?} is an absolute coordinate; write +{p} or -{p}"));
+        }
+        let v: f64 = p.parse().map_err(|_| format!("offset component {p:?} is a number"))?;
+        if !v.is_finite() || v.abs() > 2.0 {
+            return Err("offset components are within ±2 frame heights".into());
+        }
+        out[i] = v;
+    }
+    Ok(out)
 }
 
 fn tk_name(tk: TransitionKind) -> &'static str {

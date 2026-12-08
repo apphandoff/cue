@@ -1,0 +1,32 @@
+[look]
+name = "glide"
+
+[look.role.primary-text]
+in = "float"
+out = "float"
+curve = "glide"
+stagger = 2
+
+[look.role.secondary-text]
+in = "float"
+out = "float"
+curve = "glide"
+stagger = 2
+
+[look.role.container]
+in = "float"
+out = "float"
+curve = "glide"
+stagger = 0
+
+[look.role.number]
+in = "float"
+out = "float"
+curve = "glide"
+stagger = 2
+
+[look.role.media]
+in = "float"
+out = "float"
+curve = "glide"
+stagger = 2

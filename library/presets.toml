@@ -1,0 +1,69 @@
+# In/out presets (04 §2 [motion].in_out, 07 §2). Each animates properties of a node as it
+# enters or leaves. `from` is relative to the node's resting state (offsets in frame heights,
+# factors for scale, absolute 0..1 for opacity/blur). Durations are in output frames at 30 fps
+# and scale with the node's speed.
+
+[in.rack-focus]
+frames = 14
+curve = "depth"
+props = { blur = [1.0, 0.0], opacity = [0.0, 1.0] }
+
+[in.float]
+frames = 16
+curve = "glide"
+props = { dy = [-0.035, 0.0], opacity = [0.0, 1.0] }
+
+[in.scale]
+frames = 12
+curve = "smart-overshoot"
+props = { scale = [0.86, 1.0], opacity = [0.0, 1.0] }
+
+[in.slam]
+frames = 8
+curve = "snap-settle"
+props = { scale = [1.35, 1.0], opacity = [0.0, 1.0] }
+
+[in.tilt-settle]
+frames = 18
+curve = "swing"
+props = { tilt = [12.0, 0.0], dy = [-0.02, 0.0], opacity = [0.0, 1.0] }
+
+[in.rise]
+frames = 14
+curve = "glide"
+props = { dy = [-0.06, 0.0], opacity = [0.0, 1.0] }
+
+[in.type-on]
+frames = 18
+curve = "signature"
+props = { reveal = [0.0, 1.0] }
+
+[in.draw-on]
+frames = 24
+curve = "glide"
+props = { reveal = [0.0, 1.0] }
+
+[out.float]
+frames = 12
+curve = "glide"
+props = { dy = [0.0, 0.03], opacity = [1.0, 0.0] }
+
+[out.fade]
+frames = 10
+curve = "glide"
+props = { opacity = [1.0, 0.0] }
+
+[out.rack-focus]
+frames = 12
+curve = "depth"
+props = { blur = [0.0, 1.0], opacity = [1.0, 0.0] }
+
+[out.sink]
+frames = 12
+curve = "signature"
+props = { dy = [0.0, 0.05], opacity = [1.0, 0.0] }
+
+[out.scale]
+frames = 10
+curve = "signature"
+props = { scale = [1.0, 0.9], opacity = [1.0, 0.0] }

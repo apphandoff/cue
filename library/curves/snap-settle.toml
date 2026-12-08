@@ -1,0 +1,14 @@
+# fast arrival with a 4% overshoot and a quick settle
+[curve]
+name = "snap-settle"
+doc = "fast arrival with a 4% overshoot and a quick settle"
+
+[[curve.segment]]
+c1 = [0.25, 0.9]
+c2 = [0.4, 1.06]
+to = [0.55, 1.04]
+
+[[curve.segment]]
+c1 = [0.7, 1.02]
+c2 = [0.85, 1.0]
+to = [1, 1]

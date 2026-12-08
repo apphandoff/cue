@@ -1,0 +1,9 @@
+# a long, calm deceleration; the default arrival
+[curve]
+name = "glide"
+doc = "a long, calm deceleration; the default arrival"
+
+[[curve.segment]]
+c1 = [0.22, 1.0]
+c2 = [0.36, 1.0]
+to = [1, 1]

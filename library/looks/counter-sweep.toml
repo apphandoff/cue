@@ -1,0 +1,32 @@
+[look]
+name = "counter-sweep"
+
+[look.role.primary-text]
+in = "rise"
+out = "fade"
+curve = "counter-sweep"
+stagger = 2
+
+[look.role.secondary-text]
+in = "rise"
+out = "fade"
+curve = "counter-sweep"
+stagger = 2
+
+[look.role.container]
+in = "rise"
+out = "fade"
+curve = "counter-sweep"
+stagger = 0
+
+[look.role.number]
+in = "rise"
+out = "fade"
+curve = "counter-sweep"
+stagger = 2
+
+[look.role.media]
+in = "rise"
+out = "fade"
+curve = "counter-sweep"
+stagger = 2

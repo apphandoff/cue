@@ -5,6 +5,18 @@ change set: bump `cue-contracts`'s version, regenerate this folder (`cargo xtask
 update the golden fixtures, update every dependent crate, re-run every affected acceptance suite,
 and record it here and in `STATE.md`.
 
+## 1.1.0 — amendment: relative placement offset
+
+- `Placement.offset: Option<[f64; 2]>`, written `offset="+dx,+dy"` on visual nodes. It is
+  always signed and relative to the anchored rest position, in frame heights. An unsigned
+  component is an absolute coordinate and fails with `E_SLOP_RAW_COORD`.
+- Why: taste patches (`set position.y="+0.06"`, 04 §6) and edit-mode moves (10 §5) must land in
+  the document so preview, export and critic read them (00 invariant 1). 1.0.0 had no
+  placement field that could hold a relative move.
+- Affected: `contracts/schema/scene.schema.json`, `ts/cue-contracts.ts` (`Placement.offset`),
+  goldens `scene/valid/arthur-b07.kdl` and `scene/invalid/E_SLOP_RAW_COORD.unsigned-offset.kdl`.
+  Suites re-run: `accept p1`; P2 (`cue-doc`) is built against 1.1.0.
+
 ## 1.0.0 — P1 freeze
 
 First freeze of every cross-crate and cross-process contract:

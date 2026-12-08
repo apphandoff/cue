@@ -1,0 +1,32 @@
+[look]
+name = "signature"
+
+[look.role.primary-text]
+in = "rise"
+out = "sink"
+curve = "signature"
+stagger = 3
+
+[look.role.secondary-text]
+in = "rise"
+out = "sink"
+curve = "signature"
+stagger = 3
+
+[look.role.container]
+in = "rise"
+out = "sink"
+curve = "signature"
+stagger = 0
+
+[look.role.number]
+in = "rise"
+out = "sink"
+curve = "signature"
+stagger = 3
+
+[look.role.media]
+in = "rise"
+out = "sink"
+curve = "signature"
+stagger = 3

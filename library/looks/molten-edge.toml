@@ -1,0 +1,32 @@
+[look]
+name = "molten-edge"
+
+[look.role.primary-text]
+in = "rack-focus"
+out = "rack-focus"
+curve = "molten"
+stagger = 2
+
+[look.role.secondary-text]
+in = "rack-focus"
+out = "rack-focus"
+curve = "molten"
+stagger = 2
+
+[look.role.container]
+in = "rack-focus"
+out = "rack-focus"
+curve = "molten"
+stagger = 0
+
+[look.role.number]
+in = "rack-focus"
+out = "rack-focus"
+curve = "molten"
+stagger = 2
+
+[look.role.media]
+in = "rack-focus"
+out = "rack-focus"
+curve = "molten"
+stagger = 2

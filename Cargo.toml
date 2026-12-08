@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/cue-contracts", "xtask"]
+members = ["crates/cue-contracts", "crates/cue-doc", "xtask"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "LicenseRef-cue-proprietary"
@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 cue-contracts = { path = "crates/cue-contracts" }
+cue-doc = { path = "crates/cue-doc" }
 kdl = "6.7"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }

@@ -1,0 +1,9 @@
+# viscous start, long liquid settle
+[curve]
+name = "molten"
+doc = "viscous start, long liquid settle"
+
+[[curve.segment]]
+c1 = [0.45, 0.05]
+c2 = [0.15, 1.0]
+to = [1, 1]

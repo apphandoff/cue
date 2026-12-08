@@ -14,7 +14,7 @@ beat "b07" span="b07" archetype="painting-cutaway" cites="the problem is attenti
     plate "b07.bg" res="@res:paintings/wanderer" z=-8 light="gallery-cone"
     matte "b07.subject" of="clip_a.person" z=0
     text "b07.keyword" role="serif-accent" slot="attention" anchor="subject.chest" side="behind" \
-        in="rack-focus" out="float" look="smart-overshoot" size=0.62
+        in="rack-focus" out="float" look="smart-overshoot" size=0.62 offset="+0.00,+0.06"
 }
 
 transition "b07.in" kind="rack-bridge" from="b06" to="b07" motive="focus"
