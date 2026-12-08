@@ -1,11 +1,11 @@
 # STATE
-updated: 2026-12-08 · by: Claude (Opus 5.5) session "bootstrap + P1 + P2 (cue-doc, cue-core)" · commit: see `git log -1`
+updated: 2026-12-08 · by: Claude (Opus 5.5) session "bootstrap + P1 + P2 (cue-doc, cue-core, cue-media)" · commit: see `git log -1`
 
 ## phase board
 | phase | status | owner | acceptance | last result |
 |---|---|---|---|---|
 | P1 contracts | **closed** | this session | `cargo xtask accept p1` | **PASS**: 5/5 steps (stub lint · clippy -D warnings · 33 tests · contracts --check 52 files · tsc strict 0 errors) |
-| P2 engine core | **building**: cue-doc and cue-core done; cue-media next, then the `accept p2` suite | this session | `cargo xtask accept p2` | suite not built yet (cue-doc 12 pass, cue-core 9 pass incl. GPU determinism) |
+| P2 engine core | **accepting**: all three crates built | this session | `cargo xtask accept p2` | **6/9 pass**; FAIL: export speed 0.43× realtime at 1080×1920 (gate 3×, defined for RTX-3060 class), 10-min soak not built, 60 s real-clip export not built (needs P3) |
 | P3 index | not started | — | `cargo xtask accept p3` | — |
 | P4 craft kit | not started | — | `cargo xtask accept p4` | — |
 | P5 agents + harness | not started | — | `cargo xtask accept p5` | — |
@@ -46,7 +46,7 @@ Amendment log: `contracts/CHANGELOG.md`. **1.1.0** (this session) added `Placeme
 | xtask | `contracts [--check]`, `accept <phase>`, `lint` | `cargo xtask accept p1` → PASS |
 | cue-doc | complete to 01 §2: library loader (curves/springs exact eval), cut compiler, resolution → typed IR (roles, tokens, materials, curves, presets, looks, lights, anchors/zones, matte stability, part sets + pivots, components with slots/dials/repeat/stagger), dead-hold + event bus analysis, per-node memoised incremental compile with frame invalidation, canonical KDL printer (round-trips every golden), structural edits, taste-patch re-application, KDL diff | `cargo test -p cue-doc` → 12 pass |
 | cue-core | motion solver (curves, springs, seeded fBm wiggle/float, presets, tracks with lag, rig verbs, camera rigs + mandatory breath drift, the 01 §3 parallax via depth warp), font library + rustybuzz shaping with script itemisation, cmap fallback, x-height matching, `E_GLYPH_MISSING`/`W_FONT_FALLBACK`; wgpu device + `GpuPool`; WGSL card pass (perspective cards, lighting in luminance with cone presets, OKLab palette-remap material with posterize/stipple/halftone/chalk/riso, edge tooth, boil) + glue pass (halation, motion-modulated CA, vignette, seeded grain, gate weave, sRGB); contact shadows; footage + matted subject screen cards; mip-chain blur; type and vector shapes rasterised by `vello_cpu` and memoised; readback with a content hash | `cargo test -p cue-core` → 9 pass (incl. 4 GPU tests on the GTX 1050 Ti: bit-identical repeated renders, live motion, matte occlusion, inspection frames in `target/cue-frames/`) |
-| cue-media | not created (P2, next) | — |
+| cue-media | FFmpeg 8.1 via ffmpeg-next 8.1: probe, frame-accurate decode (seek + look-ahead; random access matches sequential), audio decode → 48 kHz stereo, MP4 writer with hardware H.264 (NVENC → QSV → AMF → MF) + AAC, closed GOPs; audio mixer (BS.1770 K-weighted LUFS, −9 dB side-chain ducking, −14 LUFS normalisation, 4× true-peak limiter); export path (cut-aware voice lane with 3 ms cut fades, render → encode, per-frame hash record) | `cargo test -p cue-media` → 5 pass (+1 ignored timing test run by accept p2) |
 | cue-index, cue-harness, cue-res, cue-agents, cue-reverse | not created (P3–P5) | — |
 
 Crates are added to the workspace when their phase builds them at full strength; no placeholder crates exist (Goal anti-goal: no skeletons).
@@ -67,10 +67,15 @@ Crates are added to the workspace when their phase builds them at full strength;
 - 3D LUT loading (`[optics].lut`) is not wired into the glue pass.
 - The guided-filter matte edge restoration plus spill decontamination (01 §15) belongs to the matte stage; the compositor upsamples the matte bilinearly.
 - GPU budget discovery through DXGI `QueryVideoMemoryInfo` and the pressure ladder beyond `GpuPool::trim`.
-- `Renderer`/`PreviewSink` trait implementations are wired in cue-media, which owns encode and audio.
+- `Renderer`/`PreviewSink`/`MediaDecoder`/`MediaEncoder` contract traits are not yet implemented as trait objects: the export path calls the concrete types (`Engine`, `VideoReader`, `Mp4Writer`). The preview encoder (low-latency stream onto the Tauri channel) is not built.
+- Hardware *decode* (D3D11VA/D3D12VA): decode is threaded software decode; encode is hardware.
+- Proxy generation (02 stage 1) is not built.
 
 ## failing right now
-- none (`cargo xtask accept p1` → PASS; `cargo test -p cue-doc` → 12 pass)
+- `cargo xtask accept p2` → step "export speed 1080x1920": **0.43× realtime** (187 frames in 14.6 s, h264_nvenc, GTX 1050 Ti). The 3× gate is defined for an RTX-3060-class runner, but the bottleneck is CPU-side: software decode of the source, the CPU matte merge at full resolution, sws RGBA→NV12, and a synchronous readback every frame. The fix is spec'd in 01 §10 (GPU NV12 pass, pipelined readback, GPU matte composite).
+- `accept p2` → "10-minute GPU budget soak": not built (pressure ladder + DXGI budget).
+- `accept p2` → "60 s export from a real 60 s clip with index records": not built (needs P3).
+- All other gates pass: P1 33/33, cue-doc 12, incremental compile worst 2.3 ms (budget 50 ms), cue-core 9 (GPU determinism), cue-media 5.
 
 ## decisions this session
 - Contract split: `cue-contracts` owns the **context-free** schema and every slop type (closed node set, required fields, linear ban, unlit/unshadowed/unmaterialed/frozen/no-role/hex/font/raw-coord/no-depth/unmotivated, freehand). `cue-doc` (P2) owns **resolution** against index + template + resources (`E_UNRESOLVED_ANCHOR`, `E_ROLE_MISSING`, `E_TOKEN_MISSING`, `E_MATERIAL_MISSING`, `E_CURVE_MISSING`, `E_RES_MISSING`, `E_MATTE_UNSTABLE`, `E_GLYPH_MISSING`, `E_PART_MISSING`, `E_PIVOT_MISSING`); those codes are already in the frozen catalog.
@@ -85,4 +90,4 @@ Crates are added to the workspace when their phase builds them at full strength;
 - `curves/*.toml` (10 named curves: piecewise cubic Béziers, validated monotonic, no linear), `springs.toml`, `presets.toml` (in/out), `looks/*.toml` (9 looks × 5 roles), `lights.toml` (5 presets), `raw.style.cue` (the style `@raw` spaces resolve against). Curve values are designed defaults; `/reverse` `fit_curve` refines them from measured edits in v1.0.
 
 ## next entry point
-`crates/cue-media/src/lib.rs` (create the crate): FFmpeg 8.1 through `ffmpeg-next` 8.x (probe, hardware decode → `cue_core::compositor::Media`, proxy creation, NVENC/QSV/AMF/MF encode with closed GOPs, the preview encoder), the Rust audio mixer (lanes, −9 dB ducking, true-peak limiter, −14 LUFS), and the `Renderer` export path. First test: `export::sixty_frames_roundtrip`, which renders the arthur golden, encodes H.264, and probes the duration and frame count. Then build the `accept p2` suite in xtask. Spec: 01 §10–13, 11 §5 P2 row.
+`crates/cue-core/src/compositor.rs` → export throughput, the failing P2 step. Add a GPU NV12 conversion pass (compute, 01 §10 step 1) and a double-buffered async readback so frame N+1 renders while N maps, and move the matte merge into the card shader (a second texture binding) instead of the CPU loop. Measure with `cargo xtask accept p2`, step "export speed". Then the tile cache (01 §10), the trait-object wiring of `Renderer`/`MediaDecoder`/`MediaEncoder`, D3D11VA decode, and the soak test.

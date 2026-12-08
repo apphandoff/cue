@@ -297,8 +297,82 @@ fn accept(phase: &str) -> bool {
             });
             step("TS bindings type-check", &mut ts_check);
         }
+        "p2" => {
+            step("P1 suite still green (contracts, goldens, FSM)", &mut || {
+                let (ok, out) = run(cargo().args(["test", "-p", "cue-contracts"]));
+                (ok, summarize_tests(&out))
+            });
+            step("clippy -D warnings (engine crates)", &mut || {
+                let (ok, out) = run(cargo().args([
+                    "clippy",
+                    "-p",
+                    "cue-doc",
+                    "-p",
+                    "cue-core",
+                    "-p",
+                    "cue-media",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                ]));
+                let n = out.lines().filter(|l| l.starts_with("error")).count();
+                (ok, if ok { "clean".into() } else { format!("{n} errors") })
+            });
+            step("cue-doc: resolution, incremental, printer, patches", &mut || {
+                let (ok, out) = run(cargo().args(["test", "--release", "-p", "cue-doc"]));
+                (ok, summarize_tests(&out))
+            });
+            step("incremental compile ≤ 50 ms", &mut || {
+                let (ok, out) = run(cargo().args([
+                    "test",
+                    "--release",
+                    "-p",
+                    "cue-doc",
+                    "--test",
+                    "compile",
+                    "p2_incremental",
+                    "--",
+                    "--ignored",
+                    "--nocapture",
+                ]));
+                (ok, out.lines().find(|l| l.contains("P2_INCREMENTAL")).unwrap_or("no measurement").trim().to_owned())
+            });
+            step("cue-core: solver, fonts (fallback goldens), GPU determinism", &mut || {
+                let (ok, out) = run(cargo().args(["test", "--release", "-p", "cue-core"]));
+                (ok, summarize_tests(&out))
+            });
+            step("cue-media: probe, frame-accurate decode, export + determinism, audio", &mut || {
+                let (ok, out) = run(cargo().args(["test", "--release", "-p", "cue-media"]));
+                (ok, summarize_tests(&out))
+            });
+            step("export speed 1080x1920 (gate needs RTX-3060 class + CUE_PERF_GATE=1)", &mut || {
+                let (ok, out) = run(cargo().args([
+                    "test",
+                    "--release",
+                    "-p",
+                    "cue-media",
+                    "--test",
+                    "media",
+                    "p2_full",
+                    "--",
+                    "--ignored",
+                    "--nocapture",
+                ]));
+                let line =
+                    out.lines().find(|l| l.contains("P2_EXPORT_SPEED")).unwrap_or("no measurement").trim().to_owned();
+                let gated = std::env::var("CUE_PERF_GATE").as_deref() == Ok("1");
+                (ok && gated, if gated { line } else { format!("{line}; NOT GATED on this hardware") })
+            });
+            step("10-minute GPU budget soak (01 §13)", &mut || {
+                (false, "not built yet: needs the pressure ladder + DXGI budget discovery".into())
+            });
+            step("60 s export from a real 60 s clip with index records", &mut || {
+                (false, "not built yet: needs P3 cue-index for 60 s of real beats".into())
+            });
+        }
         other => {
-            let known = ["p2", "p3", "p4", "p5", "p6", "p7", "p8"];
+            let known = ["p3", "p4", "p5", "p6", "p7", "p8"];
             let msg = if known.contains(&other) {
                 format!("phase {other} has no acceptance suite yet: its crates are not built (see STATE.md)")
             } else {

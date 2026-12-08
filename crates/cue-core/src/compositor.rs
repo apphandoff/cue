@@ -303,7 +303,13 @@ impl Engine {
     }
 
     fn upload(&mut self, f: &CpuFrame, srgb: bool) -> Lease {
-        let mips = f.desc.w.max(f.desc.h).max(1).ilog2() + 1;
+        self.upload_mips(f, srgb, true)
+    }
+
+    /// Upload a frame; `with_mips` builds the box-filtered chain blur samples (footage does not
+    /// blur through mips, so per-frame footage skips it).
+    fn upload_mips(&mut self, f: &CpuFrame, srgb: bool, with_mips: bool) -> Lease {
+        let mips = if with_mips { f.desc.w.max(f.desc.h).max(1).ilog2() + 1 } else { 1 };
         let key = PoolKey {
             format: if srgb { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm },
             w: f.desc.w,
@@ -396,7 +402,7 @@ impl Engine {
 
         // ── collect cards ────────────────────────────────────────────────────────────────
         let mut draws: Vec<CardDraw> = Vec::new();
-        let temps: Vec<(Lease, u32, u32)> = Vec::new();
+        let mut temps: Vec<(Lease, u32, u32)> = Vec::new();
         let beat_nodes: Vec<&IrNode> = ir.walk().into_iter().filter(|n| beat.is_some_and(|b| n.beat == b.id)).collect();
         let beat_light = beat_nodes.iter().find_map(|n| match &n.kind {
             IrKind::Light { preset, .. } => preset.clone(),
@@ -415,8 +421,8 @@ impl Engine {
         if let (Some(m), false) = (&source, has_plate)
             && let Some(f) = media.footage(m, src_t)
         {
-            let (hash, _, _) = self.cached(&f);
-            draws.push(footage_card(hash, zoom, cam.rz, None, f64::NEG_INFINITY));
+            temps.push((self.upload_mips(&f, true, false), f.desc.w, f.desc.h));
+            draws.push(footage_card(Tex::Temp(temps.len() - 1), zoom, cam.rz, None, f64::NEG_INFINITY));
         }
         // the matted subject: explicit matte nodes, or implicit when text sits behind
         let mut subject_needed = behind && !has_matte;
@@ -425,16 +431,23 @@ impl Engine {
                 && n.span.contains(t)
             {
                 subject_needed = false;
-                if let Some(c) =
-                    self.subject(media, m, src_t, zoom, cam.rz, n.material.as_ref().map(|x| x.1.clone()), n.z)
-                {
+                if let Some(c) = self.subject(
+                    media,
+                    m,
+                    src_t,
+                    zoom,
+                    cam.rz,
+                    n.material.as_ref().map(|x| x.1.clone()),
+                    n.z,
+                    &mut temps,
+                ) {
                     draws.push(c);
                 }
             }
         }
         if subject_needed
             && let Some(m) = &source
-            && let Some(c) = self.subject(media, m, src_t, zoom, cam.rz, None, 0.0)
+            && let Some(c) = self.subject(media, m, src_t, zoom, cam.rz, None, 0.0, &mut temps)
         {
             draws.push(c);
         }
@@ -794,6 +807,7 @@ impl Engine {
         roll: f64,
         material: Option<Material>,
         z: f64,
+        temps: &mut Vec<(Lease, u32, u32)>,
     ) -> Option<CardDraw> {
         let f = media.footage(m, src_t)?;
         let a = media.matte(m, src_t)?;
@@ -820,16 +834,16 @@ impl Engine {
             }
         }
         let comp = CpuFrame { data, ..f };
-        let (hash, _, _) = self.cached(&comp);
-        let mut c = footage_card(hash, zoom, roll, material, z);
+        temps.push((self.upload_mips(&comp, true, false), comp.desc.w, comp.desc.h));
+        let mut c = footage_card(Tex::Temp(temps.len() - 1), zoom, roll, material, z);
         c.order = (z, "~subject".into());
         Some(c)
     }
 }
 
-fn footage_card(hash: ContentHash, zoom: f64, roll: f64, material: Option<Material>, z: f64) -> CardDraw {
+fn footage_card(tex: Tex, zoom: f64, roll: f64, material: Option<Material>, z: f64) -> CardDraw {
     CardDraw {
-        tex: Tex::Cached(hash),
+        tex,
         screen: Some((zoom, roll)),
         center: [0.0, 0.0, z],
         size: [1.0, 1.0],

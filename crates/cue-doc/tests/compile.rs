@@ -305,3 +305,23 @@ fn taste_patches_reapply_and_report_missing_targets() {
     let d = diff(&before, &doc);
     assert!(d.contains("-") && d.contains("size=0.58"), "{d}");
 }
+
+/// P2 budget: a one-node diff recompiles in ≤ 50 ms (01 §2, 11 §5 P2). Release builds only.
+#[test]
+#[ignore = "timing: run in release by `cargo xtask accept p2`"]
+fn p2_incremental_compile_budget() {
+    let w = World::arthur();
+    let src = fixture("scene/valid/arthur-b07.kdl");
+    let mut c = DocCompiler::new();
+    c.compile_src(&src, &w.ctx(), 0).unwrap();
+    let mut worst = std::time::Duration::ZERO;
+    for i in 0..20 {
+        let edited = src.replace("size=0.62", &format!("size=0.{}", 40 + i));
+        let t = std::time::Instant::now();
+        let r = c.compile_src(&edited, &w.ctx(), 0).unwrap();
+        worst = worst.max(t.elapsed());
+        assert_eq!(r.rebuilt, 1);
+    }
+    println!("P2_INCREMENTAL_COMPILE worst {worst:?}");
+    assert!(worst <= std::time::Duration::from_millis(50), "{worst:?}");
+}

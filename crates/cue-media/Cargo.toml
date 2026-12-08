@@ -1,0 +1,23 @@
+[package]
+name = "cue-media"
+description = "cue media: FFmpeg probe, hardware decode, proxies, hardware encode, the audio mixer, and the export renderer."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cue-contracts.workspace = true
+cue-doc.workspace = true
+cue-core = { path = "../cue-core" }
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ffmpeg-next = { version = "8", default-features = false, features = ["codec", "format", "software-resampling", "software-scaling"] }
+
+[dev-dependencies]
+png = "0.18"
+
+[lints]
+workspace = true

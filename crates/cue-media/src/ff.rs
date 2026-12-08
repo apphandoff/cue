@@ -1,0 +1,469 @@
+//! FFmpeg (8.1 LGPL) through `ffmpeg-next`: probe, frame-accurate decode to RGBA, audio decode
+//! to 48 kHz stereo f32, and hardware encode (NVENC → QSV → AMF → MediaFoundation) to MP4
+//! with closed GOPs and AAC audio.
+
+use std::path::Path;
+use std::sync::Once;
+
+use cue_contracts::media::{CpuFrame, EncodeSettings, FrameDesc, MediaInfo, PixelFormat, RateControl, VideoCodec};
+use cue_contracts::time::Ticks;
+use ff::format::Pixel;
+use ff::software::scaling::{Context as Scaler, Flags};
+use ffmpeg_next as ff;
+
+use crate::audio::{RATE, Stereo};
+
+/// A media failure (mirrors `cue_contracts::traits::MediaError`).
+pub use cue_contracts::traits::MediaError;
+
+static INIT: Once = Once::new();
+
+fn init() {
+    INIT.call_once(|| {
+        let _ = ff::init();
+        ff::util::log::set_level(ff::util::log::Level::Error);
+    });
+}
+
+fn err(e: impl std::fmt::Display) -> MediaError {
+    MediaError::Io(e.to_string())
+}
+
+/// Probe a file.
+pub fn probe(path: &Path) -> Result<MediaInfo, MediaError> {
+    init();
+    let ictx = ff::format::input(path).map_err(|e| MediaError::Open(format!("{}: {e}", path.display())))?;
+    let v = ictx.streams().best(ff::media::Type::Video).ok_or_else(|| MediaError::Open("no video stream".into()))?;
+    let vdec =
+        ff::codec::context::Context::from_parameters(v.parameters()).map_err(err)?.decoder().video().map_err(err)?;
+    let fr = v.avg_frame_rate();
+    let audio = ictx.streams().best(ff::media::Type::Audio);
+    let (acodec, arate, ach) = match &audio {
+        Some(a) => {
+            let d = ff::codec::context::Context::from_parameters(a.parameters())
+                .map_err(err)?
+                .decoder()
+                .audio()
+                .map_err(err)?;
+            (Some(format!("{:?}", d.id()).to_lowercase()), d.rate(), d.channels())
+        }
+        None => (None, 0, 0),
+    };
+    let dur = if ictx.duration() > 0 { ictx.duration() as f64 / f64::from(ff::ffi::AV_TIME_BASE) } else { 0.0 };
+    let r = v.rate();
+    Ok(MediaInfo {
+        duration: Ticks::from_secs_f64(dur),
+        width: vdec.width(),
+        height: vdec.height(),
+        fps_num: fr.numerator().max(0) as u32,
+        fps_den: fr.denominator().max(1) as u32,
+        video_codec: format!("{:?}", vdec.id()).to_lowercase(),
+        audio_codec: acodec,
+        audio_rate: arate,
+        audio_channels: ach,
+        rotation_deg: 0,
+        vfr: r != fr,
+    })
+}
+
+/// A frame-accurate video reader. Sequential reads decode forward; a backwards or far jump
+/// seeks to the preceding keyframe and decodes up to the target.
+pub struct VideoReader {
+    ictx: ff::format::context::Input,
+    stream: usize,
+    dec: ff::decoder::Video,
+    tb: f64,
+    scaler: Option<(Scaler, u32, u32)>,
+    last: Option<(i64, CpuFrame)>,
+    /// The first decoded frame past the last target (look-ahead; never dropped).
+    pending: Option<(i64, CpuFrame)>,
+    eof: bool,
+}
+
+impl std::fmt::Debug for VideoReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VideoReader").field("stream", &self.stream).finish_non_exhaustive()
+    }
+}
+
+impl VideoReader {
+    pub fn open(path: &Path) -> Result<VideoReader, MediaError> {
+        init();
+        let ictx = ff::format::input(path).map_err(|e| MediaError::Open(format!("{}: {e}", path.display())))?;
+        let st =
+            ictx.streams().best(ff::media::Type::Video).ok_or_else(|| MediaError::Open("no video stream".into()))?;
+        let stream = st.index();
+        let tb = f64::from(st.time_base());
+        let mut ctx = ff::codec::context::Context::from_parameters(st.parameters()).map_err(err)?;
+        ctx.set_threading(ff::threading::Config { kind: ff::threading::Type::Frame, count: 0 });
+        let dec = ctx.decoder().video().map_err(|e| MediaError::Unsupported(e.to_string()))?;
+        Ok(VideoReader { ictx, stream, dec, tb, scaler: None, last: None, pending: None, eof: false })
+    }
+
+    fn convert_rgba(&mut self, f: &ff::frame::Video) -> Result<CpuFrame, MediaError> {
+        let (w, h) = (f.width(), f.height());
+        let need = match &self.scaler {
+            Some((_, sw, sh)) => *sw != w || *sh != h,
+            None => true,
+        };
+        if need {
+            // exact, deterministic conversion: point-free bicubic is not needed at 1:1
+            let s =
+                Scaler::get(f.format(), w, h, Pixel::RGBA, w, h, Flags::BITEXACT | Flags::ACCURATE_RND | Flags::POINT)
+                    .map_err(err)?;
+            self.scaler = Some((s, w, h));
+        }
+        let mut out = ff::frame::Video::empty();
+        if let Some((s, _, _)) = &mut self.scaler {
+            s.run(f, &mut out).map_err(err)?;
+        }
+        let stride = out.stride(0);
+        let src = out.data(0);
+        let mut data = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h as usize {
+            data.extend_from_slice(&src[y * stride..y * stride + w as usize * 4]);
+        }
+        let pts = Ticks::from_secs_f64(f.pts().unwrap_or(0) as f64 * self.tb);
+        Ok(CpuFrame { desc: FrameDesc { w, h, format: PixelFormat::Rgba8 }, stride: w * 4, pts, data })
+    }
+
+    /// The frame displayed at `t` (the last frame whose pts ≤ t).
+    pub fn frame_at(&mut self, t: Ticks) -> Result<CpuFrame, MediaError> {
+        let target = (t.as_secs_f64() / self.tb + 1e-6).floor() as i64;
+        let need_seek = match (&self.last, &self.pending) {
+            (Some((p, f)), _) if *p == target => return Ok(f.clone()),
+            (Some((p, _)), _) => target < *p || (target - *p) as f64 * self.tb > 2.0,
+            (None, Some((p, _))) => target < *p,
+            (None, None) => true,
+        };
+        if need_seek {
+            self.seek(target)?;
+        }
+        let mut best: Option<(i64, CpuFrame)> = self.last.take().filter(|(p, _)| *p <= target);
+        loop {
+            if let Some((p, f)) = self.pending.take() {
+                if p <= target {
+                    best = Some((p, f));
+                } else {
+                    self.pending = Some((p, f.clone()));
+                    let out = best.unwrap_or((p, f));
+                    self.last = Some(out.clone());
+                    return Ok(out.1);
+                }
+            }
+            let mut decoded = ff::frame::Video::empty();
+            match self.dec.receive_frame(&mut decoded) {
+                Ok(()) => {
+                    let pts = decoded.pts().unwrap_or(0);
+                    let f = self.convert_rgba(&decoded)?;
+                    self.pending = Some((pts, f));
+                    continue;
+                }
+                Err(ff::Error::Other { errno: ff::util::error::EAGAIN }) => {}
+                Err(ff::Error::Eof) => {
+                    self.eof = true;
+                    let out = best.ok_or(MediaError::Decode { at: t, msg: "past the end".into() })?;
+                    self.last = Some(out.clone());
+                    return Ok(out.1);
+                }
+                Err(e) => return Err(MediaError::Decode { at: t, msg: e.to_string() }),
+            }
+            // feed the next packet of our stream
+            let mut fed = false;
+            for (s, p) in self.ictx.packets() {
+                if s.index() == self.stream {
+                    self.dec.send_packet(&p).map_err(|e| MediaError::Decode { at: t, msg: e.to_string() })?;
+                    fed = true;
+                    break;
+                }
+            }
+            if !fed {
+                let _ = self.dec.send_eof();
+            }
+        }
+    }
+
+    fn seek(&mut self, target: i64) -> Result<(), MediaError> {
+        let ts = (target as f64 * self.tb * f64::from(ff::ffi::AV_TIME_BASE)) as i64;
+        self.ictx.seek(ts, ..ts).map_err(err)?;
+        self.dec.flush();
+        self.last = None;
+        self.pending = None;
+        self.eof = false;
+        Ok(())
+    }
+}
+
+/// Decode a file's audio to 48 kHz stereo f32 (the timeline axis is sample-accurate, 01 §1).
+pub fn read_audio(path: &Path) -> Result<Stereo, MediaError> {
+    init();
+    let mut ictx = ff::format::input(path).map_err(|e| MediaError::Open(format!("{}: {e}", path.display())))?;
+    let Some(st) = ictx.streams().best(ff::media::Type::Audio) else { return Ok(Stereo::default()) };
+    let idx = st.index();
+    let mut dec =
+        ff::codec::context::Context::from_parameters(st.parameters()).map_err(err)?.decoder().audio().map_err(err)?;
+    let mut rs = ff::software::resampling::Context::get(
+        dec.format(),
+        dec.channel_layout(),
+        dec.rate(),
+        ff::format::Sample::F32(ff::format::sample::Type::Packed),
+        ff::ChannelLayout::STEREO,
+        RATE,
+    )
+    .map_err(err)?;
+    let mut out = Stereo::default();
+    let mut frame = ff::frame::Audio::empty();
+    let mut push = |dec: &mut ff::decoder::Audio,
+                    rs: &mut ff::software::resampling::Context,
+                    out: &mut Stereo|
+     -> Result<(), MediaError> {
+        while dec.receive_frame(&mut frame).is_ok() {
+            let mut conv = ff::frame::Audio::empty();
+            rs.run(&frame, &mut conv).map_err(err)?;
+            let n = conv.samples() * 2;
+            let bytes = conv.data(0);
+            out.s
+                .extend(bytes[..n * 4].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+        }
+        Ok(())
+    };
+    for (s, p) in ictx.packets() {
+        if s.index() == idx {
+            dec.send_packet(&p).map_err(err)?;
+            push(&mut dec, &mut rs, &mut out)?;
+        }
+    }
+    let _ = dec.send_eof();
+    push(&mut dec, &mut rs, &mut out)?;
+    Ok(out)
+}
+
+/// The hardware encoders tried in order, then the MediaFoundation fallback.
+pub const H264_ENCODERS: [&str; 4] = ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf"];
+
+/// An MP4 writer with a hardware H.264/HEVC encoder and AAC audio.
+pub struct Mp4Writer {
+    octx: ff::format::context::Output,
+    venc: ff::encoder::Video,
+    aenc: Option<ff::encoder::Audio>,
+    vst: usize,
+    ast: usize,
+    scaler: Scaler,
+    vtb: ff::Rational,
+    atb: ff::Rational,
+    frames: u32,
+    apts: i64,
+    abuf: Vec<f32>,
+    pub backend: String,
+}
+
+impl std::fmt::Debug for Mp4Writer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Mp4Writer")
+            .field("backend", &self.backend)
+            .field("frames", &self.frames)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Mp4Writer {
+    /// Open an encoder for `settings`, trying hardware encoders first.
+    pub fn create(path: &Path, s: &EncodeSettings, with_audio: bool) -> Result<Mp4Writer, MediaError> {
+        init();
+        let mut octx = ff::format::output(path).map_err(|e| MediaError::Encode(format!("{}: {e}", path.display())))?;
+        let names: &[&str] = match s.codec {
+            VideoCodec::H264 => &H264_ENCODERS,
+            VideoCodec::Hevc => &["hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_mf"],
+            VideoCodec::ProRes => &["prores_ks"],
+            VideoCodec::Av1 => &["av1_nvenc", "av1_qsv", "av1_amf"],
+        };
+        let fps = ff::Rational::new(s.fps.as_f64().round() as i32 * 1000, 1000);
+        let fps = if (s.fps.as_f64() - s.fps.as_f64().round()).abs() > 1e-6 {
+            ff::Rational::new((s.fps.as_f64() * 1001.0).round() as i32, 1001)
+        } else {
+            fps
+        };
+        let vtb = fps.invert();
+        let mut last_err = String::new();
+        let mut opened = None;
+        for name in names {
+            let Some(codec) = ff::encoder::find_by_name(name) else { continue };
+            let mut enc = match ff::codec::context::Context::new_with_codec(codec).encoder().video() {
+                Ok(e) => e,
+                Err(e) => {
+                    last_err = e.to_string();
+                    continue;
+                }
+            };
+            enc.set_width(s.width);
+            enc.set_height(s.height);
+            enc.set_format(Pixel::NV12);
+            enc.set_time_base(vtb);
+            enc.set_frame_rate(Some(fps));
+            enc.set_gop(s.gop);
+            enc.set_max_b_frames(usize::from(s.b_frames));
+            if octx.format().flags().contains(ff::format::Flags::GLOBAL_HEADER) {
+                enc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
+            }
+            let mut opts = ff::Dictionary::new();
+            match s.rate {
+                RateControl::Cbr { kbps } => {
+                    enc.set_bit_rate(kbps as usize * 1000);
+                    enc.set_max_bit_rate(kbps as usize * 1000);
+                    opts.set("rc", "cbr");
+                }
+                RateControl::Cq { q } => {
+                    opts.set("rc", "vbr");
+                    opts.set("cq", &q.to_string());
+                    opts.set("qp", &q.to_string());
+                }
+            }
+            if s.closed_gop {
+                opts.set("forced-idr", "1");
+            }
+            if s.low_latency {
+                opts.set("delay", "0");
+                opts.set("zerolatency", "1");
+            }
+            match enc.open_as_with(codec, opts) {
+                Ok(v) => {
+                    opened = Some((v, (*name).to_owned(), codec));
+                    break;
+                }
+                Err(e) => last_err = format!("{name}: {e}"),
+            }
+        }
+        let Some((venc, backend, codec)) = opened else {
+            return Err(MediaError::Encode(format!("no encoder opened ({last_err})")));
+        };
+        let mut vs = octx.add_stream(codec).map_err(err)?;
+        vs.set_parameters(&venc);
+        vs.set_time_base(vtb);
+        let vst = vs.index();
+        let (aenc, ast, atb) = if with_audio {
+            let codec =
+                ff::encoder::find(ff::codec::Id::AAC).ok_or_else(|| MediaError::Encode("no AAC encoder".into()))?;
+            let mut a = ff::codec::context::Context::new_with_codec(codec).encoder().audio().map_err(err)?;
+            a.set_rate(RATE as i32);
+            a.set_channel_layout(ff::ChannelLayout::STEREO);
+            a.set_format(ff::format::Sample::F32(ff::format::sample::Type::Planar));
+            a.set_bit_rate(192_000);
+            a.set_time_base(ff::Rational::new(1, RATE as i32));
+            if octx.format().flags().contains(ff::format::Flags::GLOBAL_HEADER) {
+                a.set_flags(ff::codec::Flags::GLOBAL_HEADER);
+            }
+            let a = a.open_as(codec).map_err(err)?;
+            let mut st = octx.add_stream(codec).map_err(err)?;
+            st.set_parameters(&a);
+            st.set_time_base(ff::Rational::new(1, RATE as i32));
+            (Some(a), st.index(), ff::Rational::new(1, RATE as i32))
+        } else {
+            (None, 0, ff::Rational::new(1, RATE as i32))
+        };
+        octx.write_header().map_err(err)?;
+        let scaler = Scaler::get(
+            Pixel::RGBA,
+            s.width,
+            s.height,
+            Pixel::NV12,
+            s.width,
+            s.height,
+            Flags::BITEXACT | Flags::ACCURATE_RND | Flags::BICUBIC,
+        )
+        .map_err(err)?;
+        Ok(Mp4Writer { octx, venc, aenc, vst, ast, scaler, vtb, atb, frames: 0, apts: 0, abuf: Vec::new(), backend })
+    }
+
+    fn drain_video(&mut self) -> Result<(), MediaError> {
+        let mut p = ff::Packet::empty();
+        while self.venc.receive_packet(&mut p).is_ok() {
+            p.set_stream(self.vst);
+            let otb = self.octx.stream(self.vst).map_or(self.vtb, |s| s.time_base());
+            p.rescale_ts(self.vtb, otb);
+            p.write_interleaved(&mut self.octx).map_err(err)?;
+        }
+        Ok(())
+    }
+
+    fn drain_audio(&mut self) -> Result<(), MediaError> {
+        let Some(a) = &mut self.aenc else { return Ok(()) };
+        let mut p = ff::Packet::empty();
+        while a.receive_packet(&mut p).is_ok() {
+            p.set_stream(self.ast);
+            let otb = self.octx.stream(self.ast).map_or(self.atb, |s| s.time_base());
+            p.rescale_ts(self.atb, otb);
+            p.write_interleaved(&mut self.octx).map_err(err)?;
+        }
+        Ok(())
+    }
+
+    /// Encode one RGBA8 frame.
+    pub fn push_frame(&mut self, f: &CpuFrame, force_idr: bool) -> Result<(), MediaError> {
+        let mut src = ff::frame::Video::new(Pixel::RGBA, f.desc.w, f.desc.h);
+        let stride = src.stride(0);
+        {
+            let dst = src.data_mut(0);
+            for y in 0..f.desc.h as usize {
+                let s = y * f.stride as usize;
+                dst[y * stride..y * stride + f.desc.w as usize * 4]
+                    .copy_from_slice(&f.data[s..s + f.desc.w as usize * 4]);
+            }
+        }
+        let mut nv = ff::frame::Video::empty();
+        self.scaler.run(&src, &mut nv).map_err(err)?;
+        nv.set_pts(Some(i64::from(self.frames)));
+        if force_idr {
+            nv.set_kind(ff::picture::Type::I);
+        }
+        self.venc.send_frame(&nv).map_err(|e| MediaError::Encode(e.to_string()))?;
+        self.frames += 1;
+        self.drain_video()
+    }
+
+    /// Queue interleaved stereo samples.
+    pub fn push_audio(&mut self, s: &[f32]) -> Result<(), MediaError> {
+        self.abuf.extend_from_slice(s);
+        self.flush_audio(false)
+    }
+
+    fn flush_audio(&mut self, last: bool) -> Result<(), MediaError> {
+        let Some(a) = &mut self.aenc else { return Ok(()) };
+        let n = a.frame_size().max(1) as usize;
+        while self.abuf.len() >= n * 2 || (last && !self.abuf.is_empty()) {
+            let take = (n * 2).min(self.abuf.len());
+            let chunk: Vec<f32> = self.abuf.drain(..take).collect();
+            let mut fr = ff::frame::Audio::new(
+                ff::format::Sample::F32(ff::format::sample::Type::Planar),
+                n,
+                ff::ChannelLayout::STEREO,
+            );
+            fr.set_rate(RATE);
+            for ch in 0..2 {
+                let plane = fr.plane_mut::<f32>(ch);
+                for (i, v) in plane.iter_mut().enumerate() {
+                    *v = chunk.get(i * 2 + ch).copied().unwrap_or(0.0);
+                }
+            }
+            fr.set_pts(Some(self.apts));
+            self.apts += n as i64;
+            if let Some(a) = &mut self.aenc {
+                a.send_frame(&fr).map_err(err)?;
+            }
+            self.drain_audio()?;
+        }
+        Ok(())
+    }
+
+    /// Flush encoders and write the trailer.
+    pub fn finish(mut self) -> Result<(u32, String), MediaError> {
+        self.venc.send_eof().map_err(err)?;
+        self.drain_video()?;
+        self.flush_audio(true)?;
+        if let Some(a) = &mut self.aenc {
+            a.send_eof().map_err(err)?;
+        }
+        self.drain_audio()?;
+        self.octx.write_trailer().map_err(err)?;
+        Ok((self.frames, self.backend))
+    }
+}

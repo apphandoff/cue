@@ -50,7 +50,7 @@ pub struct FileRes {
 
 impl FileRes {
     pub fn new() -> Self {
-        Self { dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/assets") }
+        Self { dir: root().join("crates/cue-doc/tests/assets") }
     }
     fn png(&self, rel: &str) -> Option<ResolvedRes> {
         let p = self.dir.join(rel);
