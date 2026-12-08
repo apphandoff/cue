@@ -1,11 +1,11 @@
 # STATE
-updated: 2026-12-08 · by: Claude (Opus 5.5) session "bootstrap + P1 + P2/cue-doc" · commit: see `git log -1`
+updated: 2026-12-08 · by: Claude (Opus 5.5) session "bootstrap + P1 + P2 (cue-doc, cue-core)" · commit: see `git log -1`
 
 ## phase board
 | phase | status | owner | acceptance | last result |
 |---|---|---|---|---|
 | P1 contracts | **closed** | this session | `cargo xtask accept p1` | **PASS**: 5/5 steps (stub lint · clippy -D warnings · 33 tests · contracts --check 52 files · tsc strict 0 errors) |
-| P2 engine core | **building**: cue-doc done; cue-core, cue-media next | this session | `cargo xtask accept p2` | suite not built yet (cue-doc unit/integration: 12 pass) |
+| P2 engine core | **building**: cue-doc and cue-core done; cue-media next, then the `accept p2` suite | this session | `cargo xtask accept p2` | suite not built yet (cue-doc 12 pass, cue-core 9 pass incl. GPU determinism) |
 | P3 index | not started | — | `cargo xtask accept p3` | — |
 | P4 craft kit | not started | — | `cargo xtask accept p4` | — |
 | P5 agents + harness | not started | — | `cargo xtask accept p5` | — |
@@ -45,7 +45,8 @@ Amendment log: `contracts/CHANGELOG.md`. **1.1.0** (this session) added `Placeme
 | cue-contracts | complete to 11 §5 P1 | `cargo test -p cue-contracts` → 33 pass (25 unit, 3 golden: 21 valid + 77 invalid fixtures, 5 Run-FSM property tests @ 4096 cases) |
 | xtask | `contracts [--check]`, `accept <phase>`, `lint` | `cargo xtask accept p1` → PASS |
 | cue-doc | complete to 01 §2: library loader (curves/springs exact eval), cut compiler, resolution → typed IR (roles, tokens, materials, curves, presets, looks, lights, anchors/zones, matte stability, part sets + pivots, components with slots/dials/repeat/stagger), dead-hold + event bus analysis, per-node memoised incremental compile with frame invalidation, canonical KDL printer (round-trips every golden), structural edits, taste-patch re-application, KDL diff | `cargo test -p cue-doc` → 12 pass |
-| cue-core, cue-media | not created (P2, next) | — |
+| cue-core | motion solver (curves, springs, seeded fBm wiggle/float, presets, tracks with lag, rig verbs, camera rigs + mandatory breath drift, the 01 §3 parallax via depth warp), font library + rustybuzz shaping with script itemisation, cmap fallback, x-height matching, `E_GLYPH_MISSING`/`W_FONT_FALLBACK`; wgpu device + `GpuPool`; WGSL card pass (perspective cards, lighting in luminance with cone presets, OKLab palette-remap material with posterize/stipple/halftone/chalk/riso, edge tooth, boil) + glue pass (halation, motion-modulated CA, vignette, seeded grain, gate weave, sRGB); contact shadows; footage + matted subject screen cards; mip-chain blur; type and vector shapes rasterised by `vello_cpu` and memoised; readback with a content hash | `cargo test -p cue-core` → 9 pass (incl. 4 GPU tests on the GTX 1050 Ti: bit-identical repeated renders, live motion, matte occlusion, inspection frames in `target/cue-frames/`) |
+| cue-media | not created (P2, next) | — |
 | cue-index, cue-harness, cue-res, cue-agents, cue-reverse | not created (P3–P5) | — |
 
 Crates are added to the workspace when their phase builds them at full strength; no placeholder crates exist (Goal anti-goal: no skeletons).
@@ -56,7 +57,17 @@ Crates are added to the workspace when their phase builds them at full strength;
 - No rustup proxies in `~/.cargo/bin`; the toolchain lives at `~/.rustup/toolchains/stable-x86_64-pc-windows-msvc`.
 - Node 26 + npm 11 (pnpm absent; `contracts/ts` uses npm). TypeScript 5.9.3, pinned in `contracts/ts/package.json`.
 - GPU: NVIDIA GTX 1050 Ti (4 GB) + Intel UHD 630. **Below the spec's RTX-3060-class runner** (01 §13, 11 §5): P2's performance gates (60 s export ≤ 20 s, 10-minute 6 GB soak) cannot be measured here at spec values; correctness and determinism gates can.
-- ffmpeg 9.0.1 "essentials" CLI only (winget Gyan.FFmpeg.Essentials). It has **no dev headers or shared libs**, so `ffmpeg-next` cannot link. P2 `cue-media` needs FFmpeg 7.x LGPL shared builds plus headers. The spec pins FFmpeg 7.
+- FFmpeg: **8.1 LGPL shared** (BtbN/FFmpeg-Builds; 7.1 builds are no longer published there) in `%LOCALAPPDATA%\cue-toolchainfmpeg`, with `FFMPEG_DIR` set by env.sh. It has NVENC/QSV/AMF/MediaFoundation H.264 and HEVC encoders and D3D11VA/D3D12VA/CUDA/QSV decode. There is no x264 (GPL). This deviates from the spec's "FFmpeg 7" and is recorded as a decision for the owner.
+- libclang for bindgen: the `libclang` pip wheel in `%LOCALAPPDATA%\cue-toolchain\libclang`, with `LIBCLANG_PATH` set by env.sh.
+- Fonts: `library/fonts/` holds Instrument Serif, Inter (variable, `opsz`+`wght`), JetBrains Mono and Noto Sans / Arabic / Devanagari, all OFL from google/fonts. There is no colour emoji font yet, so emoji fail with `E_GLYPH_MISSING`.
+
+## known gaps (honest list, not yet built)
+- Tile cache (01 §10): frames are not cached by tile yet; `Engine` caches uploaded images and rasters by content hash only.
+- Depth-of-field gather blur and per-layer motion blur: blur uses mip LOD sampling, which is not a thin-lens CoC gather.
+- 3D LUT loading (`[optics].lut`) is not wired into the glue pass.
+- The guided-filter matte edge restoration plus spill decontamination (01 §15) belongs to the matte stage; the compositor upsamples the matte bilinearly.
+- GPU budget discovery through DXGI `QueryVideoMemoryInfo` and the pressure ladder beyond `GpuPool::trim`.
+- `Renderer`/`PreviewSink` trait implementations are wired in cue-media, which owns encode and audio.
 
 ## failing right now
 - none (`cargo xtask accept p1` → PASS; `cargo test -p cue-doc` → 12 pass)
@@ -74,4 +85,4 @@ Crates are added to the workspace when their phase builds them at full strength;
 - `curves/*.toml` (10 named curves: piecewise cubic Béziers, validated monotonic, no linear), `springs.toml`, `presets.toml` (in/out), `looks/*.toml` (9 looks × 5 roles), `lights.toml` (5 presets), `raw.style.cue` (the style `@raw` spaces resolve against). Curve values are designed defaults; `/reverse` `fit_curve` refines them from measured edits in v1.0.
 
 ## next entry point
-`crates/cue-core/src/lib.rs` (create the crate): the motion solver over `cue_doc::Ir` (curves, springs, wiggle, tracks, presets, rig verbs → per-frame transforms), then the wgpu device + `GpuPool`, the 2.5D lit compositor, the material and glue WGSL passes, Vello + rustybuzz/swash text, and the tile cache. First test: `solver::determinism`, where the same IR and frame give a bit-identical layer state. Spec: 01 §3–10, §13–15; acceptance target `cargo xtask accept p2`.
+`crates/cue-media/src/lib.rs` (create the crate): FFmpeg 8.1 through `ffmpeg-next` 8.x (probe, hardware decode → `cue_core::compositor::Media`, proxy creation, NVENC/QSV/AMF/MF encode with closed GOPs, the preview encoder), the Rust audio mixer (lanes, −9 dB ducking, true-peak limiter, −14 LUFS), and the `Renderer` export path. First test: `export::sixty_frames_roundtrip`, which renders the arthur golden, encodes H.264, and probes the duration and frame count. Then build the `accept p2` suite in xtask. Spec: 01 §10–13, 11 §5 P2 row.

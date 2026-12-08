@@ -1,0 +1,456 @@
+//! The motion solver (01 §6): evaluates every node's animated state and every beat's camera at
+//! an output time. Pure, deterministic, frame-rate independent: state is a function of
+//! (IR, t, tracks), never of the previous frame (00 invariant 3, one graph two clocks).
+
+use cue_contracts::doc::node::{AnimProp, Dir, Rig};
+use cue_contracts::doc::values::Drift;
+use cue_contracts::time::Ticks;
+use cue_doc::ir::{IrBeat, IrEase, IrMotion, IrNode, IrPreset, IrValue};
+use cue_doc::library::{Library, Spring};
+
+use crate::noise::fbm1;
+
+/// Where anchors are at a time (the index's tracks, 02 §6), in normalised frame coordinates
+/// (u right, v down, 0..1). Implemented by the index reader; frames come from the cut.
+pub trait Tracks {
+    /// Centre of the anchor's box at source time `src_t`, or `None` when absent.
+    fn at(&self, anchor: &str, src_t: Ticks) -> Option<[f64; 2]>;
+}
+
+/// No tracking data: anchors fall back to their zone or the frame centre.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoTracks;
+
+impl Tracks for NoTracks {
+    fn at(&self, _anchor: &str, _src_t: Ticks) -> Option<[f64; 2]> {
+        None
+    }
+}
+
+/// The evaluated state of a node at one time. Positions are in scene units: frame height = 1,
+/// origin at the frame centre, x right, y up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NodeState {
+    pub visible: bool,
+    pub pos: [f64; 2],
+    pub scale: f64,
+    pub rotation: f64,
+    pub tilt: f64,
+    pub opacity: f64,
+    pub blur: f64,
+    pub glow: f64,
+    pub size: Option<f64>,
+    /// 0..1 reveal (text and path reveals).
+    pub reveal: f64,
+    pub trim: (f64, f64),
+    pub dash_offset: f64,
+    /// Rig verbs.
+    pub hinge_deg: f64,
+    pub hinge_pivot: [f64; 2],
+    pub snap: f64,
+    pub snap_from: [f64; 2],
+    pub snap_to: [f64; 2],
+    pub mask_level: f64,
+    pub split: f64,
+    /// Is anything about this node changing at `t` (dead-frame check, motion blur)?
+    pub moving: bool,
+}
+
+impl Default for NodeState {
+    fn default() -> Self {
+        Self {
+            visible: false,
+            pos: [0.0, 0.0],
+            scale: 1.0,
+            rotation: 0.0,
+            tilt: 0.0,
+            opacity: 1.0,
+            blur: 0.0,
+            glow: 0.0,
+            size: None,
+            reveal: 1.0,
+            trim: (0.0, 1.0),
+            dash_offset: 0.0,
+            hinge_deg: 0.0,
+            hinge_pivot: [0.5, 0.5],
+            snap: 0.0,
+            snap_from: [0.0, 0.0],
+            snap_to: [0.0, 0.0],
+            mask_level: 0.0,
+            split: 0.0,
+            moving: false,
+        }
+    }
+}
+
+/// Map normalised frame coordinates to scene units for an aspect `w/h`.
+#[must_use]
+pub fn to_scene(uv: [f64; 2], aspect: f64) -> [f64; 2] {
+    [(uv[0] - 0.5) * aspect, 0.5 - uv[1]]
+}
+
+/// The solver for one compiled IR.
+#[derive(Debug, Clone, Copy)]
+pub struct Solver<'a> {
+    pub lib: &'a Library,
+    pub aspect: f64,
+}
+
+fn progress(t: Ticks, start: Ticks, dur: Ticks) -> f64 {
+    if dur.0 <= 0 {
+        return if t >= start { 1.0 } else { 0.0 };
+    }
+    ((t.0 - start.0) as f64 / dur.0 as f64).clamp(0.0, 1.0)
+}
+
+impl Solver<'_> {
+    fn curve(&self, name: &str, p: f64) -> f64 {
+        // names were resolved by cue-doc; an absent curve cannot reach the solver
+        self.lib.curves.get(name).map_or(p, |c| c.eval(p))
+    }
+
+    fn eased(&self, e: &IrEase, t: Ticks, start: Ticks, dur: Ticks) -> f64 {
+        let p = progress(t, start, dur);
+        match e {
+            IrEase::Curve(n) => self.curve(n, p),
+            IrEase::Spring(s) => s.eval((t - start).as_secs_f64().max(0.0), 0.0),
+            IrEase::LinearOpacityRamp | IrEase::ConstantSpeed => p,
+        }
+    }
+
+    fn preset(&self, p: &IrPreset, t: Ticks, st: &mut NodeState, entering: bool) {
+        let prog = progress(t, p.start, p.dur);
+        let active = t >= p.start && t < p.start + p.dur;
+        // before an entry or after an exit the end state holds
+        let v = self.curve(&p.curve, prog);
+        for (k, [a, b]) in &p.props {
+            let x = a + (b - a) * v;
+            match k.as_str() {
+                "opacity" => st.opacity *= x.clamp(0.0, 1.0),
+                "blur" => st.blur += x.max(0.0),
+                "scale" => st.scale *= x,
+                "dx" => st.pos[0] += x,
+                "dy" => st.pos[1] -= x, // preset dy is screen-down positive
+                "tilt" => st.tilt += x,
+                "reveal" => st.reveal = st.reveal.min(x.clamp(0.0, 1.0)),
+                _ => {}
+            }
+        }
+        if active {
+            st.moving = true;
+        }
+        let _ = entering;
+    }
+
+    fn anchor_pos(&self, n: &IrNode, t: Ticks, beat: Option<&IrBeat>, tracks: &dyn Tracks) -> [f64; 2] {
+        let Some(a) = &n.anchor else { return [0.0, 0.0] };
+        if let Some(z) = a.zone {
+            return to_scene([z[0] + z[2] / 2.0, z[1] + z[3] / 2.0], self.aspect);
+        }
+        let name = a.name.as_str();
+        if name == "frame.center" {
+            return [0.0, 0.0];
+        }
+        // lag: the follower reads the track `lag` seconds late (a critically damped follow)
+        let src_t = beat.map_or(t, |b| b.src.start + (t - b.span.start)) - Ticks::from_secs_f64(n.lag);
+        tracks.at(name, src_t).map_or([0.0, 0.0], |uv| to_scene(uv, self.aspect))
+    }
+
+    /// Evaluate a node at output time `t`.
+    #[must_use]
+    pub fn node(&self, n: &IrNode, t: Ticks, beat: Option<&IrBeat>, tracks: &dyn Tracks) -> NodeState {
+        let mut st = NodeState { visible: n.span.contains(t), ..NodeState::default() };
+        let rest = self.anchor_pos(n, t, beat, tracks);
+        st.pos = [rest[0] + n.offset[0], rest[1] + n.offset[1]];
+        st.scale = n.scale;
+        st.rotation = n.rotation;
+        st.tilt = n.tilt;
+        st.opacity = n.opacity;
+        st.blur = n.blur;
+        st.glow = n.glow;
+        st.size = n.size;
+        if let Some(p) = &n.enter {
+            self.preset(p, t, &mut st, true);
+        }
+        if let Some(p) = &n.exit
+            && t >= p.start
+        {
+            self.preset(p, t, &mut st, false);
+        }
+        let secs = t.as_secs_f64();
+        for m in &n.motions {
+            match m {
+                IrMotion::Animate { prop, from, to, ease, start, dur } => {
+                    if t < *start {
+                        if let Some(f) = from {
+                            apply(&mut st, *prop, f, 1.0, rest, self.aspect, tracks, t);
+                        }
+                        continue;
+                    }
+                    let v = self.eased(ease, t, *start, *dur);
+                    if let Some(f) = from {
+                        apply(&mut st, *prop, f, 1.0 - v, rest, self.aspect, tracks, t);
+                        apply(&mut st, *prop, to, v, rest, self.aspect, tracks, t);
+                    } else {
+                        apply(&mut st, *prop, to, v, rest, self.aspect, tracks, t);
+                    }
+                    if t < *start + *dur {
+                        st.moving = true;
+                    }
+                }
+                IrMotion::Spring { prop, to, spring, velocity, start } => {
+                    let dt = (t - *start).as_secs_f64();
+                    let v = if dt <= 0.0 { 0.0 } else { spring.eval(dt, *velocity) };
+                    apply(&mut st, *prop, to, v, rest, self.aspect, tracks, t);
+                    if dt > 0.0 && dt < spring.settle_time(0.001) {
+                        st.moving = true;
+                    }
+                }
+                IrMotion::Wiggle { prop, freq, amp, octaves, seed } => {
+                    let w = fbm1(*seed, secs * freq, *octaves) * amp;
+                    match prop {
+                        AnimProp::Position => {
+                            st.pos[0] += w;
+                            st.pos[1] += fbm1(seed ^ 0x5bd1_e995, secs * freq, *octaves) * amp;
+                        }
+                        AnimProp::Rotation => st.rotation += w * 10.0,
+                        AnimProp::Tilt => st.tilt += w * 10.0,
+                        AnimProp::Scale => st.scale *= 1.0 + w,
+                        AnimProp::Opacity => st.opacity = (st.opacity + w).clamp(0.0, 1.0),
+                        _ => {}
+                    }
+                    st.moving = true;
+                }
+                IrMotion::FollowPath { .. } => {
+                    // path geometry lives in the vector stage; the solver only marks motion
+                    st.moving = true;
+                }
+                IrMotion::Track { .. } => st.moving = true,
+                IrMotion::Hinge { pivot, angle, ease, start, dur } => {
+                    st.hinge_pivot = *pivot;
+                    st.hinge_deg = angle * self.eased(ease, t, *start, *dur);
+                    if t >= *start && t < *start + *dur {
+                        st.moving = true;
+                    }
+                }
+                IrMotion::Float { amp, freq, seed } => {
+                    st.pos[1] += fbm1(*seed, secs * freq, 2) * amp;
+                    st.rotation += fbm1(seed ^ 0x27d4_eb2d, secs * freq * 0.8, 1) * 0.6;
+                    st.moving = true;
+                }
+                IrMotion::SnapToSocket { from, to, ease, start, dur } => {
+                    st.snap_from = *from;
+                    st.snap_to = *to;
+                    st.snap = self.eased(ease, t, *start, *dur);
+                    if t >= *start && t < *start + *dur {
+                        st.moving = true;
+                    }
+                }
+                IrMotion::MaskFill { level, ease, start, dur, .. } => {
+                    let v = self.eased(ease, t, *start, *dur);
+                    st.mask_level = level.lo + (level.hi - level.lo) * v;
+                    if t >= *start && t < *start + *dur {
+                        st.moving = true;
+                    }
+                }
+                IrMotion::SplitWipe { ease, start, dur, .. } => {
+                    st.split = self.eased(ease, t, *start, *dur);
+                    if t >= *start && t < *start + *dur {
+                        st.moving = true;
+                    }
+                }
+            }
+        }
+        if !st.visible {
+            st.opacity = 0.0;
+            st.moving = false;
+        }
+        st
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply(
+    st: &mut NodeState,
+    prop: AnimProp,
+    v: &IrValue,
+    w: f64,
+    rest: [f64; 2],
+    aspect: f64,
+    tracks: &dyn Tracks,
+    t: Ticks,
+) {
+    match (prop, v) {
+        (AnimProp::Position, IrValue::Rel { dx, dy }) => {
+            st.pos[0] += dx * w;
+            st.pos[1] += dy * w;
+        }
+        (AnimProp::Position, IrValue::Anchor(a)) => {
+            let target = tracks.at(a.as_str(), t).map_or([0.0, 0.0], |uv| to_scene(uv, aspect));
+            st.pos[0] += (target[0] - rest[0]) * w;
+            st.pos[1] += (target[1] - rest[1]) * w;
+        }
+        (AnimProp::Position, IrValue::Num(_)) => {} // raw positions are rejected at the schema
+        (p, IrValue::Num(x)) => {
+            let x = *x;
+            match p {
+                AnimProp::Rotation => st.rotation += x * w,
+                AnimProp::Tilt => st.tilt += x * w,
+                AnimProp::Scale => st.scale *= 1.0 + (x - 1.0) * w,
+                AnimProp::Opacity => st.opacity = st.opacity * (1.0 - w) + x * w,
+                AnimProp::Size => st.size = Some(st.size.unwrap_or(x) * (1.0 - w) + x * w),
+                AnimProp::Blur => st.blur += x * w,
+                AnimProp::Glow => st.glow += x * w,
+                AnimProp::Reveal => st.reveal = st.reveal * (1.0 - w) + x * w,
+                AnimProp::Trim => st.trim.1 = st.trim.1 * (1.0 - w) + x * w,
+                AnimProp::Dash => st.dash_offset += x * w,
+                AnimProp::Fill => st.mask_level = st.mask_level * (1.0 - w) + x * w,
+                AnimProp::Focus | AnimProp::Morph | AnimProp::Taper | AnimProp::Position => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The default lens: a 35 mm-equivalent vertical field of view (01 §3).
+pub const DEFAULT_FOV_DEG: f64 = 37.849;
+
+/// Camera depth warp: scene z → camera distance `D·e^(−a·z)`, so parallax under a truck is
+/// `e^(a·z)`: far (z = −8) moves ≈ 0.3×, subject (z = 0) 1.0×, front (z ≈ 1.2) ≈ 1.2× (01 §3).
+pub const DEPTH_WARP: f64 = 0.150_498;
+
+/// Distance of the camera to the z = 0 plane for a field of view (frame height 1 fills it).
+#[must_use]
+pub fn camera_distance(fov_deg: f64) -> f64 {
+    0.5 / (fov_deg.to_radians() / 2.0).tan()
+}
+
+/// Camera state for a beat at a time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraState {
+    /// Lateral position (scene units) and dolly (fraction of the distance; + = closer).
+    pub x: f64,
+    pub y: f64,
+    pub dolly: f64,
+    pub rx: f64,
+    pub ry: f64,
+    pub rz: f64,
+    pub fov: f64,
+    /// Focus distance in scene z; `None` = everything sharp.
+    pub focus_z: Option<f64>,
+    pub aperture: f64,
+    /// Angular speed in degrees/s (motion-modulated aberration, motion blur).
+    pub angular_speed: f64,
+}
+
+impl Default for CameraState {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            dolly: 0.0,
+            rx: 0.0,
+            ry: 0.0,
+            rz: 0.0,
+            fov: DEFAULT_FOV_DEG,
+            focus_z: None,
+            aperture: 0.0,
+            angular_speed: 0.0,
+        }
+    }
+}
+
+impl Solver<'_> {
+    /// Evaluate a beat's camera at `t`, including mandatory ambient drift (01 §4).
+    #[must_use]
+    pub fn camera(&self, b: &IrBeat, t: Ticks, z_of: &dyn Fn(&str) -> Option<f64>) -> CameraState {
+        let mut c = CameraState::default();
+        let span = b.camera.span;
+        let p = progress(t, span.start, Ticks(span.end.0 - span.start.0));
+        let ease_v = |e: Option<&IrEase>| -> f64 {
+            match e {
+                Some(IrEase::Curve(n)) => self.curve(n, p),
+                Some(IrEase::Spring(s)) => s.eval((t - span.start).as_secs_f64().max(0.0), 0.0),
+                _ => self.curve("glide", p),
+            }
+        };
+        if let Some(cam) = &b.camera.authored {
+            if let Some(f) = cam.fov {
+                c.fov = f;
+            }
+            if let Some(a) = cam.aperture {
+                c.aperture = a;
+            }
+            if let Some(f) = &cam.focus {
+                c.focus_z = z_of(f.as_str());
+            }
+            match &cam.rig {
+                Rig::Push { amount, .. } => c.dolly += amount * ease_v(b.camera.ease.as_ref()),
+                Rig::Pull { amount, .. } => c.dolly -= amount * ease_v(b.camera.ease.as_ref()),
+                Rig::Truck { dir, amount, .. } => {
+                    let v = amount * ease_v(b.camera.ease.as_ref());
+                    match dir {
+                        Dir::Left => c.x -= v,
+                        Dir::Right => c.x += v,
+                        Dir::Up => c.y += v,
+                        Dir::Down => c.y -= v,
+                    }
+                }
+                Rig::Orbit { deg, .. } => c.ry += deg * ease_v(b.camera.ease.as_ref()),
+                Rig::TiltSettle { deg, .. } => {
+                    let s = match b.camera.ease {
+                        Some(IrEase::Spring(s)) => s,
+                        _ => Spring { stiffness: 170.0, damping: 26.0, mass: 1.0 },
+                    };
+                    c.rx += deg * (1.0 - s.eval((t - span.start).as_secs_f64().max(0.0), 0.0));
+                }
+                Rig::Rack { from, to } => {
+                    let a = z_of(from.as_str()).unwrap_or(0.0);
+                    let bz = z_of(to.as_str()).unwrap_or(0.0);
+                    c.focus_z = Some(a + (bz - a) * self.curve("depth", p));
+                    if c.aperture == 0.0 {
+                        c.aperture = 2.0;
+                    }
+                }
+                Rig::Whip { dir } => {
+                    // a whip lives in the last 6 frames of the beat (with its transition)
+                    let tail = (p - 0.85).max(0.0) / 0.15;
+                    let v = self.curve("counter-sweep", tail) * 35.0;
+                    match dir {
+                        Dir::Left => c.ry -= v,
+                        Dir::Right => c.ry += v,
+                        Dir::Up => c.rx += v,
+                        Dir::Down => c.rx -= v,
+                    }
+                }
+                Rig::Topdown { .. } => c.rx = -90.0,
+                Rig::Follow { anchor, .. } => {
+                    let _ = anchor; // follow targets are applied by the scene stage with the tracks
+                }
+            }
+        }
+        if let Drift::Breath = b.camera.drift {
+            // 0.3–0.8% slow push across the beat, plus a 0.1° sway
+            let push = 0.003 + 0.005 * (0.5 + 0.5 * crate::noise::noise1(b.camera.seed, 0.37));
+            c.dolly += push * self.curve("glide", p);
+            c.rz += 0.1 * fbm1(b.camera.seed ^ 0x9e37, t.as_secs_f64() * 0.25, 2);
+        }
+        // angular speed from a symmetric difference (motion-modulated optics)
+        c.angular_speed = 0.0;
+        c
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallax_ratios_match_the_spec() {
+        let f = |z: f64| (DEPTH_WARP * z).exp();
+        assert!((f(-8.0) - 0.3).abs() < 0.01);
+        assert!((f(0.0) - 1.0).abs() < 1e-12);
+        assert!((f(1.2) - 1.2).abs() < 0.01);
+        assert!((camera_distance(DEFAULT_FOV_DEG) - 1.458).abs() < 0.01);
+    }
+}

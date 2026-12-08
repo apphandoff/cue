@@ -1,0 +1,43 @@
+# The built-in font library (01 §14). Only fonts listed here, a template's resources/fonts/ or
+# the space are ever used: system fonts are never picked up (determinism, invariant 3).
+# All fonts are SIL Open Font License 1.1 (OFL.txt), from github.com/google/fonts.
+
+[[family]]
+name = "Instrument Serif"
+class = "serif"
+files = { regular = "InstrumentSerif-Regular.ttf", italic = "InstrumentSerif-Italic.ttf" }
+
+[[family]]
+name = "Inter"
+class = "sans"
+files = { regular = "Inter[opsz,wght].ttf", italic = "Inter-Italic[opsz,wght].ttf" }
+axes = { opsz = 14.0 }
+
+[[family]]
+name = "Inter Display"
+class = "display"
+files = { regular = "Inter[opsz,wght].ttf", italic = "Inter-Italic[opsz,wght].ttf" }
+axes = { opsz = 32.0 }
+
+[[family]]
+name = "JetBrains Mono"
+class = "mono"
+files = { regular = "JetBrainsMono[wght].ttf" }
+
+[[family]]
+name = "Noto Sans"
+class = "sans"
+files = { regular = "NotoSans[wdth,wght].ttf" }
+scripts = ["Latin", "Greek", "Cyrillic", "Common"]
+
+[[family]]
+name = "Noto Sans Arabic"
+class = "sans"
+files = { regular = "NotoSansArabic[wdth,wght].ttf" }
+scripts = ["Arabic"]
+
+[[family]]
+name = "Noto Sans Devanagari"
+class = "sans"
+files = { regular = "NotoSansDevanagari[wdth,wght].ttf" }
+scripts = ["Devanagari"]

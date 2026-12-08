@@ -1,0 +1,7 @@
+parts "blueprint-brain" version=1 {
+    part "brain" z=0 texture="brain.png" silhouette="brain.alpha.png" movable=#true {
+        socket "socket" at="0.5,0.6"
+        pivot "tab" at="0.5,0.1"
+    }
+    part "shell" z=-1 texture="shell.png" silhouette="shell.alpha.png"
+}
