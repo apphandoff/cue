@@ -116,3 +116,59 @@ sha256   = "9d89c599319a18fb7d2e28451a883476164543182bafca5f09eb2cf767ed2f3f"
 urls     = ["https://huggingface.co/opencv/pose_estimation_mediapipe/resolve/8cd55743af63a8578effaf144a68cb58f6450fe9/pose_estimation_mediapipe_2023mar.onnx",
             "https://hf-mirror.com/opencv/pose_estimation_mediapipe/resolve/8cd55743af63a8578effaf144a68cb58f6450fe9/pose_estimation_mediapipe_2023mar.onnx"]
 license  = "Apache-2.0"
+
+# ── Resource DB (04 §4): text embeddings (bge-small class) + image embeddings (SigLIP class) ─
+[[model]]
+id       = "res-text-bge-small"
+version  = "1.5.0"
+stage    = "res"
+required = true
+bytes    = 34014426
+sha256   = "6c9c6101a956d62dfb5e7190c538226c0c5bb9cb27b651234b6df063ee7dbfe4"
+urls     = ["https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/ea104dacec62c0de699686887e3f920caeb4f3e3/onnx/model_quantized.onnx",
+            "https://hf-mirror.com/Xenova/bge-small-en-v1.5/resolve/ea104dacec62c0de699686887e3f920caeb4f3e3/onnx/model_quantized.onnx"]
+license  = "MIT"
+
+[[model]]
+id       = "res-text-bge-tokenizer"
+version  = "1.5.0"
+stage    = "res"
+required = true
+bytes    = 711396
+sha256   = "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+urls     = ["https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/ea104dacec62c0de699686887e3f920caeb4f3e3/tokenizer.json",
+            "https://hf-mirror.com/Xenova/bge-small-en-v1.5/resolve/ea104dacec62c0de699686887e3f920caeb4f3e3/tokenizer.json"]
+license  = "MIT"
+
+[[model]]
+id       = "res-siglip-vision"
+version  = "1.0.0"
+stage    = "res"
+required = true
+bytes    = 99499129
+sha256   = "ef14a954f3d57e1806666432bd9785004c1dc27100aa260eee0cb0f10a5de058"
+urls     = ["https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/4649052661e53c7000355844105f8a1792088239/onnx/vision_model_quantized.onnx",
+            "https://hf-mirror.com/Xenova/siglip-base-patch16-224/resolve/4649052661e53c7000355844105f8a1792088239/onnx/vision_model_quantized.onnx"]
+license  = "Apache-2.0"
+
+[[model]]
+id       = "res-siglip-text"
+version  = "1.0.0"
+stage    = "res"
+required = true
+bytes    = 111475220
+sha256   = "ad0329b1f35acc66d8953ff2559ce358da8eb0a7011794cf951523d63a4dbce2"
+urls     = ["https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/4649052661e53c7000355844105f8a1792088239/onnx/text_model_quantized.onnx",
+            "https://hf-mirror.com/Xenova/siglip-base-patch16-224/resolve/4649052661e53c7000355844105f8a1792088239/onnx/text_model_quantized.onnx"]
+license  = "Apache-2.0"
+
+[[model]]
+id       = "res-siglip-tokenizer"
+version  = "1.0.0"
+stage    = "res"
+required = true
+bytes    = 2398744
+sha256   = "4a17c975210be5ab4c36b47d8dae4eefb866dbfb1e676e394aad85dc30a3ae08"
+urls     = ["https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/4649052661e53c7000355844105f8a1792088239/tokenizer.json",
+            "https://hf-mirror.com/Xenova/siglip-base-patch16-224/resolve/4649052661e53c7000355844105f8a1792088239/tokenizer.json"]
+license  = "Apache-2.0"
