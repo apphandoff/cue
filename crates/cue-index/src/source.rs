@@ -150,6 +150,14 @@ impl IndexTracks {
         Ok(IndexTracks { fps: fps.as_f64(), tracks, fingerprint })
     }
 
+    /// The anchors tracked in this media, sorted.
+    #[must_use]
+    pub fn anchors(&self) -> Vec<&str> {
+        let mut v: Vec<&str> = self.tracks.keys().map(String::as_str).collect();
+        v.sort_unstable();
+        v
+    }
+
     /// How many frames of `anchor` were seen.
     #[must_use]
     pub fn seen(&self, anchor: &str) -> usize {

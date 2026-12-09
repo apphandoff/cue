@@ -669,6 +669,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "cue-harness"
+version = "1.1.0"
+dependencies = [
+ "cue-contracts",
+ "cue-core",
+ "cue-doc",
+ "cue-index",
+ "cue-media",
+ "cue-res",
+ "image",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "cue-index"
 version = "1.1.0"
 dependencies = [

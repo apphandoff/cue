@@ -83,9 +83,13 @@ pub fn remove_node(doc: &mut SceneDoc, id: &NodeId) -> Result<Node, EditError> {
 /// The unified KDL diff of a document change (what verbs return as `diff`).
 #[must_use]
 pub fn diff(before: &SceneDoc, after: &SceneDoc) -> String {
-    let a = print_scene(before);
-    let b = print_scene(after);
-    similar::TextDiff::from_lines(&a, &b).unified_diff().context_radius(1).header("scene.kdl", "scene.kdl").to_string()
+    text_diff(&print_scene(before), &print_scene(after))
+}
+
+/// The unified diff of two printed documents.
+#[must_use]
+pub fn text_diff(a: &str, b: &str) -> String {
+    similar::TextDiff::from_lines(a, b).unified_diff().context_radius(1).header("scene.kdl", "scene.kdl").to_string()
 }
 
 /// What happened to one patch during re-application.
