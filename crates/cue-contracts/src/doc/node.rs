@@ -465,6 +465,53 @@ pub enum SlotValue {
     List(Vec<String>),
 }
 
+/// How a group deals its children (v1 §2.4): each child is a card, dealt in document order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum ArrangeKind {
+    /// Hand-fanned: the cards open round a grip point below the deck.
+    Fan,
+    /// A staircase stepping back in depth, each card landing after the last.
+    Cascade,
+    /// Thrown cards: each falls in turning in 3D and settles at its own small angle.
+    Tumble,
+    /// A 2.5D diorama: the cards are layers that drift against each other by depth.
+    Diorama,
+}
+
+impl ArrangeKind {
+    pub const ALL: [(&'static str, ArrangeKind); 4] = [
+        ("fan", ArrangeKind::Fan),
+        ("cascade", ArrangeKind::Cascade),
+        ("tumble", ArrangeKind::Tumble),
+        ("diorama", ArrangeKind::Diorama),
+    ];
+}
+
+/// A group's deal: `group "b04.deck" arrange="fan" spread=1 stagger="0.06s" over="0.7s"
+/// curve="snap-settle"`. Every card's move runs on the named curve, so a deal is never linear.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, specta::Type)]
+pub struct Arrange {
+    pub kind: ArrangeKind,
+    /// How far the deck opens (fan angle, cascade step, throw height, parallax travel), 0..3,
+    /// 1 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub spread: Option<f64>,
+    /// Delay from one card to the next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub stagger: Option<Dur>,
+    /// Each card's move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub over: Option<Dur>,
+    /// The library curve each card moves on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub curve: Option<Name>,
+}
+
 /// The kind-specific body of a node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, specta::Type)]
 #[serde(tag = "node", rename_all = "lowercase")]
@@ -499,7 +546,12 @@ pub enum NodeBody {
         source: ShapeSource,
         vector: VectorProps,
     },
-    Group,
+    Group {
+        /// The group's children laid out as a physical deck (v1 §2.4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        arrange: Option<Arrange>,
+    },
     Camera(Camera),
     Light(Light),
     Component {
@@ -795,7 +847,7 @@ pub fn kind_keys(kind: NodeKind) -> &'static [&'static str] {
             "segments",
             "path",
         ],
-        NodeKind::Group => &[],
+        NodeKind::Group => &["arrange", "spread", "stagger", "over", "curve"],
         NodeKind::Camera => &[
             "rig",
             "amount",
@@ -1674,7 +1726,34 @@ pub fn parse_node(
             }
         }
         NodeKind::Shape => parse_shape(cx, &mut r, &at, pos),
-        NodeKind::Group => Some(NodeBody::Group),
+        NodeKind::Group => {
+            let arrange = if r.has("arrange") {
+                let kind = r.one_of(cx, "arrange", &ArrangeKind::ALL);
+                let spread = r.num_in(cx, "spread", 0.0, 3.0);
+                let stagger = dur_prop(cx, &mut r, "stagger");
+                let over = dur_prop(cx, &mut r, "over");
+                let curve = if r.has("curve") {
+                    match r.str(cx, "curve").as_deref().map(read_curve) {
+                        Some(Ok(CurveRead::Named(name))) => Some(name),
+                        Some(Ok(CurveRead::Linear)) => {
+                            cx.emit(Diagnostic::new(Code::SlopLinear, "a linear deal").at(at.clone()).path("curve").pos(Some(pos)));
+                            None
+                        }
+                        Some(Err((code, msg))) => {
+                            cx.emit(Diagnostic::new(code, msg).at(at.clone()).path("curve").pos(Some(pos)));
+                            None
+                        }
+                        None => None,
+                    }
+                } else {
+                    None
+                };
+                kind.map(|kind| Arrange { kind, spread, stagger, over, curve })
+            } else {
+                None
+            };
+            Some(NodeBody::Group { arrange })
+        }
         NodeKind::Camera => parse_camera(cx, &mut r, &at, pos).map(NodeBody::Camera),
         NodeKind::Light => {
             let kind = r.one_of(cx, "kind", &LightKind::ALL);

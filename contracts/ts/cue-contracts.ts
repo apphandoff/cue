@@ -81,6 +81,36 @@ export type ArchetypeUses = {
 	canvas?: boolean,
 };
 
+/**
+ *  A group's deal: `group "b04.deck" arrange="fan" spread=1 stagger="0.06s" over="0.7s"
+ *  curve="snap-settle"`. Every card's move runs on the named curve, so a deal is never linear.
+ */
+export type Arrange = {
+	kind: ArrangeKind,
+	/**
+	 *  How far the deck opens (fan angle, cascade step, throw height, parallax travel), 0..3,
+	 *  1 when absent.
+	 */
+	spread?: number | null,
+	/**  Delay from one card to the next. */
+	stagger?: Dur | null,
+	/**  Each card's move. */
+	over?: Dur | null,
+	/**  The library curve each card moves on. */
+	curve?: Name | null,
+};
+
+/**  How a group deals its children (v1 §2.4): each child is a card, dealt in document order. */
+export type ArrangeKind = 
+/**  Hand-fanned: the cards open round a grip point below the deck. */
+"fan" | 
+/**  A staircase stepping back in depth, each card landing after the last. */
+"cascade" | 
+/**  Thrown cards: each falls in turning in 3D and settles at its own small angle. */
+"tumble" | 
+/**  A 2.5D diorama: the cards are layers that drift against each other by depth. */
+"diorama";
+
 export type ArrowSpec = {
 	name: Name,
 	/**  Tail and tip in the unit box. */
@@ -1760,19 +1790,21 @@ export type Node = {
 };
 
 /**  The kind-specific body of a node. */
-export type NodeBody = ({ node: "matte"; of: string }) & { amount?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | ({ node: "plate"; image: ImageRef; light: LightRef }) & { amount?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; lane?: never; media?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | ({ node: "prop"; image: ImageRef; shadow: Shadow }) & { amount?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | ({ node: "part"; set: ResRef; name: PartName }) & { amount?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | ({ node: "text"; role: Role; slot: string; highlight?: string | null; 
+export type NodeBody = ({ node: "matte"; of: string }) & { amount?: never; arrange?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | ({ node: "plate"; image: ImageRef; light: LightRef }) & { amount?: never; arrange?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; lane?: never; media?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | ({ node: "prop"; image: ImageRef; shadow: Shadow }) & { amount?: never; arrange?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | ({ node: "part"; set: ResRef; name: PartName }) & { amount?: never; arrange?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | ({ node: "text"; role: Role; slot: string; highlight?: string | null; 
 /**  Glyph layout, kinetics and finish (v1 primitive 2.1). */
-glyphs?: Glyphs }) & { amount?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; set?: never; shadow?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | ({ node: "shape"; source: ShapeSource; vector: VectorProps }) & { amount?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; use?: never; zoom?: never } | ({ node: "group" }) & { amount?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | {
+glyphs?: Glyphs }) & { amount?: never; arrange?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; set?: never; shadow?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | ({ node: "shape"; source: ShapeSource; vector: VectorProps }) & { amount?: never; arrange?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; use?: never; zoom?: never } | ({ node: "group"; 
+/**  The group's children laid out as a physical deck (v1 §2.4). */
+arrange?: Arrange | null }) & { amount?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | {
 	node: "camera",
 } & Camera | {
 	node: "light",
-} & Light | ({ node: "component"; use: Name; slots: { [key in string]: SlotValue }; dials: { [key in string]: number | null } }) & { amount?: never; border?: never; border_width?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; source?: never; vector?: never; zoom?: never } | {
+} & Light | ({ node: "component"; use: Name; slots: { [key in string]: SlotValue }; dials: { [key in string]: number | null } }) & { amount?: never; arrange?: never; border?: never; border_width?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; source?: never; vector?: never; zoom?: never } | {
 	node: "transition",
 } & Transition | ({ node: "fx"; fx: ShaderRef; amount?: number | null; 
 /**  Where the pass applies, split by the subject matte (default all). */
 on?: Region | null; 
 /**  The shader's `params[16]`. */
-params?: (number | null)[] }) & { border?: never; border_width?: never; dials?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | ({ node: "audio"; lane: Lane; media: MediaRef; gain_db?: number | null }) & { amount?: never; border?: never; border_width?: never; dials?: never; fx?: never; glyphs?: never; highlight?: never; image?: never; light?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | 
+params?: (number | null)[] }) & { arrange?: never; border?: never; border_width?: never; dials?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | ({ node: "audio"; lane: Lane; media: MediaRef; gain_db?: number | null }) & { amount?: never; arrange?: never; border?: never; border_width?: never; dials?: never; fx?: never; glyphs?: never; highlight?: never; image?: never; light?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | 
 /**
  *  A live, tracked crop of the source footage shown as a card (eye/mouth PIPs, a screen
  *  inside a CRT, a video page): `of` is the anchor whose tracked box it frames.
@@ -1781,7 +1813,7 @@ params?: (number | null)[] }) & { border?: never; border_width?: never; dials?: 
 /**  Corner radius in frame heights (0 = square; ≥ half the size = a circle). */
 radius?: number | null; border?: Token | null; 
 /**  Border width in frame heights. */
-border_width?: number | null }) & { amount?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; on?: never; params?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never };
+border_width?: number | null }) & { amount?: never; arrange?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; on?: never; params?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never };
 
 /**  A stable node id `<beat>.<role>[.<n>]` (00 invariant 5). */
 export type NodeId = string;

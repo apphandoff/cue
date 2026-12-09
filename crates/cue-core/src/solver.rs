@@ -2,7 +2,7 @@
 //! an output time. Pure, deterministic, frame-rate independent: state is a function of
 //! (IR, t, tracks), never of the previous frame (00 invariant 3, one graph two clocks).
 
-use cue_contracts::doc::node::{AnimProp, Dir, Rig};
+use cue_contracts::doc::node::{AnimProp, ArrangeKind, Dir, Rig};
 use cue_contracts::doc::values::Drift;
 use cue_contracts::time::Ticks;
 use cue_doc::ir::{IrBeat, IrEase, IrMotion, IrNode, IrPreset, IrValue};
@@ -118,6 +118,59 @@ pub fn to_scene(uv: [f64; 2], aspect: f64) -> [f64; 2] {
 pub struct Solver<'a> {
     pub lib: &'a Library,
     pub aspect: f64,
+}
+
+/// A dealt card at deal progress `p` (eased, may overshoot; `raw` is linear time, for fades):
+/// offsets on top of the card's own placement (v1 §2.4). Card sizes scale the deal, so a deck of
+/// small cards fans as tightly as a deck of big ones.
+#[allow(clippy::too_many_arguments)]
+fn deal(st: &mut NodeState, kind: ArrangeKind, i: u32, n: u32, spread: f64, p: f64, raw: f64, seed: u64) {
+    let c = f64::from(i) - f64::from(n.saturating_sub(1)) / 2.0;
+    let r = |k: u64| crate::noise::lattice(seed ^ k, 0);
+    let card = st.size.unwrap_or(0.3).max(0.02);
+    let k = card / 0.3;
+    match kind {
+        ArrangeKind::Fan => {
+            // the cards turn round a grip below the deck, never past a 110° hand
+            let step = (10.0 * spread).min(110.0 / f64::from(n.saturating_sub(1).max(1)));
+            let theta = (-c * step * p).to_radians();
+            let grip = card * 0.9;
+            st.pos[0] -= grip * theta.sin();
+            st.pos[1] += grip * (theta.cos() - 1.0);
+            st.rotation += theta.to_degrees();
+            st.tilt += 4.0 * p;
+        }
+        ArrangeKind::Cascade => {
+            // a staircase stepping right and back; each card drops in from above
+            let target = [c * 0.085 * spread * k, -c * 0.05 * spread * k];
+            st.pos[0] += target[0] * p;
+            st.pos[1] += target[1] * p + 0.35 * k * (1.0 - p);
+            st.spin += 16.0 * spread.min(1.5);
+            st.tilt += 8.0;
+            st.opacity *= (raw * 4.0).clamp(0.0, 1.0);
+        }
+        ArrangeKind::Tumble => {
+            // thrown from above the frame, turning in all three axes, settling slightly askew
+            let target = [c * 0.12 * spread * k + r(1) * 0.02 * k, r(2) * 0.03 * k];
+            let from = [target[0] + r(4) * 0.25, 1.25];
+            st.pos[0] += from[0] + (target[0] - from[0]) * p;
+            st.pos[1] += from[1] + (target[1] - from[1]) * p;
+            let (rot0, rot1) = (r(5) * 220.0, r(3) * 12.0);
+            st.rotation += rot0 + (rot1 - rot0) * p;
+            st.tilt += r(6) * 75.0 * (1.0 - p);
+            st.spin += r(7) * 110.0 * (1.0 - p);
+        }
+        ArrangeKind::Diorama => {
+            // layers from back (first) to front (last) drift against each other: a truck past
+            // a paper diorama, the front layers moving most and growing a little
+            let d = if n > 1 { f64::from(i) / f64::from(n - 1) - 0.5 } else { 0.0 };
+            let travel = 0.16 * spread;
+            let m = 2.0 * p - 1.0;
+            st.pos[0] += d * travel * m;
+            st.pos[1] += d * travel * 0.15 * m;
+            st.scale *= 1.0 + d * 0.08 * spread * p;
+        }
+    }
 }
 
 fn progress(t: Ticks, start: Ticks, dur: Ticks) -> f64 {
@@ -374,6 +427,14 @@ impl Solver<'_> {
                         st.moving = true;
                     }
                 }
+                IrMotion::Deal { kind, index, count, spread, ease, start, dur, seed } => {
+                    let p = self.eased(ease, t, *start, *dur);
+                    let raw = progress(t, *start, *dur);
+                    deal(&mut st, *kind, *index, *count, *spread, p, raw, *seed);
+                    if t >= *start && t < *start + *dur {
+                        st.moving = true;
+                    }
+                }
             }
         }
         if !st.visible {
@@ -599,6 +660,25 @@ impl Solver<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deal_fans_symmetrically_and_a_tumble_lands() {
+        let at = |kind, i, p| {
+            let mut st = NodeState { size: Some(0.3), ..NodeState::default() };
+            deal(&mut st, kind, i, 5, 1.0, p, p, 42);
+            st
+        };
+        // stacked before the deal, opened after it: the outer cards mirror each other
+        assert!(at(ArrangeKind::Fan, 0, 0.0).rotation.abs() < 1e-12);
+        let (l, r) = (at(ArrangeKind::Fan, 0, 1.0), at(ArrangeKind::Fan, 4, 1.0));
+        assert!((l.rotation + r.rotation).abs() < 1e-9 && l.rotation > 10.0);
+        assert!((l.pos[0] + r.pos[0]).abs() < 1e-9 && l.pos[0] < 0.0);
+        // a tumble starts above the frame and settles near the deck, slightly askew
+        let (a, b) = (at(ArrangeKind::Tumble, 2, 0.0), at(ArrangeKind::Tumble, 2, 1.0));
+        assert!(a.pos[1] > 1.0 && b.pos[1].abs() < 0.05 && b.rotation.abs() <= 12.0 && b.tilt.abs() < 1e-9);
+        // a cascade card is invisible until its drop begins
+        assert!(at(ArrangeKind::Cascade, 1, 0.0).opacity < 1e-9);
+    }
 
     #[test]
     fn a_plate_point_round_trips_pan_and_roll() {

@@ -641,11 +641,14 @@ impl R<'_, '_> {
                     }),
                 }
             }
-            NodeBody::Group => {
+            NodeBody::Group { arrange } => {
                 for c in &n.children {
                     if let Some(ch) = self.node(c, beat, authored, None) {
                         children.push(ch);
                     }
+                }
+                if let Some(a) = arrange {
+                    self.deal(at, a, authored, &mut children);
                 }
                 Some(IrKind::Group)
             }
@@ -892,6 +895,40 @@ impl R<'_, '_> {
                 );
                 None
             }
+        }
+    }
+
+    /// Deal a group's children as cards: each gets a `Deal` motion, in document order, a
+    /// stagger apart, and sits a hair in front of the card before it.
+    fn deal(&mut self, at: &NodeId, a: &cue_contracts::doc::node::Arrange, authored: bool, cards: &mut [IrNode]) {
+        let fps = self.fps;
+        let curve = match &a.curve {
+            Some(c) => self.curve(at, "curve", c.as_str(), authored),
+            None => self.curve(at, "curve", "snap-settle", false),
+        };
+        let Some(curve) = curve else { return };
+        let stagger = a.stagger.map_or(Ticks::from_secs_f64(0.06), |d| d.ticks(fps));
+        let count = cards.len() as u32;
+        for (i, c) in cards.iter_mut().enumerate() {
+            let i = i as u32;
+            // a diorama drifts the whole time it is on screen unless told otherwise
+            let dur = match (a.over, a.kind) {
+                (Some(d), _) => d.ticks(fps),
+                (None, cue_contracts::doc::node::ArrangeKind::Diorama) => c.span.end - c.span.start,
+                (None, _) => Ticks::from_secs_f64(0.7),
+            };
+            c.z += f64::from(i) * 0.002;
+            c.motions.push(IrMotion::Deal {
+                kind: a.kind,
+                index: i,
+                count,
+                spread: a.spread.unwrap_or(1.0),
+                ease: IrEase::Curve(curve.clone()),
+                start: c.span.start + Ticks(stagger.0 * i64::from(i)),
+                dur,
+                seed: seed(c.id.as_str(), "deal"),
+            });
+            c.hash = node_hash(c);
         }
     }
 

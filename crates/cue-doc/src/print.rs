@@ -460,7 +460,23 @@ pub fn node(n: &Node, indent: usize, out: &mut String) {
             }
             "shape"
         }
-        NodeBody::Group => "group",
+        NodeBody::Group { arrange } => {
+            if let Some(a) = arrange {
+                p.push(format!("arrange={}", q(&kebab(&a.kind))));
+                if let Some(v) = a.spread {
+                    p.push(format!("spread={}", num(v)));
+                }
+                for (k, d) in [("stagger", &a.stagger), ("over", &a.over)] {
+                    if let Some(d) = d {
+                        p.push(format!("{k}={}", q(&d.to_string())));
+                    }
+                }
+                if let Some(c) = &a.curve {
+                    p.push(format!("curve={}", q(c.as_str())));
+                }
+            }
+            "group"
+        }
         NodeBody::Camera(c) => {
             camera(c, &mut p);
             "camera"

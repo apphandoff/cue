@@ -5,6 +5,18 @@ change set: bump `cue-contracts`'s version, regenerate this folder (`cargo xtask
 update the golden fixtures, update every dependent crate, re-run every affected acceptance suite,
 and record it here and in `STATE.md`.
 
+## 1.7.0 — amendment: dealt groups (card fan, cascade, tumble, diorama)
+
+- `NodeBody::Group { arrange }` with `Arrange {kind, spread, stagger, over, curve}` and
+  `ArrangeKind` `fan | cascade | tumble | diorama`: `group "b04.deck" arrange="fan" spread=1.2
+  stagger="0.06s" over="0.7s" curve="snap-settle"` deals its children as cards in document
+  order, each on the named curve (a linear deal is `E_SLOP_LINEAR`), a stagger apart.
+- IR (not a schema): `IrMotion::Deal` per card; the solver adds the card's fan pivot, cascade
+  step, tumble throw or diorama parallax on top of its own placement.
+- Why: v1 §2.4 — hand-fanned photo cards, tumbling cards and 2.5D dioramas from one primitive.
+- Affected: `doc/node.rs`, generated `schema/` and `ts/`. Suites re-run: fast per-crate checks
+  and real-pixel smoke renders (`out/sheet-deal.png`).
+
 ## 1.6.0 — amendment: the craft runner and map masks
 
 - `craft::CraftJob` (`craft.job`), tagged by `tool`: `stroke`, `arrow`, `bracket`, `diagram`,

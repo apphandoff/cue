@@ -516,6 +516,17 @@
             "node": {
               "type": "string",
               "const": "group"
+            },
+            "arrange": {
+              "description": "The group's children laid out as a physical deck (v1 §2.4).",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Arrange"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -1195,6 +1206,84 @@
       "required": [
         "lo",
         "hi"
+      ]
+    },
+    "Arrange": {
+      "description": "A group's deal: `group \"b04.deck\" arrange=\"fan\" spread=1 stagger=\"0.06s\" over=\"0.7s\"\ncurve=\"snap-settle\"`. Every card's move runs on the named curve, so a deal is never linear.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ArrangeKind"
+        },
+        "spread": {
+          "description": "How far the deck opens (fan angle, cascade step, throw height, parallax travel), 0..3,\n1 when absent.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "stagger": {
+          "description": "Delay from one card to the next.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Dur"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "over": {
+          "description": "Each card's move.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Dur"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "curve": {
+          "description": "The library curve each card moves on.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    },
+    "ArrangeKind": {
+      "description": "How a group deals its children (v1 §2.4): each child is a card, dealt in document order.",
+      "oneOf": [
+        {
+          "description": "Hand-fanned: the cards open round a grip point below the deck.",
+          "type": "string",
+          "const": "fan"
+        },
+        {
+          "description": "A staircase stepping back in depth, each card landing after the last.",
+          "type": "string",
+          "const": "cascade"
+        },
+        {
+          "description": "Thrown cards: each falls in turning in 3D and settles at its own small angle.",
+          "type": "string",
+          "const": "tumble"
+        },
+        {
+          "description": "A 2.5D diorama: the cards are layers that drift against each other by depth.",
+          "type": "string",
+          "const": "diorama"
+        }
       ]
     },
     "Rig": {

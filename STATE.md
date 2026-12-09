@@ -102,6 +102,10 @@ updated: 2026-12-09 · by: Claude (Opus 5.5) · commit: see `git log -1`
 - `cue-harness/craft/`: geometry (hand-drawn strokes/arrows/brackets/diagrams, layered bar/stacked/line/area/radar charts → plain-path SVG), lab (staged-grade `.cube`, torn mask, gobos, tileable paper/grain/halftone/riso), `fit-curve` (library match or Nelder–Mead 1–2 cubic fit saved to `curves/`), sandboxed Python (`-I`, audit hooks: no net/subprocess/ctypes/writes outside `CUE_OUT`, timeout); `cue-craft <jobs.json>` bin · engine: `mask="@res:textures/x"` map mask, `shape size=` honoured + zone fit + title-safe; smoke `@res:` resolver + `CUE_LUT`; verified on both clips (`out/sheet-craft3.png`, `sheet-craft4.png`, `sheet-lab*.png`).
 - Gates: clippy `-D warnings` clean · `contracts --check` 54 match · lib tests contracts 26, core 31, doc 7, harness 13 green. Not yet: ImageGen adapter + Asset Gate (canvas Half 2), §2.4 fan/cascade/parallax. Next: those, then critic, hands, /reverse, app.
 
+## v1 dealt groups (§2.4 complete, contracts 1.7.0)
+- `group arrange="fan|cascade|tumble|diorama" spread stagger over curve` → per-card `IrMotion::Deal` (solver: fan pivot round a grip, cascade staircase + yaw, tumble 3D throw settling askew, diorama depth parallax); smoke-verified with live view cards on clip 2 (`out/sheet-deal.png`).
+- Gates: clippy `-D warnings` clean · `contracts --check` 54 match · lib tests contracts 26, doc 7, core solver 3 green. Next: ImageGen adapter + Asset Gate (canvas Half 2), then critic, hands, /reverse, app.
+
 ## working law
 Small targeted per-crate checks in the foreground (`cargo clippy -p <crate>`, `cargo test -p <crate> --lib`). Never chain slow multi-crate accept runs in one background call; never re-run closed phases.
 

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use cue_contracts::cfg::style::{FontSpec, Material, Optics};
 use cue_contracts::doc::node::{
-    AnimProp, Axis, Camera, Deform, Dir, Generator, GlyphFinish, GlyphPath, GlyphUnit, Lane, Light, MaskEdge,
+    AnimProp, ArrangeKind, Axis, Camera, Deform, Dir, Generator, GlyphFinish, GlyphPath, GlyphUnit, Lane, Light, MaskEdge,
     MaskKind, Orient, Region, TransitionKind, VectorProps,
 };
 use cue_contracts::doc::values::{Drift, Range, Shadow, Side};
@@ -183,6 +183,18 @@ pub enum IrMotion {
         start: Ticks,
         dur: Ticks,
     },
+    /// This node is card `index` of `count` in a dealt group (v1 §2.4): it moves from the deck
+    /// to its place in the deal on `ease` over `start..start + dur`.
+    Deal {
+        kind: ArrangeKind,
+        index: u32,
+        count: u32,
+        spread: f64,
+        ease: IrEase,
+        start: Ticks,
+        dur: Ticks,
+        seed: u64,
+    },
 }
 
 impl IrMotion {
@@ -195,7 +207,8 @@ impl IrMotion {
             | IrMotion::Hinge { start, dur, .. }
             | IrMotion::SnapToSocket { start, dur, .. }
             | IrMotion::MaskFill { start, dur, .. }
-            | IrMotion::SplitWipe { start, dur, .. } => Some(Span { start: *start, end: *start + *dur }),
+            | IrMotion::SplitWipe { start, dur, .. }
+            | IrMotion::Deal { start, dur, .. } => Some(Span { start: *start, end: *start + *dur }),
             IrMotion::Spring { start, spring, .. } => {
                 Some(Span { start: *start, end: *start + Ticks::from_secs_f64(spring.settle_time(0.001).min(10.0)) })
             }
