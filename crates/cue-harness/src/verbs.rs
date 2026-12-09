@@ -45,6 +45,9 @@ use crate::space::{Space, SpaceToml, space_id};
 use crate::storyboard::print_storyboard;
 use crate::templates::{Template, Templates, component_line, enabled};
 
+/// What re-applying the taste layers did to each patch.
+pub type PatchOutcomes = Vec<(cue_contracts::ids::PatchId, cue_doc::patch::PatchOutcome)>;
+
 /// The uniform envelope the executor handles.
 pub type Envelope = VerbResult<Value>;
 
@@ -188,12 +191,49 @@ impl Harness {
 
     /// Compile the space's scene (or `src`) against its records, template and resources.
     pub fn compile(&self, o: &Open, src: &str, records: &[BeatRecord]) -> Result<Ir, Diagnostics> {
-        let reg = self
-            .templates
-            .registry(&o.tpl, Some(&o.space.root))
-            .map_err(|e| Diagnostics(vec![cue_contracts::codes::Diagnostic::new(Code::NotEnabled, e.to_string())]))?;
+        self.compile_full(o, src, records).map(|(ir, _, _)| ir)
+    }
+
+    /// The taste layers of a space in precedence order (04 §6): the user's template layer, the
+    /// space layer, pending edits. Raw spaces have no template layer.
+    pub fn taste_layers(&self, o: &Open) -> Result<Vec<cue_contracts::doc::taste::TasteLayer>, HarnessError> {
+        let mut v = Vec::new();
+        if !o.tpl.is_raw() {
+            let home = self.spaces_root.parent().unwrap_or(&self.spaces_root);
+            let p = home.join("taste").join(format!("{}.kdl", o.tpl.style.header.template.id));
+            v.push(crate::taste::read_layer(&p).map_err(|e| HarnessError::Template(e.to_string()))?);
+        }
+        for f in ["taste/layer.kdl", "taste/pending.kdl"] {
+            v.push(crate::taste::read_layer(&o.space.path(f)).map_err(|e| HarnessError::Template(e.to_string()))?);
+        }
+        Ok(v)
+    }
+
+    /// Compile with every active taste patch re-applied (00 invariant 5: patches target stable
+    /// ids, so they survive regeneration). Returns the IR, the warnings and each patch's outcome.
+    pub fn compile_full(
+        &self,
+        o: &Open,
+        src: &str,
+        records: &[BeatRecord],
+    ) -> Result<(Ir, Diagnostics, PatchOutcomes), Diagnostics> {
+        let diag = |code: Code, m: String| Diagnostics(vec![cue_contracts::codes::Diagnostic::new(code, m)]);
+        let reg = self.templates.registry(&o.tpl, Some(&o.space.root)).map_err(|e| diag(Code::NotEnabled, e.to_string()))?;
+        let layers = self.taste_layers(o).map_err(|e| diag(Code::BadValue, e.to_string()))?;
+        let (src, outcomes) = if layers.iter().all(|l| l.patches.is_empty()) {
+            (src.to_owned(), vec![])
+        } else {
+            let p = cue_contracts::doc::scene::parse_scene(src);
+            let mut doc = match p.doc {
+                Some(d) if !p.diagnostics.has_errors() => d,
+                _ => return Err(p.diagnostics),
+            };
+            let refs: Vec<&cue_contracts::doc::taste::TasteLayer> = layers.iter().collect();
+            let out = cue_doc::patch::apply_patches(&mut doc, &refs);
+            (cue_doc::print::print_scene(&doc), out)
+        };
         let ctx = Ctx { lib: &self.library, style: &o.tpl.style, records, res: &o.res, registry: &reg };
-        DocCompiler::new().compile_src(src, &ctx, 0).map(|c| c.ir)
+        DocCompiler::new().compile_src(&src, &ctx, 0).map(|c| (c.ir, c.warnings, outcomes))
     }
 
     /// The media locator for rendering: footage and mattes from the index, part sets from the

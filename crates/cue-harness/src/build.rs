@@ -212,11 +212,9 @@ impl Harness {
         let ir0 = self.compile(o, &before, records).map_err(compile_error)?;
         f(&mut doc)?;
         let after = print_scene(&doc);
-        let reg = self.templates.registry(&o.tpl, Some(&o.space.root))?;
-        let ctx = cue_doc::resolve::Ctx { lib: &self.library, style: &o.tpl.style, records, res: &o.res, registry: &reg };
-        let c = cue_doc::compile::DocCompiler::new().compile_src(&after, &ctx, 0).map_err(compile_error)?;
+        let (ir1, warnings, _) = self.compile_full(o, &after, records).map_err(compile_error)?;
         o.space.commit_scene(&after)?;
-        Ok((before, after, ir0, c.ir, c.warnings))
+        Ok((before, after, ir0, ir1, warnings))
     }
 
     fn component_doc(&self, o: &Open, use_: &str) -> Result<ComponentDoc, VerbError> {

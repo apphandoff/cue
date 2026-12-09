@@ -181,6 +181,88 @@ fn p5_space_verbs_on_the_real_clip() {
     let e = hx.tune(&o, &mut engine, &call(26), &tbad).unwrap_err();
     assert_eq!(e.path.as_deref(), Some("/dials/x"), "{e:?}");
 
+    // ── taste: a pending patch, commit, re-applied by every compile ───────────────────────
+    use cue_contracts::doc::taste::{PatchStatus, PatchTarget};
+    use cue_contracts::traits::{LineageKind, Retarget, TasteStore};
+    use cue_harness::taste::{FileTaste, lineage, read_layer};
+    let current = Arc::new(std::sync::Mutex::new(records.clone()));
+    let cur = current.clone();
+    let taste = FileTaste::new(hx.spaces_root.clone(), Box::new(move |_| cur.lock().unwrap().clone()));
+    let sid = o.space.id().unwrap();
+    let patch = |pid: &str, target: &str, sets: &str| {
+        // parsed with a placeholder anchor, then cleared: add_pending captures the real one
+        let src = format!("patch \"{pid}\" scope=\"space\" {{\n    target \"{target}\"\n    anchor word=\"w0000\"\n{sets}}}\n");
+        let r = cue_contracts::doc::taste::parse_taste(&src);
+        assert!(!r.diagnostics.has_errors(), "{src}\n{:?}", r.diagnostics);
+        let mut p = r.doc.unwrap().patches.remove(0);
+        p.anchor_word = None;
+        p
+    };
+    let ir_before = hx.compile(&o, &o.space.read("scene.kdl").unwrap().unwrap(), &records).unwrap();
+    let off = |ir: &cue_doc::ir::Ir, id: &str| ir.nodes.iter().find(|n| n.id.as_str() == id).map(|n| (n.offset, n.size)).unwrap();
+    taste.add_pending(&sid, patch("p001", id.as_str(), "    set position.y=\"-0.05\"\n")).unwrap();
+    let pend = taste.pending(&sid).unwrap();
+    assert_eq!(pend.patches[0].anchor_word.as_ref(), records[5].words.first().map(|w| &w.id), "anchor word captured");
+    let (ir_t, _, outcomes) = hx.compile_full(&o, &o.space.read("scene.kdl").unwrap().unwrap(), &records).unwrap();
+    assert!(matches!(outcomes[0].1, cue_doc::patch::PatchOutcome::Applied { .. }), "{outcomes:?}");
+    let (o0, o1) = (off(&ir_before, id.as_str()), off(&ir_t, id.as_str()));
+    assert!((o1.0[1] - o0.0[1] + 0.05).abs() < 1e-9, "pending edits apply: {o0:?} -> {o1:?}");
+    let whys = std::collections::BTreeMap::from([(pend.patches[0].id.clone(), "keep labels off the treadmills".to_owned())]);
+    let (c, lines) = taste.commit(&sid, &whys).unwrap();
+    assert_eq!(c.as_str(), "c001");
+    assert!(lines[0].starts_with("Moved up a bit tape-label in beat 6"), "{lines:?}");
+    assert!(taste.pending(&sid).unwrap().patches.is_empty());
+    let layer = read_layer(&o.space.path("taste/layer.kdl")).unwrap();
+    assert_eq!(layer.patches[0].why.as_deref(), Some("keep labels off the treadmills"));
+    // a regeneration of the scene still carries the committed patch
+    let ir_r = hx.compile(&o, &o.space.read("scene.kdl").unwrap().unwrap(), &records).unwrap();
+    assert_eq!(off(&ir_r, id.as_str()), o1);
+
+    // later commits: one on a beat that merges away, one on a removed beat, an override
+    taste.add_pending(&sid, patch("p002", "b11.cam", "    set dial.amount=\"0.05\"\n")).unwrap();
+    taste.add_pending(&sid, patch("p003", "b09.cam", "    set curve=\"snap-settle\"\n")).unwrap();
+    taste.add_pending(&sid, patch("p004", id.as_str(), "    set position.y=\"-0.02\"\n")).unwrap();
+    taste.commit(&sid, &std::collections::BTreeMap::new()).unwrap();
+
+    // a re-index that splits b06, merges b11 into b10 and loses b09 (word ids never change)
+    let mut new = records.clone();
+    let i6 = new.iter().position(|r| r.beat.as_str() == "b06").unwrap();
+    let mut b06a = new[i6].clone();
+    let half = new[i6].words.len() / 2;
+    b06a.beat = cue_contracts::ids::BeatId::parse("b06a").unwrap();
+    b06a.words = new[i6].words.split_off(half);
+    new.insert(i6 + 1, b06a);
+    let i11 = new.iter().position(|r| r.beat.as_str() == "b11").unwrap();
+    let moved = new.remove(i11).words;
+    let i10 = new.iter().position(|r| r.beat.as_str() == "b10").unwrap();
+    new[i10].words.extend(moved);
+    new.retain(|r| r.beat.as_str() != "b09");
+    let lin = lineage(&records, &new);
+    let kind = |b: &str| lin.iter().find(|(x, _)| x.as_str() == b).map(|(_, k)| k.clone()).unwrap();
+    assert!(matches!(kind("b06"), LineageKind::Split { ref into } if into.len() == 2), "{:?}", kind("b06"));
+    assert!(matches!(kind("b11"), LineageKind::Merged { ref survivor } if survivor.as_str() == "b10"), "{:?}", kind("b11"));
+    assert_eq!(kind("b09"), LineageKind::Removed);
+    assert_eq!(kind("b10"), LineageKind::Boundaries);
+    assert_eq!(kind("b01"), LineageKind::Kept);
+    *current.lock().unwrap() = new;
+    let rt = taste.retarget(&sid, &lin).unwrap();
+    let got = |p: &str| rt.iter().find(|(x, _)| x.as_str() == p).map(|(_, r)| r.clone()).unwrap();
+    assert_eq!(got("p001"), Retarget::Overridden { by: cue_contracts::ids::PatchId::parse("p004").unwrap() }, "{rt:?}");
+    assert_eq!(got("p004"), Retarget::Unchanged, "its anchor word stayed in b06: {rt:?}");
+    assert_eq!(got("p002"), Retarget::Moved { to: cue_contracts::ids::NodeId::parse("b10.cam").unwrap() }, "{rt:?}");
+    assert!(matches!(got("p003"), Retarget::Orphaned { suggestion: Some(_) }), "{rt:?}");
+    let layer = read_layer(&o.space.path("taste/layer.kdl")).unwrap();
+    let p3 = layer.patches.iter().find(|p| p.id.as_str() == "p003").unwrap();
+    assert_eq!(p3.status, PatchStatus::Orphaned, "orphans are kept, never deleted");
+    taste.reattach(&sid, &p3.id, &cue_contracts::ids::BeatId::parse("b08").unwrap()).unwrap();
+    taste.drop_patch(&sid, &cue_contracts::ids::PatchId::parse("p002").unwrap()).unwrap();
+    let layer = read_layer(&o.space.path("taste/layer.kdl")).unwrap();
+    let st = |p: &str| layer.patches.iter().find(|x| x.id.as_str() == p).unwrap().clone();
+    assert_eq!((st("p003").status, st("p003").target), (PatchStatus::Active, PatchTarget::Node { node: cue_contracts::ids::NodeId::parse("b08.cam").unwrap() }));
+    assert_eq!(st("p002").status, PatchStatus::Dropped);
+    *current.lock().unwrap() = records.clone();
+    println!("P5_TASTE commit c001 + c002, lineage split/merge/remove/boundaries, retarget {rt:?}");
+
     // ── render{draft}: the whole reel through the shared export path ────────────────────
     let t = Instant::now();
     let ra: RenderArgs = args(serde_json::json!({ "mode": "draft" }));
