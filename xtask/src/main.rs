@@ -282,6 +282,41 @@ fn ts_check() -> (bool, String) {
     }
 }
 
+/// One P3 acceptance test (real models, `--ignored`), reported by its measurement line.
+/// Run one ignored P3 test; its detail is every output line carrying one of `tags` (a line
+/// saying BLOCKED reports what this machine could not verify).
+fn p3_test(name: &str, tags: &[&str]) -> (bool, String) {
+    let (ok, out) = run(cargo().args([
+        "test",
+        "--release",
+        "-p",
+        "cue-index",
+        "--test",
+        "p3",
+        name,
+        "--",
+        "--ignored",
+        "--nocapture",
+        "--exact",
+    ]));
+    let found: Vec<String> =
+        out.lines().filter(|l| tags.iter().any(|t| l.contains(t))).map(|l| l.trim().to_owned()).collect();
+    let line = (!found.is_empty()).then(|| found.join(" · "));
+    match (ok, line) {
+        (true, Some(l)) => (true, l),
+        (true, None) => (false, format!("{name} passed without its {} measurement", tags.join("/"))),
+        (false, l) => {
+            let why = out
+                .lines()
+                .find(|l| l.contains("panicked") || l.starts_with("error"))
+                .map(str::trim)
+                .unwrap_or("failed");
+            let next = out.lines().skip_while(|l| !l.contains("panicked")).nth(1).unwrap_or_default().trim();
+            (false, format!("{}{why} {next}", l.map(|l| format!("{l}; ")).unwrap_or_default()))
+        }
+    }
+}
+
 fn accept(phase: &str) -> bool {
     let started = Instant::now();
     let mut steps: Vec<Step> = Vec::new();
@@ -421,11 +456,47 @@ fn accept(phase: &str) -> bool {
                 (ok, out.lines().find(|l| l.contains("P2_SOAK")).unwrap_or("no measurement").trim().to_owned())
             });
             step("60 s export from a real 60 s clip with index records", &mut || {
-                (false, "not built yet: needs P3 cue-index for 60 s of real beats".into())
+                p3_test("p3_real_clip_export_from_real_beats", &["P3_EXPORT ", "P3_EXPORT_MATTE"])
+            });
+        }
+        "p3" => {
+            step("clippy -D warnings (cue-index)", &mut || {
+                let (ok, out) =
+                    run(cargo().args(["clippy", "-p", "cue-index", "--all-targets", "--", "-D", "warnings"]));
+                let n = out.lines().filter(|l| l.starts_with("error")).count();
+                (ok, if ok { "clean".into() } else { format!("{n} errors") })
+            });
+            step("cue-index unit tests (DSP, flow, plane store, segmentation, eyes parsing)", &mut || {
+                let (ok, out) = run(cargo().args(["test", "--release", "-p", "cue-index", "--lib", "--bins"]));
+                (ok, summarize_tests(&out))
+            });
+            step("first-run model download, sha256-verified", &mut || {
+                p3_test("p3_download_is_checksum_verified", &["P3_DOWNLOAD"])
+            });
+            step("Groq key pool against the real API (refused key retired; failover with the user's keys)", &mut || {
+                p3_test("p3_groq_pool_against_the_real_api", &["P3_GROQ_AUTH", "P3_GROQ_KEYS"])
+            });
+            step("word starts within ±2 frames (SAPI ground truth; Groq, or the on-device opt-in without a key)", &mut || {
+                p3_test("p3_alignment_within_two_frames", &["P3_ALIGN ", "P3_NOTE"])
+            });
+            step("full index of a real 60 s clip (cached): beats, anchors, eyes; lazy matte flicker ≤ 0.04", &mut || {
+                p3_test("p3_full_index_of_a_real_clip", &["P3_INDEX", "P3_MATTE"])
+            });
+            step("eyes providers answer a shot (the user's own sign-in / keys)", &mut || {
+                p3_test("p3_eyes_provider_answers_a_shot", &["P3_EYES"])
+            });
+            step("offline first run defers, then completes (8 s clip)", &mut || {
+                p3_test("p3_offline_first_run_defers_then_completes", &["P3_OFFLINE "])
+            });
+            step("killed cue-indexd resumes from its last finished stage (8 s clip, pipes drained)", &mut || {
+                p3_test("p3_killed_worker_resumes", &["P3_RESUME"])
+            });
+            step("60 s real-clip export from real beat records (the P2 gate)", &mut || {
+                p3_test("p3_real_clip_export_from_real_beats", &["P3_EXPORT ", "P3_EXPORT_MATTE"])
             });
         }
         other => {
-            let known = ["p3", "p4", "p5", "p6", "p7", "p8"];
+            let known = ["p4", "p5", "p6", "p7", "p8"];
             let msg = if known.contains(&other) {
                 format!("phase {other} has no acceptance suite yet: its crates are not built (see STATE.md)")
             } else {

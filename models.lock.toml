@@ -1,0 +1,118 @@
+# Every local model cue loads (00, local models and binaries): pinned by upstream commit,
+# exact byte size and sha256, primary URL then mirror. Downloaded on first use into
+# ~/.cue/models/<sha256>/<file>, verified, and never overwritten in place.
+#
+# Licenses marked non-shippable (GPL-3.0) run in development only and are swapped before
+# release (00): cue-contracts NON_SHIPPABLE_LICENSES.
+
+# ── stage 2: ASR, on-device opt-in only (CUE_ASR=local; Groq is the default) ─────────────
+[[model]]
+id       = "asr-whisper-turbo-encoder"
+version  = "3.1.0"
+stage    = "index.2"
+required = false
+bytes    = 439254
+sha256   = "67241dccb6b4023e3e56b87e89a44077577f84c4f6fe3f629e3447dd27eabb59"
+urls     = ["https://huggingface.co/onnx-community/whisper-large-v3-turbo/resolve/360ebcde2559d60bb474678be3c1de9ef347d01a/onnx/encoder_model.onnx",
+            "https://hf-mirror.com/onnx-community/whisper-large-v3-turbo/resolve/360ebcde2559d60bb474678be3c1de9ef347d01a/onnx/encoder_model.onnx"]
+license  = "MIT"
+
+[[model]]
+id       = "asr-whisper-turbo-encoder-data"
+version  = "3.1.0"
+stage    = "index.2"
+required = false
+bytes    = 2547875840
+sha256   = "c87f74d17ea85478cd563a614215868eff35a8a7ec4ff692d1edd49413f56f86"
+urls     = ["https://huggingface.co/onnx-community/whisper-large-v3-turbo/resolve/360ebcde2559d60bb474678be3c1de9ef347d01a/onnx/encoder_model.onnx_data",
+            "https://hf-mirror.com/onnx-community/whisper-large-v3-turbo/resolve/360ebcde2559d60bb474678be3c1de9ef347d01a/onnx/encoder_model.onnx_data"]
+license  = "MIT"
+
+[[model]]
+id       = "asr-whisper-turbo-decoder"
+version  = "3.1.0"
+stage    = "index.2"
+required = false
+bytes    = 688031263
+sha256   = "7f4f078c567a125f91f1fa907a340c82acb74bbb870f6c69068902dbd0984060"
+urls     = ["https://huggingface.co/onnx-community/whisper-large-v3-turbo/resolve/360ebcde2559d60bb474678be3c1de9ef347d01a/onnx/decoder_model_merged.onnx",
+            "https://hf-mirror.com/onnx-community/whisper-large-v3-turbo/resolve/360ebcde2559d60bb474678be3c1de9ef347d01a/onnx/decoder_model_merged.onnx"]
+license  = "MIT"
+
+[[model]]
+id       = "asr-whisper-tokenizer"
+version  = "3.1.0"
+stage    = "index.2"
+required = false
+bytes    = 2480617
+sha256   = "6d8cbd7cd0d8d5815e478dac67b85a26bbe77c1f5e0c6d76d1ce2abc0e5f21ca"
+urls     = ["https://huggingface.co/onnx-community/whisper-large-v3-turbo/resolve/360ebcde2559d60bb474678be3c1de9ef347d01a/tokenizer.json",
+            "https://hf-mirror.com/onnx-community/whisper-large-v3-turbo/resolve/360ebcde2559d60bb474678be3c1de9ef347d01a/tokenizer.json"]
+license  = "MIT"
+
+# ── stage 3: forced alignment for the on-device opt-in, wav2vec2 character CTC ─────────────
+[[model]]
+id       = "align-wav2vec2"
+version  = "1.0.0"
+stage    = "index.3"
+required = false
+bytes    = 377887594
+sha256   = "e46614273f03ff4b87923a965e417fa72004825522cb007c9c25633b8475490d"
+urls     = ["https://huggingface.co/Xenova/wav2vec2-base-960h/resolve/a19f851b3d42865797e410752b4c570c871e4825/onnx/model.onnx",
+            "https://hf-mirror.com/Xenova/wav2vec2-base-960h/resolve/a19f851b3d42865797e410752b4c570c871e4825/onnx/model.onnx"]
+license  = "Apache-2.0"
+
+[[model]]
+id       = "align-wav2vec2-vocab"
+version  = "1.0.0"
+stage    = "index.3"
+required = false
+bytes    = 358
+sha256   = "4178db26b3c7570f6a47f14ac6a1c7b32950b8c2800fb097287e53776934f1c5"
+urls     = ["https://huggingface.co/Xenova/wav2vec2-base-960h/resolve/a19f851b3d42865797e410752b4c570c871e4825/vocab.json",
+            "https://hf-mirror.com/Xenova/wav2vec2-base-960h/resolve/a19f851b3d42865797e410752b4c570c871e4825/vocab.json"]
+license  = "Apache-2.0"
+
+# ── stage 6: person + geometry (matte-rvm runs lazily, per chunk, only where a beat needs it) ─
+[[model]]
+id       = "matte-rvm"
+version  = "1.0.0"
+stage    = "index.6"
+required = true
+bytes    = 14975696
+sha256   = "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828"
+urls     = ["https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx"]
+license  = "GPL-3.0"
+
+[[model]]
+id       = "depth-anything-v2-small"
+version  = "2.0.0"
+stage    = "index.6"
+required = true
+bytes    = 99060839
+sha256   = "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c"
+urls     = ["https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx",
+            "https://hf-mirror.com/onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx"]
+license  = "Apache-2.0"
+
+[[model]]
+id       = "face-yunet"
+version  = "2023.3.0"
+stage    = "index.6"
+required = true
+bytes    = 232589
+sha256   = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
+urls     = ["https://huggingface.co/opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/face_detection_yunet_2023mar.onnx",
+            "https://hf-mirror.com/opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/face_detection_yunet_2023mar.onnx"]
+license  = "MIT"
+
+[[model]]
+id       = "pose-mediapipe"
+version  = "2023.3.0"
+stage    = "index.6"
+required = true
+bytes    = 5557238
+sha256   = "9d89c599319a18fb7d2e28451a883476164543182bafca5f09eb2cf767ed2f3f"
+urls     = ["https://huggingface.co/opencv/pose_estimation_mediapipe/resolve/8cd55743af63a8578effaf144a68cb58f6450fe9/pose_estimation_mediapipe_2023mar.onnx",
+            "https://hf-mirror.com/opencv/pose_estimation_mediapipe/resolve/8cd55743af63a8578effaf144a68cb58f6450fe9/pose_estimation_mediapipe_2023mar.onnx"]
+license  = "Apache-2.0"
