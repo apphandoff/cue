@@ -35,10 +35,37 @@ pub fn picture(path: &Path, kind: ResKind) -> Result<RgbaImage, ResErr> {
     if path.is_dir() {
         return dir_picture(path, kind);
     }
+    if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("svg")) {
+        return svg_picture(path);
+    }
     match kind {
         ResKind::Broll => video_frame(path),
         _ => Ok(image::open(path).map_err(|e| storage(path, e))?.to_rgba8()),
     }
+}
+
+/// Line art (`illustrations/*.svg`): parsed and refused here when malformed, so a broken
+/// illustration fails the import instead of a render; its picture is the drawing in ink on
+/// white, 512 px on the frame-height scale the engine uses.
+fn svg_picture(path: &Path) -> Result<RgbaImage, ResErr> {
+    let src = std::fs::read_to_string(path).map_err(|e| storage(path, e))?;
+    let art = cue_core::kit::parse_svg(&src).map_err(|e| storage(path, e))?;
+    let v = cue_contracts::doc::node::VectorProps { width: Some(3.0), ..Default::default() };
+    let p = cue_core::kit::import_shape(&art, &v, false, true, (0.0, 1.0), 0.0, 512.0);
+    let (w, h) = (p.raster.w, p.raster.h);
+    // premultiplied white coverage → black ink over opaque white paper
+    let px: Vec<u8> = p
+        .raster
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|c| {
+            let v = 255 - c[3];
+            [v, v, v, 255]
+        })
+        .collect();
+    RgbaImage::from_raw(w, h, px).ok_or_else(|| storage(path, "raster size mismatch"))
 }
 
 fn dir_picture(dir: &Path, kind: ResKind) -> Result<RgbaImage, ResErr> {

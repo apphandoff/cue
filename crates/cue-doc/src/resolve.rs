@@ -10,6 +10,7 @@ use cue_contracts::doc::component::{ComponentDoc, DialDefault, DialKind, Origin,
 use cue_contracts::doc::expr::{Expr, ExprEnv, looks_like_expr};
 use cue_contracts::doc::node::{
     IdMode, ImageRef, LightKind, MotionKind, Motive, Node, NodeBody, RigVerb, ShapeSource, SlotValue, parse_node,
+    parse_offset,
 };
 use cue_contracts::doc::parts::PartSet;
 use cue_contracts::doc::scene::{SceneDoc, TemplatePin};
@@ -852,7 +853,18 @@ impl R<'_, '_> {
             Some((key, spec)) => {
                 let font = FontSpec::parse(&spec).ok();
                 let fallbacks = self.style().header.type_.fallbacks.get(&key).cloned().unwrap_or_default();
-                font.map(|font| IrKind::Text { role: role.to_owned(), font, fallbacks, text, highlight, kit })
+                // a highlight is set in the template's keyword role, at the low end of its scale
+                let accent = highlight.as_ref().and_then(|_| {
+                    let ty = &self.style().header.type_;
+                    let kw = ty.keyword.as_ref()?;
+                    let spec = ty.roles.get(&kw.role)?;
+                    Some(crate::ir::TextAccent {
+                        font: FontSpec::parse(spec).ok()?,
+                        fallbacks: ty.fallbacks.get(&kw.role).cloned().unwrap_or_default(),
+                        scale: kw.scale[0].clamp(1.0, 3.0),
+                    })
+                });
+                font.map(|font| IrKind::Text { role: role.to_owned(), font, fallbacks, text, highlight, accent, kit })
             }
             None => {
                 let names: Vec<String> = self.style().header.type_.roles.keys().map(ToString::to_string).collect();
@@ -892,7 +904,8 @@ impl R<'_, '_> {
             Body::Text { role: r, text, kit } => self.text_kind(&at, r, text, None, kit)?,
             Body::Image { res, shadow } => {
                 let Ok(rr) = ResRef::parse(&res) else {
-                    self.diags.push(d(Code::BadValue, &at, format!("{res:?} is not a resource (@res:…)")).path("slots"));
+                    self.diags
+                        .push(d(Code::BadValue, &at, format!("{res:?} is not a resource (@res:…)")).path("slots"));
                     return None;
                 };
                 let image = self.image(&at, &ImageRef::Res { res: rr })?;
@@ -912,9 +925,14 @@ impl R<'_, '_> {
         let mut motions = Vec::new();
         for m in p.motions {
             motions.push(match m {
-                Mo::Anim { prop, from, to, curve, at: a, dur: d } => {
-                    IrMotion::Animate { prop, from, to, ease: IrEase::Curve(curve.to_owned()), start: t(a), dur: dur(d) }
-                }
+                Mo::Anim { prop, from, to, curve, at: a, dur: d } => IrMotion::Animate {
+                    prop,
+                    from,
+                    to,
+                    ease: IrEase::Curve(curve.to_owned()),
+                    start: t(a),
+                    dur: dur(d),
+                },
                 Mo::Steady { prop, from, to, at: a, dur: d } => IrMotion::Animate {
                     prop,
                     from: Some(IrValue::Num(from)),
@@ -924,9 +942,7 @@ impl R<'_, '_> {
                     dur: dur(d),
                 },
                 Mo::Spring { prop, to, spring, at: a } => match self.cx.lib.springs.get(spring) {
-                    Some(s) => {
-                        IrMotion::Spring { prop, to: IrValue::Num(to), spring: *s, velocity: 0.0, start: t(a) }
-                    }
+                    Some(s) => IrMotion::Spring { prop, to: IrValue::Num(to), spring: *s, velocity: 0.0, start: t(a) },
                     None => {
                         self.diags.push(d(Code::BadValue, &at, format!("spring `{spring}` is not in the library")));
                         continue;
@@ -1204,6 +1220,15 @@ impl R<'_, '_> {
                 };
                 let mut node = substitute(&layer, &env, Some(&kind));
                 node.set_name(kind.as_str());
+                // `anchor="primary"`: the layer follows wherever the instance was placed
+                let inst_anchor = n.place.anchor.as_ref().map_or("frame.center", |a| a.as_str()).to_owned();
+                for e in node.entries_mut().iter_mut() {
+                    if e.name().is_some_and(|k| k.value() == "anchor")
+                        && matches!(e.value(), KdlValue::String(a) if a == "primary")
+                    {
+                        e.set_value(inst_anchor.clone());
+                    }
+                }
                 let entries = node.entries_mut();
                 entries.retain(|e| e.name().is_some());
                 entries.insert(0, KdlEntry::new(child_id.clone()));
@@ -1315,6 +1340,14 @@ fn substitute(n: &KdlNode, env: &Env<'_>, _kind: Option<&str>) -> KdlNode {
     for e in out.entries_mut().iter_mut() {
         let key = e.name().map(|k| k.value().to_owned());
         let KdlValue::String(s) = e.value().clone() else { continue };
+        // an offset binds per axis and prints signed, as the scene grammar wants
+        if key.as_deref() == Some("offset") && parse_offset(&s).is_err() {
+            let v: Vec<f64> = s.split(',').filter_map(|h| Expr::parse(h.trim()).ok()?.eval(env).ok()).collect();
+            if let [x, y] = v[..] {
+                e.set_value(format!("{x:+.4},{y:+.4}"));
+            }
+            continue;
+        }
         if !looks_like_expr(&s) {
             continue;
         }
@@ -1376,7 +1409,8 @@ pub fn resolve(
     let fps = doc.header.fps;
     let cut = CutPlan::compile(cx.records, doc.timeline.cut.as_ref(), fps);
     let raw = matches!(doc.header.template, TemplatePin::Raw);
-    let mut r = R { cx, doc, cut, raw, fps, diags: Diagnostics::default(), instance_cameras: BTreeMap::new(), kit_out: None };
+    let mut r =
+        R { cx, doc, cut, raw, fps, diags: Diagnostics::default(), instance_cameras: BTreeMap::new(), kit_out: None };
 
     // template pin must match the style the space has
     if let TemplatePin::Template { id, version } = &doc.header.template {

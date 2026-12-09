@@ -1,0 +1,19 @@
+component "behind-word" version=1 {
+    effect category="emphasis" use-when="the one word the whole sentence leans on, set huge behind the speaker's head"
+    slots {
+        word kind="text"
+        caption kind="text" optional=#true
+    }
+    anchors primary="subject.head" allow="subject.chest" "frame.center"
+    sides "behind"
+    dials {
+        size range="0.6..1.4" default=1.0
+        tone kind="token" default="ink"
+        lift range="-0.2..0.2" default=0.04
+    }
+    looks "glide" "depth" "signature" "molten-edge"
+    speed default="default"
+
+    layer "word" text role="serif-accent" slot="slot.word" side="behind" anchor="primary" offset="0,dial.lift" size="dial.size*0.2" tint="dial.tone" in="rack-focus" out="fade"
+    layer "caption" text role="caption" slot="slot.caption" side="front" anchor="frame.center" offset="+0.00,-0.22" size=0.034 in="float" out="fade"
+}

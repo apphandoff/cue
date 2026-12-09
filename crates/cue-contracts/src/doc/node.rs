@@ -1431,7 +1431,13 @@ pub fn parse_node(
             }
         }
         if r.has("anchor") {
-            place.anchor = r.parsed(cx, "anchor", Code::BadValue, Anchor::parse);
+            // a component layer may follow its instance's anchor (07 §1 `anchor=primary`): bound
+            // at instantiation, so the layer itself carries none here
+            if mode == IdMode::Layer && matches!(r.node.get("anchor"), Some(KdlValue::String(a)) if a == "primary") {
+                let _ = r.str(cx, "anchor");
+            } else {
+                place.anchor = r.parsed(cx, "anchor", Code::BadValue, Anchor::parse);
+            }
         }
         if r.has("zone") {
             // `zone="best"` is sugar for anchor="zone:best"
@@ -1461,13 +1467,53 @@ pub fn parse_node(
         place.follow_rotation = r.bool(cx, "follow-rotation").unwrap_or(false);
         if r.has("offset") {
             let p = cx.node_pos(n);
-            if let Some(o) = r.str(cx, "offset") {
-                place.offset = parse_offset(&o)
-                    .map_err(|e| {
-                        let code = if e.starts_with("unsigned") { Code::SlopRawCoord } else { Code::BadValue };
-                        cx.emit(Diagnostic::new(code, e).at(at.clone()).path("offset").pos(Some(p)));
-                    })
-                    .ok();
+            let raw = match r.raw("offset") {
+                Some(KdlValue::String(o)) => Some(o.clone()),
+                Some(other) => {
+                    cx.emit(
+                        Diagnostic::new(Code::BadValue, format!("offset is \"+dx,+dy\", got {}", show(other)))
+                            .at(at.clone())
+                            .path("offset")
+                            .pos(Some(p)),
+                    );
+                    None
+                }
+                None => None,
+            };
+            if let Some(o) = raw {
+                // inside a component each half may be an expression (`"+0.00,-0.12-i*0.06"`,
+                // `"+0.00,dial.lift"`): checked here, bound at instantiation
+                let halves: Vec<&str> = o.split(',').map(str::trim).collect();
+                let exprs = cx.symbols.clone().filter(|_| halves.len() == 2 && parse_offset(&o).is_err()).map(|syms| {
+                    halves
+                        .iter()
+                        .map(|h| {
+                            let e = crate::doc::expr::Expr::parse(h).map_err(|e| e.to_string())?;
+                            let (mut sl, mut di) = (Vec::new(), Vec::new());
+                            e.symbols(&mut sl, &mut di);
+                            match (
+                                sl.iter().find(|n| !syms.slots.contains(n)),
+                                di.iter().find(|n| !syms.dials.contains(n)),
+                            ) {
+                                (Some(n), _) => Err(format!("slot `{n}` is not declared")),
+                                (_, Some(n)) => Err(format!("dial `{n}` is not declared")),
+                                _ => Ok(()),
+                            }
+                        })
+                        .collect::<Result<Vec<()>, String>>()
+                });
+                if let Some(checked) = exprs {
+                    if let Err(e) = checked {
+                        cx.emit(Diagnostic::new(Code::Expr, e).at(at.clone()).path("offset").pos(Some(p)));
+                    }
+                } else {
+                    place.offset = parse_offset(&o)
+                        .map_err(|e| {
+                            let code = if e.starts_with("unsigned") { Code::SlopRawCoord } else { Code::BadValue };
+                            cx.emit(Diagnostic::new(code, e).at(at.clone()).path("offset").pos(Some(p)));
+                        })
+                        .ok();
+                }
             }
         }
         style.look = if r.has("look") { name_prop(cx, &mut r, "look") } else { None };

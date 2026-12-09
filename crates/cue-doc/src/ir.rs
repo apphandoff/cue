@@ -64,6 +64,14 @@ pub struct ResolvedRes {
     pub alpha: bool,
 }
 
+/// The font a text node's highlighted words are set in, and their size relative to the line.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextAccent {
+    pub font: FontSpec,
+    pub fallbacks: Vec<String>,
+    pub scale: f64,
+}
+
 /// A resolved easing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum IrEase {
@@ -235,6 +243,9 @@ pub enum IrKind {
         fallbacks: Vec<String>,
         text: String,
         highlight: Option<String>,
+        /// The keyword role the highlight is set in (`[type].keyword`), when there is one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        accent: Option<TextAccent>,
         /// Engine-native text behaviour of a kit primitive (odometer roll, typing cursor).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kit: Option<TextKit>,

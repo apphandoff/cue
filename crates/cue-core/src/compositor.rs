@@ -9,11 +9,11 @@ use std::path::Path;
 use bytemuck::{Pod, Zeroable};
 use cue_contracts::cfg::style::{Material, TextureKind};
 use cue_contracts::codes::Diagnostic;
+use cue_contracts::doc::node::{Axis, MaskEdge};
 use cue_contracts::doc::values::Side;
 use cue_contracts::ids::{ContentHash, MediaRef, ResRef};
 use cue_contracts::media::{BusKind, CpuFrame, FrameDesc, PixelFormat};
 use cue_contracts::time::Ticks;
-use cue_contracts::doc::node::{Axis, MaskEdge};
 use cue_doc::ir::{Ir, IrBeat, IrFill, IrKind, IrMotion, IrNode, KitDraw, Rgba, TextKit};
 use cue_doc::library::{Library, LightPreset};
 
@@ -22,6 +22,9 @@ use crate::gpu::{BufKey, BufLease, Gpu, GpuError, GpuPool, Lease, PoolKey};
 use crate::raster;
 use crate::solver::{CameraState, DEPTH_WARP, NodeState, Solver, Tracks, camera_distance};
 use crate::tiles::{FrameKey, InputIdentity, TileCache, TileFormat, frame_key};
+
+/// The title-safe width a text block wraps within, as a fraction of the frame width.
+const SAFE_W: f64 = 0.84;
 
 /// Footage, mattes and part textures: provided by `cue-media` and `cue-index`. Every media has
 /// an identity (`InputIdentity`) so the tile cache can key frames by their inputs.
@@ -207,6 +210,8 @@ pub struct Engine {
     rasters: HashMap<ContentHash, (ContentHash, u32, u32)>,
     /// Where a kit raster's card sits around its node (centre, size in frame heights), by key.
     placed: HashMap<ContentHash, ([f64; 2], [f64; 2])>,
+    /// Parsed illustrations by content hash (`shape import=`).
+    vectors: HashMap<ContentHash, std::sync::Arc<crate::kit::VectorArt>>,
     card_pipe: wgpu::RenderPipeline,
     glue_pipe: wgpu::RenderPipeline,
     nv12_pipe: wgpu::ComputePipeline,
@@ -577,6 +582,7 @@ impl Engine {
             fonts,
             rasters: HashMap::new(),
             placed: HashMap::new(),
+            vectors: HashMap::new(),
             card_pipe,
             glue_pipe,
             nv12_pipe,
@@ -1021,7 +1027,9 @@ impl Engine {
                             let key = ContentHash::of(
                                 format!("odometer|{text}|{from}|{turns}|{}|{px}|{reveal}", font.family).as_bytes(),
                             );
-                            let r = move || crate::kit::odometer(text, from, reveal, *turns, &mut |c| shaped.get(c).cloned());
+                            let r = move || {
+                                crate::kit::odometer(text, from, reveal, *turns, &mut |c| shaped.get(c).cloned())
+                            };
                             (key, Box::new(r) as Box<dyn FnOnce() -> raster::Raster>)
                         }
                         TextKit::Cursor { select, typed } => {
@@ -1034,7 +1042,8 @@ impl Engine {
                                         if s.is_empty() {
                                             return Ok(0.0);
                                         }
-                                        shape_line(&self.fonts, font, fallbacks, s, px, id).map(|(l, _)| f64::from(l.width))
+                                        shape_line(&self.fonts, font, fallbacks, s, px, id)
+                                            .map(|(l, _)| f64::from(l.width))
                                     };
                                     let a = width(&text[..i]).map_err(|d| EngineError::Text(d.to_string()))?;
                                     let b = width(&text[..i + l]).map_err(|d| EngineError::Text(d.to_string()))?;
@@ -1104,6 +1113,49 @@ impl Engine {
                         ..base
                     });
                 }
+                IrKind::Shape { generator: None, import: Some(r), stroke, fill, vector, .. } => {
+                    let fpx = f64::from(h);
+                    // line art draws itself on: `reveal` is the drawn fraction of the trim window
+                    let rv = (st.reveal.clamp(0.0, 1.0) * 1024.0).round() / 1024.0;
+                    let tr = (st.trim.0, st.trim.0 + (st.trim.1 - st.trim.0) * rv);
+                    let key = ContentHash::of(
+                        format!(
+                            "import|{}|{vector:?}|{}|{}|{:.4}|{:.4}|{:.4}|{h}",
+                            r.hash.as_str(),
+                            fill.is_some(),
+                            stroke.is_some(),
+                            tr.0,
+                            tr.1,
+                            st.dash_offset
+                        )
+                        .as_bytes(),
+                    );
+                    let art = match self.vectors.get(&r.hash) {
+                        Some(a) => a.clone(),
+                        None => {
+                            let src = std::fs::read_to_string(&r.path)
+                                .map_err(|e| EngineError::Asset(format!("{}: {e}", r.path)))?;
+                            let a = std::sync::Arc::new(
+                                crate::kit::parse_svg(&src)
+                                    .map_err(|e| EngineError::Asset(format!("{}: {e}", r.path)))?,
+                            );
+                            self.vectors.insert(r.hash.clone(), a.clone());
+                            a
+                        }
+                    };
+                    let (has_fill, has_stroke) = (fill.is_some(), stroke.is_some() || fill.is_none());
+                    let (hash, c, s) = self.placed_cached(key, || {
+                        crate::kit::import_shape(&art, vector, has_fill, has_stroke, tr, st.dash_offset, fpx)
+                    });
+                    draws.push(CardDraw {
+                        tex: Tex::Cached(hash),
+                        center: placed_center(&st, c, n.z),
+                        size: [s[0] * st.scale, s[1] * st.scale],
+                        premult: true,
+                        tint: stroke.or(*fill).or(n.tint),
+                        ..base
+                    });
+                }
                 IrKind::Kit(kd) => {
                     let fpx = f64::from(h);
                     let lt = (t - n.span.start).as_secs_f64();
@@ -1158,36 +1210,95 @@ impl Engine {
                         ..base
                     });
                 }
-                IrKind::Text { font, fallbacks, text, .. } => {
+                IrKind::Text { font, fallbacks, text, highlight, accent, .. } => {
+                    use crate::textblock::{self as tb, Part};
                     let size = st.size.unwrap_or(0.045);
                     let px = (size * f64::from(h)).max(4.0) as f32;
-                    let (line, warns) = shape_line(&self.fonts, font, fallbacks, text, px, n.id.as_str())
-                        .map_err(|d| EngineError::Text(d.to_string()))?;
-                    warnings.extend(warns);
-                    let key = ContentHash::of(
-                        format!("text|{text}|{}|{:?}|{px}|{:.3}|{h}", font.family, font.weight, st.reveal).as_bytes(),
-                    );
-                    let (hash, rw, rh) =
-                        self.raster_cached(key.clone(), || raster::text(&line, st.reveal, raster::TextLayer::Type));
-                    let k = 1.0 / f64::from(h);
-                    let size = [f64::from(rw) * k * st.scale, f64::from(rh) * k * st.scale];
-                    let colour = raster::has_colour(&line).then(|| {
-                        let ck = ContentHash::of(format!("{key}|colour").as_bytes());
-                        self.raster_cached(ck, || raster::text(&line, st.reveal, raster::TextLayer::Colour)).0
+                    // wrap against the title-safe width at the node's rest scale, so line breaks
+                    // never jump while an in/out preset animates the scale (07 §3 clamping)
+                    let rest = n.scale.max(0.05);
+                    let safe_w = aspect * SAFE_W;
+                    let max_w = (safe_w / rest * f64::from(h)) as f32;
+                    let max_lines = if matches!(n.side, Some(Side::Behind)) { 2 } else { 3 };
+                    let acc = accent.as_ref().map(|a| tb::Accent {
+                        font: &a.font,
+                        fallbacks: &a.fallbacks,
+                        scale: a.scale as f32,
                     });
+                    let spec = tb::Spec {
+                        font,
+                        fallbacks,
+                        text,
+                        highlight: highlight.as_deref(),
+                        accent: acc,
+                        size_px: px,
+                        max_w,
+                        max_lines,
+                        node: n.id.as_str(),
+                    };
+                    let (block, warns) =
+                        tb::layout(&self.fonts, &spec).map_err(|d| EngineError::Text(d.to_string()))?;
+                    warnings.extend(warns);
+                    let reveal = (st.reveal * 4096.0).round() / 4096.0;
+                    let key = format!(
+                        "block|{text}|{highlight:?}|{:?}|{:?}|{:?}|{px}|{max_w:.1}|{max_lines}|{reveal}|{h}",
+                        font,
+                        fallbacks,
+                        accent.as_ref().map(|a| (&a.font, a.scale))
+                    );
+                    let k = 1.0 / f64::from(h);
+                    let mut card = |part: Part, layer: raster::TextLayer, tag: &str| {
+                        let ck = ContentHash::of(format!("{key}|{tag}").as_bytes());
+                        let b = &block;
+                        self.raster_cached(ck, move || tb::raster(b, part, layer, reveal))
+                    };
+                    let (hash, rw, rh) = card(Part::Base, raster::TextLayer::Type, "base");
+                    let size = [f64::from(rw) * k * st.scale, f64::from(rh) * k * st.scale];
+                    // the block stays inside the title-safe width (it may bleed only when it
+                    // could not shrink to fit, which the safe-area check then reports)
+                    let half = (safe_w - size[0]).max(0.0) / 2.0;
+                    let center = [st.pos[0].clamp(-half, half), st.pos[1], n.z];
+                    let hl = block.has_hl.then(|| card(Part::Highlight, raster::TextLayer::Type, "hl").0);
+                    let colour = tb::has_colour(&block, Part::Base)
+                        .then(|| card(Part::Base, raster::TextLayer::Colour, "colour").0);
+                    let behind = matches!(n.side, Some(Side::Behind));
+                    if !behind {
+                        // a soft shadow under type that sits over footage keeps it legible on a
+                        // busy background without a box (the palette's shadow token)
+                        for (t, tag) in std::iter::once((hash.clone(), "base")).chain(hl.clone().map(|x| (x, "hl"))) {
+                            draws.push(CardDraw {
+                                tex: Tex::Cached(t),
+                                center: [center[0] + 0.0015, center[1] - 0.003, n.z - 0.001],
+                                size,
+                                shadow: true,
+                                blur: 0.18,
+                                premult: true,
+                                order: (n.z - 0.001, format!("{}~shadow~{tag}", n.id)),
+                                material: None,
+                                tint: None,
+                                light: None,
+                                glow: 0.0,
+                                boil: 0.0,
+                                ..base.clone()
+                            });
+                        }
+                    }
                     let ty = CardDraw {
                         tex: Tex::Cached(hash),
+                        center,
                         size,
                         premult: true,
                         tint: n.tint.or_else(|| palette("ink")),
                         light: None,
                         ..base
                     };
-                    // emoji keep their own colours: an untinted card exactly over the type (a
-                    // template material still remaps them, so the palette lock holds); equal
-                    // order keys keep insertion order, so it draws after the type
-                    let co = colour.map(|chash| CardDraw { tex: Tex::Cached(chash), tint: None, ..ty.clone() });
+                    // highlight and emoji layers share the block's size and origin: equal order
+                    // keys keep insertion order, so they draw over the base type
+                    let hlc =
+                        hl.map(|t| CardDraw { tex: Tex::Cached(t), tint: palette("accent").or(ty.tint), ..ty.clone() });
+                    let co = colour.map(|t| CardDraw { tex: Tex::Cached(t), tint: None, ..ty.clone() });
                     draws.push(ty);
+                    draws.extend(hlc);
                     draws.extend(co);
                 }
                 IrKind::Shape { generator: Some((g, dials)), stroke, fill, vector, .. } => {
@@ -1292,10 +1403,8 @@ impl Engine {
                         center[1] += v[1] - rv[1];
                     }
                     if st.snap != 0.0 {
-                        let d = [
-                            (st.snap_to[0] - st.snap_from[0]) * size[0],
-                            -(st.snap_to[1] - st.snap_from[1]) * size[1],
-                        ];
+                        let d =
+                            [(st.snap_to[0] - st.snap_from[0]) * size[0], -(st.snap_to[1] - st.snap_from[1]) * size[1]];
                         let v = turn(d, sr, cr);
                         center[0] += v[0] * st.snap;
                         center[1] += v[1] * st.snap;
@@ -2353,11 +2462,9 @@ fn placed_center(st: &NodeState, c: [f64; 2], z: f64) -> [f64; 3] {
 fn fill_rgb(f: &IrFill, ir: &Ir) -> [u8; 3] {
     let lin = match f {
         IrFill::Colour(c) => *c,
-        IrFill::Material(_, m) => m
-            .remap
-            .last()
-            .and_then(|t| ir.palette.get(t.as_str()).copied())
-            .unwrap_or(Rgba([0.0, 0.0, 0.0, 1.0])),
+        IrFill::Material(_, m) => {
+            m.remap.last().and_then(|t| ir.palette.get(t.as_str()).copied()).unwrap_or(Rgba([0.0, 0.0, 0.0, 1.0]))
+        }
     };
     let q = |v: f32| (srgb_encode(v) * 255.0).round() as u8;
     [q(lin.0[0]), q(lin.0[1]), q(lin.0[2])]
@@ -2369,9 +2476,8 @@ fn mask_fill(f: &CpuFrame, level: f64, g0: [u8; 3], g1: [u8; 3], cloud: Option<(
     let (w, h) = (f.desc.w as usize, f.desc.h as usize);
     let mut out = f.clone();
     for x in 0..w {
-        let edge = cloud.map_or(0.0, |(seed, t)| {
-            0.035 * crate::noise::fbm1(seed, x as f64 / w as f64 * 6.0 + t * 0.6, 3)
-        });
+        let edge =
+            cloud.map_or(0.0, |(seed, t)| 0.035 * crate::noise::fbm1(seed, x as f64 / w as f64 * 6.0 + t * 0.6, 3));
         let top = (level + edge).clamp(0.0, 1.0);
         for y in 0..h {
             let up = 1.0 - (y as f64 + 0.5) / h as f64;
@@ -2484,4 +2590,3 @@ mod tests {
         }
     }
 }
-

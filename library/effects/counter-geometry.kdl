@@ -1,0 +1,22 @@
+component "counter-geometry" version=1 from="odometer" {
+    effect category="number" use-when="a number, a duration or a year the viewer should remember, rolled up over the chest"
+    slots {
+        number kind="text"
+        from kind="text" default="0"
+        caption kind="text" optional=#true
+    }
+    anchors primary="subject.chest" allow="zone" "frame.center"
+    sides "front"
+    dials {
+        size range="0.4..1.2" default=0.9
+        turns range="0..3" default=1
+        duration range="0.6..3" default=1.4
+    }
+    looks "counter-sweep" "glide" "smart-overshoot"
+    speed default="default"
+
+    layer "ring" shape generator="ring" radius="dial.size*0.12" stroke="accent" width=4 anchor="primary" z="front-0.01" {
+        animate prop="trim" from=0 to=1 curve="glide" over="dial.duration"
+    }
+    layer "caption" text role="caption" slot="slot.caption" side="front" anchor="primary" offset="+0.00,-0.14" size=0.03 in="float" out="fade"
+}

@@ -1,0 +1,20 @@
+component "painting-cutaway" version=1 from="frame-wrap" {
+    effect category="media" use-when="a claim that needs weight or history: cut to a framed painting on a gallery wall"
+    slots {
+        image kind="media"
+        finish kind="text" default="gold"
+        caption kind="text" optional=#true
+    }
+    anchors primary="frame.center" "zone" "frame.center"
+    sides "front"
+    dials {
+        size range="0.4..0.75" default=0.6
+        tilt range="-4..4" default=0
+    }
+    looks "glide" "depth" "signature"
+    speed default="slow"
+
+    layer "wall" plate res="@res:textures/gallery-wall" z="subject-0.05" light="gallery-cone"
+    layer "caption" text role="serif-accent" slot="slot.caption" side="front" zone="best" in="float" out="fade"
+    camera rig="push" amount=0.05 drift="breath"
+}

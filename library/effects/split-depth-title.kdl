@@ -1,0 +1,18 @@
+component "split-depth-title" version=1 {
+    effect category="emphasis" use-when="a two-part title: the big word behind the speaker's head, the small word in front of their chest"
+    slots {
+        back kind="text"
+        front kind="text"
+    }
+    anchors primary="subject.head" allow="subject.chest" "frame.center"
+    sides "behind" "front"
+    dials {
+        size range="0.6..1.4" default=1.0
+        lift range="-0.2..0.2" default=0.05
+    }
+    looks "glide" "depth" "signature" "smart-overshoot"
+    speed default="default"
+
+    layer "back" text role="display" slot="slot.back" side="behind" anchor="primary" offset="0,dial.lift" size="dial.size*0.17" tint="ink" in="rise" out="fade"
+    layer "front" text role="serif-accent" slot="slot.front" side="front" anchor="frame.center" offset="+0.00,-0.20" size="dial.size*0.075" tint="accent" in="float" out="fade"
+}

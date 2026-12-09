@@ -16,5 +16,6 @@ pub mod matte;
 pub mod noise;
 pub mod raster;
 pub mod solver;
+pub mod textblock;
 pub mod tiles;
 pub mod vram;

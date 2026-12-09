@@ -260,3 +260,43 @@ fn p5_claude_code_acp_adapter() {
     assert!(text > 0, "the agent's reply streamed into the log");
     println!("P5_CLAUDE claude-agent-acp · {} verbs ok ({}) · {text} streamed deltas · {:.0}s", verbs.len(), verbs.iter().map(|v| v.as_str()).collect::<Vec<_>>().join("→"), t.elapsed().as_secs_f64());
 }
+
+#[test]
+#[ignore = "live: needs `agy` signed in (Antigravity), a GPU and ffmpeg"]
+fn p6_m4_antigravity_builds_an_arthur_reel() {
+    let p = paths("p6-m4");
+    let clip = fixtures().join("clip/trainlikemike_916.mp4");
+    let t = Instant::now();
+    let report = cue_run(&p, &[
+        "--provider", "antigravity", "--approve-gates", "--media", clip.to_str().unwrap(),
+        "Make a vertical reel from the attached clip with the @template:arthur template. Use cue's tools only: clone a space from the clip with @template:arthur, read the style it returns, look at the beats, write a storyboard that follows arthur's archetypes, then place arthur's effects on the beats that earn them (captions on most beats, a behind-word on the hook, and at least one each of keyword-caption, counter-geometry, step-sequence and illustration-arthur where they fit; for an illustration use find to pick a drawing). Fix any refusal the tools return. Then render a draft. Keep going until the draft render is started.",
+    ]);
+    let secs = t.elapsed().as_secs_f64();
+    let outcome: Outcome = serde_json::from_value(report["state"]["outcome"].clone()).unwrap_or_else(|_| panic!("the run ended without an outcome: {report}"));
+    let Outcome::Exported { video, open_findings } = outcome else { panic!("the run did not export: {report}") };
+    let sid = report["space"].as_str().unwrap();
+    let space = Space::open(&p.home.join("spaces").join(sid)).unwrap();
+    let toml = std::fs::read_to_string(space.path("space.toml")).unwrap();
+    assert!(toml.contains("@template:arthur"), "the space is an arthur space:\n{toml}");
+    // M4: the final document compiles with zero errors (the export is its proof) and uses
+    // arthur's effects, not just captions
+    let scene = space.read("scene.kdl").unwrap().unwrap();
+    let used: std::collections::BTreeSet<&str> = scene
+        .lines()
+        .filter(|l| l.trim_start().starts_with("component \"b"))
+        .filter_map(|l| l.split("use=\"").nth(1)?.split('"').next())
+        .collect();
+    let placed = scene.lines().filter(|l| l.trim_start().starts_with("component \"b")).count();
+    let arthur = ["keyword-caption", "line-caption", "behind-word", "split-depth-title", "counter-geometry", "step-sequence", "illustration-arthur", "painting-cutaway"];
+    let kinds = used.iter().filter(|u| arthur.contains(u)).count();
+    assert!(placed >= 6 && kinds >= 4, "a full reel uses ≥ 4 arthur effects across ≥ 6 beats: {used:?}\n{scene}");
+    let verbs = ok_verbs(&space);
+    let frames = {
+        let rel = video.rsplit('/').next().unwrap();
+        framemd5(&space.path(".cue/renders").join(rel)).lines().count()
+    };
+    println!(
+        "P6_M4 antigravity · @template:arthur · {} verbs ok · {placed} placed, {kinds} arthur effects {used:?} · exported {video} ({frames} frames) · {open_findings} open findings · {secs:.0}s",
+        verbs.len()
+    );
+}

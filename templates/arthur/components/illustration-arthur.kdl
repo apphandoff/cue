@@ -1,0 +1,23 @@
+component "illustration-arthur" version=1 {
+    effect category="media" use-when="an idea that's easier seen as a drawing than said: one ink line drawing itself on paper"
+    slots {
+        drawing kind="path-set"
+        label kind="text" optional=#true
+    }
+    anchors primary="frame.center" "zone" "frame.center"
+    sides "front"
+    dials {
+        speed range="0.6..1.6" default=1.0
+        ink kind="token" default="paper"
+        thickness range="1..6" default=2.5
+    }
+    looks "glide" "signature"
+    speed default="slow"
+
+    layer "paper" plate res="@res:textures/paper-cold" z="back" light="window-soft"
+    layer "ink" shape path="slot.drawing" stroke="dial.ink" width="dial.thickness*2" z="back+0.01" material="ink-line" {
+        animate prop="reveal" from=0 to=1 curve="glide" over="beat*0.7/dial.speed"
+    }
+    layer "label" text role="serif-accent" slot="slot.label" side="front" zone="best" tint="paper" in="float" out="fade"
+    camera rig="push" amount=0.05 drift="breath"
+}

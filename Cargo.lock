@@ -756,6 +756,7 @@ name = "cue-res"
 version = "1.2.0"
 dependencies = [
  "cue-contracts",
+ "cue-core",
  "cue-doc",
  "cue-index",
  "cue-media",

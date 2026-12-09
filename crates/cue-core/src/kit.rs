@@ -7,8 +7,8 @@
 //! Every random choice comes from a seed; time enters only as an argument, so a frame is a pure
 //! function of (piece, t) (00 invariant 3).
 
-use cue_doc::ir::AirKind;
 use cue_contracts::doc::node::VectorProps;
+use cue_doc::ir::AirKind;
 use vello_cpu::kurbo::{Affine, BezPath, Cap, Circle, Join, ParamCurve, ParamCurveArclen, Point, Rect, Shape, Stroke};
 use vello_cpu::peniko::{Blob, Color, FontData, Gradient};
 use vello_cpu::{RenderContext, Resources};
@@ -77,6 +77,190 @@ impl Frame {
     fn ctx(&self) -> RenderContext {
         RenderContext::new(self.w as u16, self.h as u16)
     }
+}
+
+/// Imported line art (`shape import=`, an `@res:illustrations/…` SVG, 06 §3): every
+/// `<path d=…>` of the file in document order, y-down SVG user units.
+#[derive(Debug, Clone)]
+pub struct VectorArt {
+    /// The viewBox: `[min-x, min-y, width, height]`.
+    pub view: [f64; 4],
+    pub paths: Vec<BezPath>,
+}
+
+fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = tag;
+    loop {
+        let i = rest.find(name)?;
+        let before = rest[..i].chars().last();
+        let after = &rest[i + name.len()..];
+        let after = after.trim_start();
+        if before.is_some_and(char::is_whitespace) && after.starts_with('=') {
+            let v = after[1..].trim_start();
+            let q = v.chars().next()?;
+            if q == '"' || q == '\'' {
+                let end = v[1..].find(q)?;
+                return Some(&v[1..=end]);
+            }
+            return None;
+        }
+        rest = &rest[i + name.len()..];
+    }
+}
+
+/// Parse an illustration: the root `<svg>`'s viewBox (or width/height) and its `<path d>`
+/// elements. Transforms and non-path primitives are refused rather than silently dropped:
+/// curated art is flattened to plain paths before it enters `resources/`.
+///
+/// # Errors
+/// No `<svg>` root, no viewBox/size, a malformed `d`, a `transform`, or no paths at all.
+pub fn parse_svg(src: &str) -> Result<VectorArt, String> {
+    let open = src.find("<svg").ok_or("not an SVG: no <svg> root")?;
+    let close = src[open..].find('>').ok_or("unterminated <svg> tag")? + open;
+    let root = &src[open..close];
+    let view = if let Some(vb) = attr(root, "viewBox") {
+        let n: Vec<f64> = vb.split([' ', ',']).filter(|t| !t.is_empty()).filter_map(|t| t.parse().ok()).collect();
+        match n.as_slice() {
+            [x, y, w, h] if *w > 0.0 && *h > 0.0 => [*x, *y, *w, *h],
+            _ => return Err(format!("viewBox {vb:?} is not four numbers with a positive size")),
+        }
+    } else {
+        let num = |k: &str| attr(root, k).and_then(|v| v.trim_end_matches("px").parse::<f64>().ok());
+        match (num("width"), num("height")) {
+            (Some(w), Some(h)) if w > 0.0 && h > 0.0 => [0.0, 0.0, w, h],
+            _ => return Err("the <svg> root has no viewBox and no width/height".into()),
+        }
+    };
+    let body = &src[close..];
+    if body.contains("transform=") || attr(root, "transform").is_some() {
+        return Err("transforms are not supported: flatten the illustration to plain paths".into());
+    }
+    for prim in ["<rect", "<circle", "<ellipse", "<line", "<polyline", "<polygon", "<text", "<image"] {
+        if body.contains(prim) {
+            return Err(format!("{prim}> is not a path: convert the illustration's shapes to <path d>"));
+        }
+    }
+    let mut paths = Vec::new();
+    let mut rest = body;
+    while let Some(i) = rest.find("<path") {
+        let end = rest[i..].find('>').ok_or("unterminated <path> tag")? + i;
+        let tag = &rest[i..end];
+        let d = attr(tag, "d").ok_or("a <path> without d")?;
+        let p =
+            BezPath::from_svg(d).map_err(|e| format!("path d {:?}…: {e}", d.chars().take(24).collect::<String>()))?;
+        if p.elements().len() > 1 {
+            paths.push(p);
+        }
+        rest = &rest[end..];
+    }
+    if paths.is_empty() {
+        return Err("the illustration has no drawable <path>".into());
+    }
+    Ok(VectorArt { view, paths })
+}
+
+/// Split a path into its subpaths (each starts at a move-to).
+fn subpaths(p: &BezPath) -> Vec<BezPath> {
+    let mut out: Vec<BezPath> = Vec::new();
+    for el in p.elements() {
+        if matches!(el, vello_cpu::kurbo::PathEl::MoveTo(_)) || out.is_empty() {
+            out.push(BezPath::new());
+        }
+        if let Some(last) = out.last_mut() {
+            last.push(*el);
+        }
+    }
+    out.retain(|s| s.elements().len() > 1);
+    out
+}
+
+/// Draw-on across many subpaths: the visible fraction of the total length, in document order,
+/// never bridging the gap between one stroke and the next.
+fn trim_strokes(strokes: &[BezPath], a: f64, b: f64) -> BezPath {
+    let lens: Vec<f64> = strokes.iter().map(|s| s.segments().map(|g| g.arclen(1e-3)).sum::<f64>()).collect();
+    let total: f64 = lens.iter().sum();
+    let (a, b) = (a.clamp(0.0, 1.0) * total, b.clamp(0.0, 1.0) * total);
+    let mut out = BezPath::new();
+    let mut acc = 0.0;
+    for (s, l) in strokes.iter().zip(lens) {
+        let (s0, s1) = (acc, acc + l);
+        acc = s1;
+        if s1 <= a || s0 >= b || l <= 0.0 {
+            continue;
+        }
+        let part = trim(s, ((a - s0) / l).clamp(0.0, 1.0), ((b - s0) / l).clamp(0.0, 1.0));
+        for el in part.elements() {
+            out.push(*el);
+        }
+    }
+    out
+}
+
+/// The span of an imported illustration's longer viewBox side, in frame heights (before the
+/// node's scale).
+pub const ART_SPAN: f64 = 0.6;
+
+/// Rasterise imported line art: fitted so the viewBox's longer side spans [`ART_SPAN`] frame
+/// heights, centred on the node; stroked with round caps (filled when asked); `trim` draws it on.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn import_shape(
+    art: &VectorArt,
+    v: &VectorProps,
+    fill: bool,
+    stroke: bool,
+    trim_range: (f64, f64),
+    dash_offset: f64,
+    frame_px: f64,
+) -> Placed {
+    let [vx, vy, vw, vh] = art.view;
+    let k = ART_SPAN / vw.max(vh);
+    let (cx, cy) = (vx + vw / 2.0, vy + vh / 2.0);
+    // SVG user units (y down) → node units (y up, centred)
+    let to_units = Affine::new([k, 0.0, 0.0, -k, -cx * k, cy * k]);
+    let strokes: Vec<BezPath> = art.paths.iter().flat_map(subpaths).map(|p| to_units * p).collect();
+    let width = v.width.unwrap_or(2.0) * WIDTH_UNIT;
+    let pad = width * 2.0 + 0.01;
+    let (hw, hh) = (vw * k / 2.0, vh * k / 2.0);
+    let f = Frame::new(-hw - pad, -hh - pad, hw + pad, hh + pad, frame_px);
+    let to_px = Affine::new([f.ppu, 0.0, 0.0, -f.ppu, -f.x0 * f.ppu, f.y1 * f.ppu]);
+    let px: Vec<BezPath> = strokes.iter().map(|p| to_px * p).collect();
+    let mut ctx = f.ctx();
+    let mut res = Resources::new();
+    ctx.set_paint(Color::WHITE);
+    if fill {
+        for p in &px {
+            ctx.fill_path(p);
+        }
+    }
+    if stroke {
+        let drawn = if trim_range == (0.0, 1.0) {
+            let mut all = BezPath::new();
+            for p in &px {
+                for el in p.elements() {
+                    all.push(*el);
+                }
+            }
+            all
+        } else {
+            trim_strokes(&px, trim_range.0, trim_range.1)
+        };
+        let wpx = width * f.ppu;
+        match &v.taper {
+            Some(t) if v.dash.is_none() => taper(&mut ctx, &drawn, wpx, t.lo, t.hi),
+            _ => {
+                let mut st = Stroke::new(wpx.max(0.5)).with_caps(Cap::Round).with_join(Join::Round);
+                if let Some(d) = &v.dash {
+                    let u = WIDTH_UNIT * f.ppu;
+                    st = st.with_dashes(dash_offset * u, d.iter().map(|x| x * u));
+                }
+                ctx.set_stroke(st);
+                ctx.stroke_path(&drawn);
+            }
+        }
+    }
+    let (w, h) = (f.w, f.h);
+    f.placed(finish(&mut ctx, &mut res, w, h))
 }
 
 /// Evenly spaced samples along a path: (point, unit tangent, fraction of length).
@@ -469,7 +653,12 @@ fn glyphs(ctx: &mut RenderContext, res: &mut Resources, line: &ShapedLine, x: f6
             .map(|g| vello_cpu::Glyph { id: g.0, x: g.1, y: g.2 })
             .collect();
         ctx.set_transform(Affine::translate((x, base)));
-        let _ = ctx.glyph_run(res, &font).font_size(run.size_px).normalized_coords(&coords).hint(false).fill_glyphs(gs.into_iter());
+        let _ = ctx
+            .glyph_run(res, &font)
+            .font_size(run.size_px)
+            .normalized_coords(&coords)
+            .hint(false)
+            .fill_glyphs(gs.into_iter());
     }
     ctx.reset_transform();
 }
@@ -502,8 +691,11 @@ pub fn odometer(
     let value = a + (b - a) * r;
     let others: Vec<Option<ShapedLine>> =
         chars.iter().map(|c| if c.is_ascii_digit() { None } else { shape(&c.to_string()) }).collect();
-    let width: f64 =
-        chars.iter().zip(&others).map(|(c, o)| if c.is_ascii_digit() { adv } else { o.as_ref().map_or(0.0, |l| f64::from(l.width)) }).sum();
+    let width: f64 = chars
+        .iter()
+        .zip(&others)
+        .map(|(c, o)| if c.is_ascii_digit() { adv } else { o.as_ref().map_or(0.0, |l| f64::from(l.width)) })
+        .sum();
     let (w, h) = ((width + pad * 2.0).ceil().max(1.0) as u32, (lh + pad * 2.0).ceil().max(1.0) as u32);
     let mut ctx = RenderContext::new(w as u16, h as u16);
     let mut res = Resources::new();
@@ -605,8 +797,40 @@ mod tests {
         };
         let t = path_shape([0.0, 0.0], &segs, &tv, false, true, (0.0, 1.0), 0.0, false, 540.0);
         // column coverage near the tail < near the head
-        let col = |x: u32| (0..t.raster.h).map(|y| u64::from(t.raster.rgba[((y * t.raster.w + x) * 4 + 3) as usize])).sum::<u64>();
+        let col = |x: u32| {
+            (0..t.raster.h).map(|y| u64::from(t.raster.rgba[((y * t.raster.w + x) * 4 + 3) as usize])).sum::<u64>()
+        };
         assert!(col(t.raster.w / 5) < col(t.raster.w * 4 / 5));
+    }
+
+    #[test]
+    fn imported_line_art_draws_on_without_bridging_strokes() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+            <path d="M10 50 L40 50"/>
+            <path d="M60 50 C70 40 80 60 90 50"/>
+        </svg>"#;
+        let art = parse_svg(svg).unwrap();
+        assert_eq!((art.view, art.paths.len()), ([0.0, 0.0, 100.0, 100.0], 2));
+        let v = VectorProps { width: Some(6.0), ..VectorProps::default() };
+        let full = import_shape(&art, &v, false, true, (0.0, 1.0), 0.0, 540.0);
+        let half = import_shape(&art, &v, false, true, (0.0, 0.45), 0.0, 540.0);
+        assert!(coverage(&half.raster) * 10 < coverage(&full.raster) * 6, "trim draws on");
+        // the gap between the strokes (x 40..60 in SVG units) stays empty: no bridging line
+        let r = &full.raster;
+        let gap = (r.w / 2, r.h / 2);
+        assert_eq!(r.rgba[((gap.1 * r.w + gap.0) * 4 + 3) as usize], 0, "strokes are not joined");
+        let mid_left = (r.w * 3 / 10, r.h / 2);
+        assert!(r.rgba[((mid_left.1 * r.w + mid_left.0) * 4 + 3) as usize] > 0, "the first stroke is drawn");
+        assert!((full.size[0] - full.size[1]).abs() < 1e-6 && full.size[0] > ART_SPAN, "fitted to the viewBox span");
+        for bad in [
+            r#"<svg viewBox="0 0 10 10"><g transform="scale(2)"><path d="M0 0 L5 5"/></g></svg>"#,
+            r#"<svg viewBox="0 0 10 10"><circle r="3"/></svg>"#,
+            r#"<svg viewBox="0 0 10 10"><path d="M0 0 Q"/></svg>"#,
+            r#"<svg><path d="M0 0 L5 5"/></svg>"#,
+            "not svg",
+        ] {
+            assert!(parse_svg(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -619,7 +843,8 @@ mod tests {
         };
         let v = VectorProps { facets: true, ..VectorProps::default() };
         let p = path_shape(start, &segs, &v, true, false, (0.0, 1.0), 0.0, false, 540.0);
-        let mut greys: Vec<u8> = p.raster.rgba.as_chunks::<4>().0.iter().filter(|px| px[3] == 255).map(|px| px[0]).collect();
+        let mut greys: Vec<u8> =
+            p.raster.rgba.as_chunks::<4>().0.iter().filter(|px| px[3] == 255).map(|px| px[0]).collect();
         greys.sort_unstable();
         greys.dedup();
         assert!(greys.len() >= 3, "three facets, three shades: {greys:?}");

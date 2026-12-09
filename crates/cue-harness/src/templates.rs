@@ -60,7 +60,8 @@ impl Templates {
         let s = t.as_str();
         if s == "@raw" {
             let p = self.library.join("raw.style.cue");
-            let src = std::fs::read_to_string(&p).map_err(|e| HarnessError::Storage(format!("{}: {e}", p.display())))?;
+            let src =
+                std::fs::read_to_string(&p).map_err(|e| HarnessError::Storage(format!("{}: {e}", p.display())))?;
             let style = load_style(&src, "library/raw.style.cue")?;
             return Ok(Template { dir: None, src, style });
         }
@@ -91,11 +92,11 @@ impl Templates {
         )))
     }
 
-    /// The component registry of a space: the craft kit and the library's components, the
-    /// template's own, then the space's canvas-made ones.
+    /// The component registry of a space: the craft kit, the library's components and effects
+    /// (07 §1 `library/effects/`), the template's own, then the space's canvas-made ones.
     pub fn registry(&self, tpl: &Template, space_root: Option<&Path>) -> Result<Registry, HarnessError> {
         let mut reg = Registry::with_kit();
-        let mut dirs = vec![self.library.join("components")];
+        let mut dirs = vec![self.library.join("components"), self.library.join("effects")];
         if let Some(d) = &tpl.dir {
             dirs.push(d.join("components"));
         }
@@ -104,11 +105,15 @@ impl Templates {
         }
         for d in dirs {
             let Ok(rd) = std::fs::read_dir(&d) else { continue };
-            let mut files: Vec<PathBuf> =
-                rd.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "kdl")).collect();
+            let mut files: Vec<PathBuf> = rd
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "kdl"))
+                .collect();
             files.sort();
             for f in files {
-                let src = std::fs::read_to_string(&f).map_err(|e| HarnessError::Storage(format!("{}: {e}", f.display())))?;
+                let src =
+                    std::fs::read_to_string(&f).map_err(|e| HarnessError::Storage(format!("{}: {e}", f.display())))?;
                 reg.add(&src).map_err(|d| HarnessError::Template(format!("{}: {}", f.display(), lines(&d))))?;
             }
         }

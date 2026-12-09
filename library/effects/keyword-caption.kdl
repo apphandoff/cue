@@ -1,0 +1,17 @@
+component "keyword-caption" version=1 {
+    effect category="caption" use-when="a caption line where one word carries the meaning; that word is set in the keyword role and accent"
+    slots {
+        text kind="text"
+        key kind="text"
+    }
+    anchors primary="frame.center" "zone" "subject.chest"
+    sides "front"
+    dials {
+        size range="0.7..1.4" default=1.0
+        lift range="-0.3..0.3" default=-0.22
+    }
+    looks "glide" "signature" "smart-overshoot" "elastic-letters"
+    speed default="default"
+
+    layer "line" text role="caption" slot="slot.text" highlight="slot.key" side="front" anchor="primary" offset="0,dial.lift" size="dial.size*0.034" in="float" out="fade"
+}

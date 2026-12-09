@@ -5,6 +5,20 @@ change set: bump `cue-contracts`'s version, regenerate this folder (`cargo xtask
 update the golden fixtures, update every dependent crate, re-run every affected acceptance suite,
 and record it here and in `STATE.md`.
 
+## 1.3.0 — amendment: component layers follow their instance, offsets bind per axis
+
+- A component layer may write `anchor="primary"`: it follows the instance's own anchor (07 §1
+  writes `anchor=primary`; 1.2.0 refused it as an anchor name). Bound at instantiation, so a
+  library effect placed at `zone:best`, `subject.head` or `frame.center` keeps its layers on it.
+- Inside a component, each half of `offset` may be an expression (`"0,dial.lift"`,
+  `"0,-0.08-i*0.06"` in a `repeat`), validated against the declared slots and dials and printed
+  signed at instantiation. Scene documents keep literal signed offsets only.
+- Why: the arthur effects (P6) need layers that move with `place`'s anchor and list items that
+  stack inside a `repeat`; 1.2.0 had no way to express either without raw coordinates.
+- Affected: grammar only (`doc/node.rs`); no generated schema or TS binding changes
+  (`contracts --check` matches). Suites re-run: `contracts --check`, `cue-contracts` + `cue-doc`
+  + `cue-core` tests, P6 arthur acceptance.
+
 ## 1.2.0 — amendment: component default material
 
 - `ComponentDoc.material: Option<Name>`, written `material="<[materials] entry>"` on the

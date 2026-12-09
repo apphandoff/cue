@@ -569,6 +569,25 @@ fn accept(phase: &str) -> bool {
             });
             step("Claude Code ACP adapter", &mut || tagged_test("cue-agents", "p5", "p5_claude_code_acp_adapter", true, &["P5_CLAUDE"]));
         }
+        "p6" => {
+            step("clippy -D warnings (engine, harness, agents)", &mut || {
+                let (ok, out) = run(cargo().args([
+                    "clippy", "-p", "cue-core", "-p", "cue-doc", "-p", "cue-res", "-p", "cue-harness", "-p", "cue-agents", "--all-targets", "--", "-D", "warnings",
+                ]));
+                let n = out.lines().filter(|l| l.starts_with("error")).count();
+                (ok, if ok { "clean".into() } else { format!("{n} errors") })
+            });
+            step("text blocks + imported line art (cue-core lib)", &mut || {
+                let (ok, out) = run(cargo().args(["test", "-p", "cue-core", "--lib"]));
+                (ok, summarize_tests(&out))
+            });
+            step("M4: @template:arthur clones, its effects place + render on the real clip", &mut || {
+                tagged_test("cue-harness", "arthur", "p6_arthur_effects_place_and_render_on_the_real_clip", false, &["P6_CLONE", "P6_ARTHUR"])
+            });
+            step("M4: Antigravity builds a full arthur reel with zero compile errors", &mut || {
+                tagged_test("cue-agents", "p5", "p6_m4_antigravity_builds_an_arthur_reel", true, &["P6_M4"])
+            });
+        }
         other => {
             let known = ["p6", "p7", "p8"];
             let msg = if known.contains(&other) {
