@@ -1957,6 +1957,9 @@ pub enum MaskKind {
     Subject,
     /// Only outside the subject matte.
     Background,
+    /// A grey image (`mask="@res:textures/<map>"`): black never shows, and the amount uncovers
+    /// from white down, so a gradient map wipes in its own order and a hard map cuts.
+    Map,
 }
 
 impl MaskKind {
@@ -1989,6 +1992,10 @@ pub struct Surface {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub mask_amount: Option<f64>,
+    /// The image of a `map` mask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub mask_map: Option<ResRef>,
     /// Direction of a wipe or tear, degrees (0 = left to right).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
@@ -2149,11 +2156,25 @@ fn params_prop(cx: &mut Cx<'_>, r: &mut NodeReader<'_>, at: &str) -> Vec<f64> {
 }
 
 fn parse_surface(cx: &mut Cx<'_>, r: &mut NodeReader<'_>, at: &str) -> Surface {
+    // a procedural mask by name, or a map image by reference
+    let mask = if r.has("mask") {
+        r.parsed(cx, "mask", Code::BadValue, |s| -> Result<(MaskKind, Option<ResRef>), String> {
+            if s.starts_with("@res:") {
+                return ResRef::parse(s).map(|m| (MaskKind::Map, Some(m))).map_err(|e| e.to_string());
+            }
+            MaskKind::ALL.iter().find(|(n, _)| *n == s).map(|(_, k)| (*k, None)).ok_or_else(|| {
+                format!("mask is torn | ink | iris | wipe | subject | background, or a map: mask=\"@res:textures/<name>\" (got {s:?})")
+            })
+        })
+    } else {
+        None
+    };
     Surface {
         spin: r.num_in(cx, "spin", -360.0, 360.0),
         deform: if r.has("deform") { r.one_of(cx, "deform", &Deform::ALL) } else { None },
         deform_amount: r.num_in(cx, "deform-amount", -2.0, 2.0),
-        mask: if r.has("mask") { r.one_of(cx, "mask", &MaskKind::ALL) } else { None },
+        mask: mask.as_ref().map(|m| m.0),
+        mask_map: mask.and_then(|m| m.1),
         mask_amount: r.num_in(cx, "mask-amount", 0.0, 1.0),
         mask_angle: r.num_in(cx, "mask-angle", -360.0, 360.0),
         mask_feather: r.num_in(cx, "mask-feather", 0.0, 1.0),

@@ -12,6 +12,7 @@
 
 pub mod cfg;
 pub mod codes;
+pub mod craft;
 pub mod critic;
 pub mod doc;
 pub mod export;

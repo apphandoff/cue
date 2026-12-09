@@ -317,12 +317,15 @@ pub struct IrShader {
 }
 
 /// A resolved procedural mask.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IrMask {
     pub kind: MaskKind,
     pub amount: f64,
     pub angle: f64,
     pub feather: f64,
+    /// A `map` mask's image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map: Option<ResolvedRes>,
 }
 
 /// The v1 surface stack of a node.

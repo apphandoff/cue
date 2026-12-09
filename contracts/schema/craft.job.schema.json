@@ -1,0 +1,1053 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CraftJob",
+  "description": "One craft job.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "tool": {
+          "type": "string",
+          "const": "stroke"
+        }
+      },
+      "$ref": "#/$defs/StrokeSpec",
+      "required": [
+        "tool"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "tool": {
+          "type": "string",
+          "const": "arrow"
+        }
+      },
+      "$ref": "#/$defs/ArrowSpec",
+      "required": [
+        "tool"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "tool": {
+          "type": "string",
+          "const": "bracket"
+        }
+      },
+      "$ref": "#/$defs/BracketSpec",
+      "required": [
+        "tool"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "tool": {
+          "type": "string",
+          "const": "diagram"
+        }
+      },
+      "$ref": "#/$defs/DiagramSpec",
+      "required": [
+        "tool"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "tool": {
+          "type": "string",
+          "const": "chart"
+        }
+      },
+      "$ref": "#/$defs/ChartSpec",
+      "required": [
+        "tool"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "tool": {
+          "type": "string",
+          "const": "lut"
+        }
+      },
+      "$ref": "#/$defs/LutSpec",
+      "required": [
+        "tool"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "tool": {
+          "type": "string",
+          "const": "torn-mask"
+        }
+      },
+      "$ref": "#/$defs/TornSpec",
+      "required": [
+        "tool"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "tool": {
+          "type": "string",
+          "const": "gobo"
+        }
+      },
+      "$ref": "#/$defs/GoboSpec",
+      "required": [
+        "tool"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "tool": {
+          "type": "string",
+          "const": "texture"
+        }
+      },
+      "$ref": "#/$defs/TextureSpec",
+      "required": [
+        "tool"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "tool": {
+          "type": "string",
+          "const": "fit-curve"
+        }
+      },
+      "$ref": "#/$defs/FitCurveSpec",
+      "required": [
+        "tool"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "tool": {
+          "type": "string",
+          "const": "script"
+        }
+      },
+      "$ref": "#/$defs/ScriptSpec",
+      "required": [
+        "tool"
+      ]
+    }
+  ],
+  "$defs": {
+    "Name": {
+      "description": "A component, effect, archetype, look, material, light preset or curve name.",
+      "type": "string"
+    },
+    "StrokeKind": {
+      "description": "An accent stroke.",
+      "oneOf": [
+        {
+          "description": "A marker line under a word.",
+          "type": "string",
+          "const": "underline"
+        },
+        {
+          "description": "A rising tapered sweep.",
+          "type": "string",
+          "const": "swoosh"
+        },
+        {
+          "description": "A loose loop around something.",
+          "type": "string",
+          "const": "circle"
+        },
+        {
+          "description": "A line through a word.",
+          "type": "string",
+          "const": "strike"
+        },
+        {
+          "description": "A tick.",
+          "type": "string",
+          "const": "check"
+        },
+        {
+          "description": "An X.",
+          "type": "string",
+          "const": "cross"
+        },
+        {
+          "description": "Short rays out of a point (an emphasis burst).",
+          "type": "string",
+          "const": "burst"
+        },
+        {
+          "description": "A zig-zag scribble filling a box.",
+          "type": "string",
+          "const": "scribble"
+        }
+      ]
+    },
+    "Hand": {
+      "description": "How hand-made a line looks: 0 = drafted, 1 = a quick marker.",
+      "type": "object",
+      "properties": {
+        "rough": {
+          "description": "Wobble along the line, 0..1.",
+          "type": "number",
+          "format": "double",
+          "default": 0.35
+        },
+        "passes": {
+          "description": "Overdrawn passes, 1..3 (a marker goes over itself).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 1
+        },
+        "seed": {
+          "description": "The jitter seed; the same seed redraws the same line.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "StrokeSpec": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "kind": {
+          "$ref": "#/$defs/StrokeKind"
+        },
+        "aspect": {
+          "description": "The box's width / height.",
+          "type": "number",
+          "format": "double",
+          "default": 1.0
+        },
+        "hand": {
+          "$ref": "#/$defs/Hand",
+          "default": {
+            "rough": 0.35,
+            "passes": 1,
+            "seed": 0
+          }
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ]
+    },
+    "Head": {
+      "description": "An arrow's head.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "none"
+          ]
+        },
+        {
+          "description": "Two strokes.",
+          "type": "string",
+          "const": "open"
+        },
+        {
+          "description": "A filled triangle outline.",
+          "type": "string",
+          "const": "closed"
+        }
+      ]
+    },
+    "ArrowSpec": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "from": {
+          "description": "Tail and tip in the unit box.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "to": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "bend": {
+          "description": "Sideways bow as a fraction of the length (−1..1, + bows left of travel).",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "head": {
+          "$ref": "#/$defs/Head",
+          "default": "open"
+        },
+        "both": {
+          "description": "Heads at both ends.",
+          "type": "boolean",
+          "default": false
+        },
+        "aspect": {
+          "type": "number",
+          "format": "double",
+          "default": 1.0
+        },
+        "hand": {
+          "$ref": "#/$defs/Hand",
+          "default": {
+            "rough": 0.35,
+            "passes": 1,
+            "seed": 0
+          }
+        }
+      },
+      "required": [
+        "name",
+        "from",
+        "to"
+      ]
+    },
+    "BracketKind": {
+      "oneOf": [
+        {
+          "description": "`{` curly brace.",
+          "type": "string",
+          "const": "brace"
+        },
+        {
+          "description": "`[` square bracket.",
+          "type": "string",
+          "const": "square"
+        },
+        {
+          "description": "`(` round.",
+          "type": "string",
+          "const": "round"
+        },
+        {
+          "description": "Two corner marks (a viewfinder).",
+          "type": "string",
+          "const": "corners"
+        }
+      ]
+    },
+    "BracketSpec": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "kind": {
+          "$ref": "#/$defs/BracketKind"
+        },
+        "facing": {
+          "description": "The bracket opens to the right (`[`) by default; `facing` turns it: right|left|up|down.",
+          "type": "string",
+          "default": "right"
+        },
+        "aspect": {
+          "type": "number",
+          "format": "double",
+          "default": 1.0
+        },
+        "hand": {
+          "$ref": "#/$defs/Hand",
+          "default": {
+            "rough": 0.35,
+            "passes": 1,
+            "seed": 0
+          }
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ]
+    },
+    "DiagramNode": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Name"
+        },
+        "at": {
+          "description": "Centre in the unit box.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "size": {
+          "description": "Width, height in the unit box.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "shape": {
+          "$ref": "#/$defs/NodeShape",
+          "default": "box"
+        }
+      },
+      "required": [
+        "id",
+        "at",
+        "size"
+      ]
+    },
+    "NodeShape": {
+      "type": "string",
+      "enum": [
+        "box",
+        "circle",
+        "pill",
+        "diamond"
+      ]
+    },
+    "DiagramEdge": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/Name"
+        },
+        "to": {
+          "$ref": "#/$defs/Name"
+        },
+        "bend": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "head": {
+          "$ref": "#/$defs/Head",
+          "default": "open"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ]
+    },
+    "DiagramSpec": {
+      "description": "Nodes and edges: two layers (`<name>-nodes`, `<name>-edges`); labels are `text` nodes.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DiagramNode"
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DiagramEdge"
+          },
+          "default": []
+        },
+        "aspect": {
+          "type": "number",
+          "format": "double",
+          "default": 1.0
+        },
+        "hand": {
+          "$ref": "#/$defs/Hand",
+          "default": {
+            "rough": 0.35,
+            "passes": 1,
+            "seed": 0
+          }
+        }
+      },
+      "required": [
+        "name",
+        "nodes"
+      ]
+    },
+    "ChartKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "bar",
+            "line",
+            "area",
+            "radar"
+          ]
+        },
+        {
+          "description": "Bars of each index stacked.",
+          "type": "string",
+          "const": "stacked-bar"
+        }
+      ]
+    },
+    "ChartSpec": {
+      "description": "A data chart: a `-grid` layer and one layer per series (`-s1`, `-s2`, …); labels and values\nare `text` nodes, so they share the template's type.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "kind": {
+          "$ref": "#/$defs/ChartKind"
+        },
+        "series": {
+          "description": "Series × values (≥ 1 series, ≥ 2 values each; radar ≥ 3).",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            }
+          }
+        },
+        "max": {
+          "description": "The value axis top; the data's own maximum (rounded up) when absent.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "smooth": {
+          "description": "Smooth lines (monotone cubic) instead of straight segments.",
+          "type": "boolean",
+          "default": false
+        },
+        "grid": {
+          "description": "Grid lines across the value axis (0 = none).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 4
+        },
+        "aspect": {
+          "type": "number",
+          "format": "double",
+          "default": 1.7777777777777777
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "series"
+      ]
+    },
+    "LutSpec": {
+      "description": "A colour grade baked to a 3D LUT (`.cube`). Every field is optional and neutral by default;\nthe stages run in order: exposure → white balance → contrast → lift/gamma/gain → split tone →\nsaturation → duotone → film shoulder.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "size": {
+          "description": "Grid size: 17, 33 or 65 (33 when 0).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "exposure": {
+          "description": "Stops.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "temperature": {
+          "description": "−1 cool … +1 warm.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "tint": {
+          "description": "−1 green … +1 magenta.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "contrast": {
+          "description": "−1..1 around mid grey.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "lift": {
+          "description": "Per-channel offsets of the darks (−0.2..0.2).",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "gamma": {
+          "description": "Per-channel gamma (0 = 1).",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "gain": {
+          "description": "Per-channel gain (0 = 1).",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "shadows": {
+          "description": "The colour the shadows lean to, and the highlights (linear RGB 0..1, zero = none).",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "highlights": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "split": {
+          "description": "How far the split tone leans (0..1).",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "saturation": {
+          "description": "0 = grey, 1 = as is (the default), 2 = doubled.",
+          "type": "number",
+          "format": "double",
+          "default": 1.0
+        },
+        "duotone": {
+          "description": "Map luma onto two inks (dark, light), linear RGB; `duotone_mix` 0..1 (1 by default).",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "duotone_mix": {
+          "type": "number",
+          "format": "double",
+          "default": 1.0
+        },
+        "film": {
+          "description": "A film shoulder that rolls highlights off instead of clipping.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "TornSide": {
+      "type": "string",
+      "enum": [
+        "top",
+        "bottom",
+        "left",
+        "right"
+      ]
+    },
+    "TornSpec": {
+      "description": "A torn-paper alpha mask (white = paper): one ripped edge with fibres.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "side": {
+          "description": "The torn side.",
+          "$ref": "#/$defs/TornSide"
+        },
+        "depth": {
+          "description": "How deep the tear wanders, as a fraction of the size (0.01..0.3).",
+          "type": "number",
+          "format": "double",
+          "default": 0.06
+        },
+        "size": {
+          "description": "Pixel size.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "default": [
+            1024,
+            1024
+          ]
+        },
+        "seed": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "required": [
+        "name",
+        "side"
+      ]
+    },
+    "GoboPattern": {
+      "oneOf": [
+        {
+          "description": "Venetian-blind slats.",
+          "type": "string",
+          "const": "blinds"
+        },
+        {
+          "description": "A window frame of panes.",
+          "type": "string",
+          "const": "window"
+        },
+        {
+          "description": "Dappled leaf shadow.",
+          "type": "string",
+          "const": "leaves"
+        },
+        {
+          "description": "A lattice / trellis.",
+          "type": "string",
+          "const": "lattice"
+        }
+      ]
+    },
+    "GoboSpec": {
+      "description": "A gobo: a light pattern (white = lit) a `gobo` shader or light projects.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "pattern": {
+          "$ref": "#/$defs/GoboPattern"
+        },
+        "count": {
+          "description": "Slats, panes per side or leaf clusters.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 6
+        },
+        "angle": {
+          "description": "Degrees.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "softness": {
+          "description": "Penumbra 0..1.",
+          "type": "number",
+          "format": "double",
+          "default": 0.3
+        },
+        "size": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "default": [
+            1024,
+            1024
+          ]
+        },
+        "seed": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "required": [
+        "name",
+        "pattern"
+      ]
+    },
+    "TexturePattern": {
+      "oneOf": [
+        {
+          "description": "Paper fibre and tooth.",
+          "type": "string",
+          "const": "paper"
+        },
+        {
+          "description": "Film grain.",
+          "type": "string",
+          "const": "grain"
+        },
+        {
+          "description": "A dot screen.",
+          "type": "string",
+          "const": "halftone"
+        },
+        {
+          "description": "Risograph: dot screen with misregistered ink breakup.",
+          "type": "string",
+          "const": "riso"
+        }
+      ]
+    },
+    "TextureSpec": {
+      "description": "A tileable grey-scale texture.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "kind": {
+          "$ref": "#/$defs/TexturePattern"
+        },
+        "scale": {
+          "description": "Feature size in pixels (fibre, grain, dot pitch).",
+          "type": "number",
+          "format": "double",
+          "default": 6.0
+        },
+        "amount": {
+          "description": "Strength 0..1.",
+          "type": "number",
+          "format": "double",
+          "default": 0.6
+        },
+        "size": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "default": [
+            1024,
+            1024
+          ]
+        },
+        "seed": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ]
+    },
+    "CurveSource": {
+      "description": "Where the motion to fit comes from.",
+      "oneOf": [
+        {
+          "description": "`(t, v)` samples, any scale; normalised to 0..1 both ways (start → end).",
+          "type": "object",
+          "properties": {
+            "from": {
+              "type": "string",
+              "const": "samples"
+            },
+            "samples": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          },
+          "required": [
+            "from",
+            "samples"
+          ]
+        },
+        {
+          "description": "A tracked anchor of an indexed clip between two source times: its travel along its main\ndirection, normalised.",
+          "type": "object",
+          "properties": {
+            "from": {
+              "type": "string",
+              "const": "track"
+            },
+            "anchor": {
+              "$ref": "#/$defs/Anchor"
+            },
+            "from_s": {
+              "type": "number",
+              "format": "double"
+            },
+            "to_s": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "required": [
+            "from",
+            "anchor",
+            "from_s",
+            "to_s"
+          ]
+        }
+      ]
+    },
+    "Anchor": {
+      "description": "A tracked anchor name from the index (02 §6) or a free zone (`zone:best`).",
+      "type": "string"
+    },
+    "FitCurveSpec": {
+      "description": "Fit a motion to the library's curves, or to a new curve when none is within `tolerance`.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "source": {
+          "$ref": "#/$defs/CurveSource"
+        },
+        "tolerance": {
+          "description": "The largest RMS error (0..1 of the travel) a named curve may have and still be the answer.",
+          "type": "number",
+          "format": "double",
+          "default": 0.025
+        },
+        "save": {
+          "description": "Save a new fitted curve under `name` when no named curve fits.",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "name",
+        "source"
+      ]
+    },
+    "ScriptSpec": {
+      "description": "A Python script run in the sandbox: no network, no subprocesses, no writes outside its\noutput folder, a time limit. It reads `CUE_IN` (copied inputs) and writes into `CUE_OUT`;\nevery `.svg` / `.png` / `.cube` it leaves there becomes a resource.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "source": {
+          "type": "string"
+        },
+        "timeout_s": {
+          "description": "Seconds (1..120, 30 when 0).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "seed": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "required": [
+        "name",
+        "source"
+      ]
+    }
+  }
+}

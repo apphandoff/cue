@@ -32,14 +32,32 @@ use crate::HarnessError;
 /// Resources for smoke scenes: plugins and template files from one folder, nothing else.
 struct SmokeRes {
     dir: PathBuf,
+    /// `@res:<folder>/<slug>` resolves to `<res>/<folder>/<slug>.<ext>` (craft outputs).
+    res: PathBuf,
+}
+
+impl SmokeRes {
+    fn find(&self, r: &cue_contracts::ids::ResRef, exts: &[&str]) -> Option<ResolvedRes> {
+        let (folder, slug) = r.as_str().strip_prefix("@res:")?.split_once('/')?;
+        let base = self.res.join(cue_res::db::canon(folder));
+        exts.iter().find_map(|e| {
+            let p = base.join(format!("{slug}.{e}"));
+            let bytes = std::fs::read(&p).ok()?;
+            let (w, h) = if *e == "svg" { (0, 0) } else { image::image_dimensions(&p).ok()? };
+            Some(ResolvedRes { hash: ContentHash::of(&bytes), path: p.display().to_string(), w, h, alpha: true })
+        })
+    }
 }
 
 impl Resources for SmokeRes {
-    fn image(&self, _r: &cue_contracts::doc::node::ImageRef) -> Option<ResolvedRes> {
-        None
+    fn image(&self, r: &cue_contracts::doc::node::ImageRef) -> Option<ResolvedRes> {
+        match r {
+            cue_contracts::doc::node::ImageRef::Res { res } => self.find(res, &["png", "jpg", "jpeg", "webp"]),
+            cue_contracts::doc::node::ImageRef::Asset { .. } => None,
+        }
     }
-    fn vector(&self, _r: &cue_contracts::ids::ResRef) -> Option<ResolvedRes> {
-        None
+    fn vector(&self, r: &cue_contracts::ids::ResRef) -> Option<ResolvedRes> {
+        self.find(r, &["svg"])
     }
     fn part_set(&self, _r: &cue_contracts::ids::ResRef) -> Option<cue_contracts::doc::parts::PartSet> {
         None
@@ -78,7 +96,8 @@ fn herr(e: impl std::fmt::Display) -> HarnessError {
 
 impl Smoke {
     /// Open `clip`, whose index lives under `index_root/<content hash>/`, with synthetic beats
-    /// of `beat_s` seconds. `plugins` is where `@plugin:` shaders and template files resolve.
+    /// of `beat_s` seconds. `plugins` is where `@plugin:` shaders and template files resolve;
+    /// `@res:` references resolve under `res` (the craft runner's output root).
     ///
     /// # Errors
     /// The clip is not indexed (stage 6), the library or a model store does not load, no GPU.
@@ -87,6 +106,7 @@ impl Smoke {
         index_root: &Path,
         library: &Path,
         plugins: &Path,
+        res: &Path,
         beat_s: f64,
     ) -> Result<Smoke, HarnessError> {
         let hash = ContentHash::of(&std::fs::read(clip).map_err(herr)?);
@@ -123,7 +143,7 @@ impl Smoke {
             lib,
             style,
             registry,
-            res: SmokeRes { dir: plugins.to_owned() },
+            res: SmokeRes { dir: plugins.to_owned(), res: res.to_owned() },
             media,
             locator,
             tracks,
@@ -170,6 +190,12 @@ impl Smoke {
         let src = FileSource::new(&self.locator);
         let fr = self.engine.render(ir, f, w, height, &src, &self.tracks).map_err(|e| e.to_string())?;
         image::RgbaImage::from_raw(w, height, fr.pixels.data).ok_or_else(|| "short frame".to_owned())
+    }
+
+    /// Grade every shot through a `.cube` (the template's `[optics].lut`; a path inside the
+    /// plugins folder, or an absolute one).
+    pub fn grade(&mut self, lut: &str) {
+        self.style.header.optics.lut = Some(lut.to_owned());
     }
 
     /// Render and save frames; returns their paths.

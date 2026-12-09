@@ -2296,6 +2296,17 @@
           ],
           "format": "double"
         },
+        "mask_map": {
+          "description": "The image of a `map` mask.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "mask_angle": {
           "description": "Direction of a wipe or tear, degrees (0 = left to right).",
           "type": [
@@ -2390,6 +2401,11 @@
           "description": "Only outside the subject matte.",
           "type": "string",
           "const": "background"
+        },
+        {
+          "description": "A grey image (`mask=\"@res:textures/<map>\"`): black never shows, and the amount uncovers\nfrom white down, so a gradient map wipes in its own order and a hard map cuts.",
+          "type": "string",
+          "const": "map"
         }
       ]
     },

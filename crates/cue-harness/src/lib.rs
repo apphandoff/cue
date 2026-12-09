@@ -36,4 +36,5 @@ pub enum HarnessError {
     Template(String),
 }
 pub mod canvas;
+pub mod craft;
 pub mod smoke;

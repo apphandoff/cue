@@ -34,6 +34,7 @@ fn main() {
         &env("CUE_INDEX_DIR", "target/v1-smoke/index"),
         &env("CUE_LIBRARY", "library"),
         &env("CUE_PLUGINS", "target/v1-smoke/plugins"),
+        &env("CUE_RES", "target/v1-smoke/res"),
         2.0,
     ) {
         Ok(s) => s,
@@ -42,6 +43,11 @@ fn main() {
             std::process::exit(1);
         }
     };
+    if let Ok(l) = std::env::var("CUE_LUT")
+        && !l.is_empty()
+    {
+        smoke.grade(&l);
+    }
     let fr: Vec<(&str, f64)> = frames.iter().map(|(b, t)| (b.as_str(), *t)).collect();
     match smoke.shots(&body, &fr, height, &PathBuf::from(&args[3]), &name) {
         Ok(paths) => {

@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CraftResult",
+  "description": "A job's answer: its outputs and what the tool measured (a fit's error, a script's log).",
+  "type": "object",
+  "properties": {
+    "outputs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CraftOutput"
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "curve": {
+      "description": "For `fit-curve`: the named curve that fits (or the new one), and its RMS error.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FittedCurve"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "outputs"
+  ],
+  "$defs": {
+    "CraftOutput": {
+      "description": "What a job made.",
+      "type": "object",
+      "properties": {
+        "reference": {
+          "description": "`@res:illustrations/<name>`, `@res:luts/<name>`, `@res:textures/<name>`, or\n`curve:<name>` for a fitted curve.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The file written.",
+          "type": "string"
+        },
+        "hash": {
+          "description": "Its content hash.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reference",
+        "path",
+        "hash"
+      ]
+    },
+    "FittedCurve": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "error": {
+          "type": "number",
+          "format": "double"
+        },
+        "new": {
+          "description": "A new curve was fitted (no library curve was within tolerance).",
+          "type": "boolean"
+        },
+        "segments": {
+          "description": "Cubic segments `[c1x, c1y, c2x, c2y, tox, toy]`.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "minItems": 6,
+            "maxItems": 6
+          }
+        }
+      },
+      "required": [
+        "name",
+        "error",
+        "new",
+        "segments"
+      ]
+    }
+  }
+}

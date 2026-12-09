@@ -30,8 +30,11 @@ macro_rules! schemas {
 }
 
 fn json_schemas(files: &mut Files) -> Result<(), String> {
-    use crate::{cfg, critic, doc, index, ipc, log, run, verbs};
+    use crate::{cfg, craft, critic, doc, index, ipc, log, run, verbs};
     schemas!(files;
+        // the craft runner (v1 §2.6)
+        "craft.job" => craft::CraftJob,
+        "craft.result" => craft::CraftResult,
         // documents (KDL schemas, as the typed AST each parser produces)
         "scene" => doc::scene::SceneDoc,
         "storyboard" => doc::storyboard::Storyboard,
@@ -91,8 +94,10 @@ fn json_schemas(files: &mut Files) -> Result<(), String> {
 }
 
 fn ts_types() -> Types {
-    use crate::{cfg, codes, critic, doc, index, ipc, log, media, run, traits, verbs};
+    use crate::{cfg, codes, craft, critic, doc, index, ipc, log, media, run, traits, verbs};
     Types::default()
+        .register::<craft::CraftJob>()
+        .register::<craft::CraftResult>()
         .register::<codes::Code>()
         .register::<codes::CodeKind>()
         .register::<codes::Diagnostic>()

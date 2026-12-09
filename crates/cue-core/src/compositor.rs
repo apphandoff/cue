@@ -235,6 +235,8 @@ struct Surf {
     uv: Option<[f64; 4]>,
     /// kind, amount, angle (rad), feather (card.wgsl `mask`).
     mask: [f32; 4],
+    /// A map mask's image (a cached image).
+    mask_map: Option<ContentHash>,
     /// Corner radius and border width, card heights.
     radius: f64,
     border_w: f64,
@@ -440,6 +442,17 @@ fn bgl(device: &wgpu::Device, label: &str) -> wgpu::BindGroupLayout {
             },
             wgpu::BindGroupLayoutEntry {
                 binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            // a `map` mask's image
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -1231,7 +1244,7 @@ impl Engine {
             {
                 subject_needed = true;
             }
-            matte_needed |= n.surface.mask.is_some_and(|m| {
+            matte_needed |= n.surface.mask.as_ref().is_some_and(|m| {
                 matches!(m.kind, cue_contracts::doc::node::MaskKind::Subject | cue_contracts::doc::node::MaskKind::Background)
             });
         }
@@ -1300,6 +1313,20 @@ impl Engine {
             let boil = mat.as_ref().and_then(|m| m.boil.as_ref()).map_or(0.0, |b| b.strength);
             let boil_seed =
                 mat.as_ref().and_then(|m| m.boil.as_ref()).map_or(0, |b| (t.as_secs_f64() * b.fps).floor() as u32);
+            // the free zone a node is anchored to, as (width, height) in frame heights
+            let zone_box = |n: &cue_doc::ir::IrNode| {
+                n.anchor.as_ref().and_then(|a| a.zone).map(|z| {
+                    let s = solver.rest_plate(tracks)[3];
+                    [(z[2] * aspect * s).min(aspect * SAFE_W), z[3] * s]
+                })
+            };
+            let mask_map = match n.surface.mask.as_ref().and_then(|m| m.map.as_ref()) {
+                Some(r) => {
+                    self.image(&r.hash, &r.path)?;
+                    Some(r.hash.clone())
+                }
+                None => None,
+            };
             let base = CardDraw {
                 tex: Tex::Temp(0),
                 screen: None,
@@ -1323,9 +1350,16 @@ impl Engine {
                     spin: st.spin,
                     deform: n.surface.deform.map(|(k, _)| (k, st.deform)),
                     phase: (t - n.span.start).as_secs_f64(),
-                    mask: n.surface.mask.map_or([0.0; 4], |m| {
-                        [mask_code(m.kind), st.mask as f32, m.angle.to_radians() as f32, m.feather as f32]
+                    mask: n.surface.mask.as_ref().map_or([0.0; 4], |m| {
+                        // a map mask whose image did not resolve cuts nothing
+                        let code = if m.kind == cue_contracts::doc::node::MaskKind::Map && mask_map.is_none() {
+                            0.0
+                        } else {
+                            mask_code(m.kind)
+                        };
+                        [code, st.mask as f32, m.angle.to_radians() as f32, m.feather as f32]
                     }),
+                    mask_map,
                     // the back of a turned page is card stock: the template's `stock` token, else a
                     // warm uncoated white (a dark `paper` ground is a background, not a page)
                     back: n.surface.deform.map(|_| palette("stock").map_or([0.80, 0.77, 0.71], |c| [c.0[0], c.0[1], c.0[2]])),
@@ -1471,13 +1505,30 @@ impl Engine {
                         }
                     };
                     let (has_fill, has_stroke) = (fill.is_some(), stroke.is_some() || fill.is_none());
+                    // `size` is the art's height in frame heights; in a free zone it shrinks to
+                    // fit the zone, as a text block does. The art is drawn at its shown size.
+                    let [vw, vh] = [art.view[2], art.view[3]];
+                    let natural = [vw, vh].map(|x| x * crate::kit::ART_SPAN / vw.max(vh).max(1e-9));
+                    let mut k = st.size.map_or(1.0, |sz| sz / natural[1].max(1e-6));
+                    if let Some(z) = zone_box(n) {
+                        k *= (z[0] / (natural[0] * k * st.scale).max(1e-6)).min(z[1] / (natural[1] * k * st.scale).max(1e-6)).min(1.0);
+                    }
+                    let k = (k * 256.0).round().max(1.0) / 256.0;
+                    let key = ContentHash::of(format!("{}|{k}", key.as_str()).as_bytes());
                     let (hash, c, s) = self.placed_cached(key, || {
-                        crate::kit::import_shape(&art, vector, has_fill, has_stroke, tr, st.dash_offset, fpx)
+                        crate::kit::import_shape(&art, vector, has_fill, has_stroke, tr, st.dash_offset, fpx * k)
                     });
+                    let size = [s[0] * k * st.scale, s[1] * k * st.scale];
+                    let mut center = placed_center(&st, [c[0] * k, c[1] * k], n.z);
+                    if zone_box(n).is_some() {
+                        // art set in a zone stays inside the title-safe width, as a text block does
+                        let half = (aspect * SAFE_W - size[0]).max(0.0) / 2.0;
+                        center[0] = center[0].clamp(-half, half);
+                    }
                     draws.push(CardDraw {
                         tex: Tex::Cached(hash),
-                        center: placed_center(&st, c, n.z),
-                        size: [s[0] * st.scale, s[1] * st.scale],
+                        center,
+                        size,
                         premult: true,
                         tint: stroke.or(*fill).or(n.tint),
                         ..base
@@ -1759,10 +1810,7 @@ impl Engine {
                     // a block set in a free zone wraps to the zone and shrinks to fit it (its
                     // longest word, its lines), never below 70 % of its size: the zone is the
                     // space the index found clear of the body and the source's own text
-                    let zone = n.anchor.as_ref().and_then(|a| a.zone).map(|z| {
-                        let s = solver.rest_plate(tracks)[3];
-                        [(z[2] * aspect * s).min(safe_w), z[3] * s]
-                    });
+                    let zone = zone_box(n);
                     let wrap_w = zone.map_or(safe_w, |z| z[0]);
                     let max_w = (wrap_w / rest * f64::from(h)) as f32;
                     let max_lines = if matches!(n.side, Some(Side::Behind)) { 2 } else { 3 };
@@ -1852,7 +1900,13 @@ impl Engine {
                     draws.extend(co);
                 }
                 IrKind::Shape { generator: Some((g, dials)), stroke, fill, vector, .. } => {
-                    let px = ((f64::from(h) * 0.6) as u32).clamp(64, 2048);
+                    // `size` is the card's side in frame heights (0.6 by default), fitted to a
+                    // free zone like a text block
+                    let mut side = st.size.unwrap_or(0.6);
+                    if let Some(z) = zone_box(n) {
+                        side = side.min(z[0].min(z[1]) / st.scale.max(1e-6));
+                    }
+                    let px = ((f64::from(h) * side) as u32).clamp(64, 4096);
                     let key = ContentHash::of(
                         format!(
                             "shape|{g:?}|{dials:?}|{vector:?}|{:.4}|{:.4}|{:.4}|{px}",
@@ -1864,7 +1918,7 @@ impl Engine {
                         self.raster_cached(key, || raster::shape(*g, dials, vector, st.trim, st.dash_offset, px));
                     draws.push(CardDraw {
                         tex: Tex::Cached(hash),
-                        size: [0.6 * st.scale, 0.6 * st.scale],
+                        size: [side * st.scale, side * st.scale],
                         premult: true,
                         tint: stroke.or(*fill).or(n.tint),
                         ..base
@@ -2215,6 +2269,7 @@ impl Engine {
                 Tex::Temp(i) => temps.get(*i).map(|x| &x.0.view),
             };
             let Some(view) = view else { continue };
+            let mask_view = d.surf.mask_map.as_ref().and_then(|h| self.images.get(h)).map_or(matte_view, |x| &x.0.view);
             let range = if d.surf.deform.is_some() {
                 let grow = [-f64::from(u.v[19][0]), -f64::from(u.v[19][1])];
                 let Some(mv) = mesh_vertices(d, &cam, aspect, w, h, grow) else { continue };
@@ -2243,6 +2298,7 @@ impl Engine {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(matte_view) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(mask_view) },
                 ],
             });
             groups.push((bg, range, d.order.clone()));
@@ -3190,6 +3246,7 @@ fn mask_code(k: cue_contracts::doc::node::MaskKind) -> f32 {
         MaskKind::Wipe => 4.0,
         MaskKind::Subject => 5.0,
         MaskKind::Background => 6.0,
+        MaskKind::Map => 7.0,
     }
 }
 

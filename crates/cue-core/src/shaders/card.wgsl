@@ -18,7 +18,7 @@ struct Card {
     misc: vec4<f32>,             // out width, out height, card seed, glow
     vel01: vec4<f32>,            // corner 0 and 1 screen velocity across the shutter (px)
     vel23: vec4<f32>,            // corner 2 and 3
-    mask: vec4<f32>,             // kind (0 none 1 torn 2 ink 3 iris 4 wipe 5 subject 6 background), amount, angle (rad), feather
+    mask: vec4<f32>,             // kind (0 none 1 torn 2 ink 3 iris 4 wipe 5 subject 6 background 7 map), amount, angle (rad), feather
     frame: vec4<f32>,            // corner radius (card heights), card aspect (w/h), border width (card heights), matte bound (0/1)
     border: vec4<f32>,           // border rgb (linear), enabled
     back: vec4<f32>,             // back-face rgb (linear), enabled
@@ -31,6 +31,7 @@ struct Card {
 @group(0) @binding(1) var tex: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
 @group(0) @binding(3) var matte: texture_2d<f32>;
+@group(0) @binding(4) var mask_map: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -138,6 +139,15 @@ fn mask_at(luv: vec2<f32>, pos: vec2<f32>) -> vec2<f32> {
         let m = matte_at(pos);
         let cov = select(1.0 - m, m, kind == 5u);
         return vec2(mix(1.0, cov, clamp(amount, 0.0, 1.0)), 0.0);
+    }
+    if (kind == 7u) {
+        // a grey map: black never shows; the amount uncovers from white down
+        if (any(luv < vec2(0.0)) || any(luv > vec2(1.0))) {
+            return vec2(0.0, 0.0);
+        }
+        let m = textureSampleLevel(mask_map, samp, luv, 0.0).r;
+        let lim = 1.0 - clamp(amount, 0.0, 1.0);
+        return vec2(smoothstep(lim, lim + f, m), 0.0);
     }
     let aspect = card.frame.y;
     let q = (luv - 0.5) * vec2(aspect, 1.0);

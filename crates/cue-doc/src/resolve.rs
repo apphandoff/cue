@@ -897,6 +897,7 @@ impl R<'_, '_> {
 
     /// Resolve a node's surface stack.
     fn surface(&mut self, at: &NodeId, s: &cue_contracts::doc::node::Surface) -> crate::ir::IrSurface {
+        let map = s.mask_map.as_ref().and_then(|r| self.image(at, &ImageRef::Res { res: r.clone() }));
         crate::ir::IrSurface {
             spin: s.spin.unwrap_or(0.0),
             deform: s.deform.map(|k| (k, s.deform_amount.unwrap_or(0.5))),
@@ -905,6 +906,7 @@ impl R<'_, '_> {
                 amount: s.mask_amount.unwrap_or(1.0),
                 angle: s.mask_angle.unwrap_or(0.0),
                 feather: s.mask_feather.unwrap_or(0.04),
+                map,
             }),
             shader: s.shader.as_ref().and_then(|r| self.shader(at, "shader", r, &s.params)),
         }

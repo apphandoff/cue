@@ -575,7 +575,9 @@ pub fn node(n: &Node, indent: usize, out: &mut String) {
     if let Some(v) = su.deform_amount {
         p.push(format!("deform-amount={}", num(v)));
     }
-    if let Some(m) = su.mask {
+    if let Some(r) = &su.mask_map {
+        p.push(format!("mask={}", q(r.as_str())));
+    } else if let Some(m) = su.mask {
         p.push(format!("mask={}", q(&kebab(&m))));
     }
     for (k, v) in [("mask-amount", su.mask_amount), ("mask-angle", su.mask_angle), ("mask-feather", su.mask_feather)] {

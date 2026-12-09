@@ -281,7 +281,7 @@ impl Solver<'_> {
         st.size = n.size;
         st.spin = n.surface.spin;
         st.deform = n.surface.deform.map_or(0.0, |d| d.1);
-        st.mask = n.surface.mask.map_or(1.0, |m| m.amount);
+        st.mask = n.surface.mask.as_ref().map_or(1.0, |m| m.amount);
         if let Some(p) = &n.enter {
             self.preset(p, t, &mut st, true);
         }

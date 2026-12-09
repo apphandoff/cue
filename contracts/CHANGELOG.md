@@ -5,6 +5,22 @@ change set: bump `cue-contracts`'s version, regenerate this folder (`cargo xtask
 update the golden fixtures, update every dependent crate, re-run every affected acceptance suite,
 and record it here and in `STATE.md`.
 
+## 1.6.0 — amendment: the craft runner and map masks
+
+- `craft::CraftJob` (`craft.job`), tagged by `tool`: `stroke`, `arrow`, `bracket`, `diagram`,
+  `chart` (plain-path SVG line art, hand-drawn or drafted, charts and diagrams as layers),
+  `lut` (a staged grade baked to `.cube`), `torn-mask`, `gobo`, `texture` (grey PNGs),
+  `fit-curve` (names sampled or tracked motion with a library curve, or fits and saves a new
+  one), `script` (sandboxed Python writing `.svg` / `.png` / `.cube`).
+  `craft::CraftResult` (`craft.result`): the outputs by document reference, notes, the fit.
+- `MaskKind::Map` and `Surface.mask_map`: `mask="@res:textures/<name>"` uses a grey image as
+  an alpha and a reveal order (black never shows, `mask-amount` uncovers from white down).
+- Engine (not a schema): `shape` honours `size` (an imported art's height, a generated card's
+  side), and art anchored in a free zone fits the zone and stays title-safe, as text does.
+- Why: v1 §2.6 — templates and the Toolsmith make their own resources; zero hand-built assets.
+- Affected: `craft.rs` (new), `doc/node.rs`, generated `schema/` and `ts/`.
+  Suites re-run: fast per-crate checks and real-pixel smoke renders on both clips.
+
 ## 1.5.0 — amendment: motion lock (headlock, source furniture, audio transients)
 
 - `Rig::Headlock` (`camera rig="headlock" anchor= amount=`): the plate pans and levels so the

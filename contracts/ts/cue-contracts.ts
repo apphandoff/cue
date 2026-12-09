@@ -81,6 +81,20 @@ export type ArchetypeUses = {
 	canvas?: boolean,
 };
 
+export type ArrowSpec = {
+	name: Name,
+	/**  Tail and tip in the unit box. */
+	from: [(number | null), (number | null)],
+	to: [(number | null), (number | null)],
+	/**  Sideways bow as a fraction of the length (−1..1, + bows left of travel). */
+	bend?: number | null,
+	head?: Head,
+	/**  Heads at both ends. */
+	both?: boolean,
+	aspect?: number | null,
+	hand?: Hand,
+};
+
 /**  `[art]`: the locked art-direction wrapper for generated layers (06 §5). */
 export type ArtSection = {
 	wrapper: string,
@@ -236,6 +250,25 @@ export type BeatsHeader = {
 export type Boil = {
 	fps: number | null,
 	strength: number | null,
+};
+
+export type BracketKind = 
+/**  `{` curly brace. */
+"brace" | 
+/**  `[` square bracket. */
+"square" | 
+/**  `(` round. */
+"round" | 
+/**  Two corner marks (a viewfinder). */
+"corners";
+
+export type BracketSpec = {
+	name: Name,
+	kind: BracketKind,
+	/**  The bracket opens to the right (`[`) by default; `facing` turns it: right|left|up|down. */
+	facing?: string,
+	aspect?: number | null,
+	hand?: Hand,
 };
 
 /**  Breath after the beat. */
@@ -398,6 +431,28 @@ export type Case = "sentence" | "upper" | "lower" | "title" | "as-is";
 
 /**  A Tauri `ipc::Channel` id, passed by the shell. */
 export type ChannelRef = number;
+
+export type ChartKind = "bar" | 
+/**  Bars of each index stacked. */
+"stacked-bar" | "line" | "area" | "radar";
+
+/**
+ *  A data chart: a `-grid` layer and one layer per series (`-s1`, `-s2`, …); labels and values
+ *  are `text` nodes, so they share the template's type.
+ */
+export type ChartSpec = {
+	name: Name,
+	kind: ChartKind,
+	/**  Series × values (≥ 1 series, ≥ 2 values each; radar ≥ 3). */
+	series: ((number | null)[])[],
+	/**  The value axis top; the data's own maximum (rounded up) when absent. */
+	max?: number | null,
+	/**  Smooth lines (monotone cubic) instead of straight segments. */
+	smooth?: boolean,
+	/**  Grid lines across the value axis (0 = none). */
+	grid?: number,
+	aspect?: number | null,
+};
 
 /**  A coalesced chat message (for snapshots; live updates arrive as deltas). */
 export type ChatMessage = {
@@ -663,6 +718,52 @@ export type ComponentsSection = {
 /**  A content hash (sha256, lowercase hex). */
 export type ContentHash = string;
 
+/**  One craft job. */
+export type CraftJob = {
+	tool: "stroke",
+} & StrokeSpec | {
+	tool: "arrow",
+} & ArrowSpec | {
+	tool: "bracket",
+} & BracketSpec | {
+	tool: "diagram",
+} & DiagramSpec | {
+	tool: "chart",
+} & ChartSpec | {
+	tool: "lut",
+} & LutSpec | {
+	tool: "torn-mask",
+} & TornSpec | {
+	tool: "gobo",
+} & GoboSpec | {
+	tool: "texture",
+} & TextureSpec | {
+	tool: "fit-curve",
+} & FitCurveSpec | {
+	tool: "script",
+} & ScriptSpec;
+
+/**  What a job made. */
+export type CraftOutput = {
+	/**
+	 *  `@res:illustrations/<name>`, `@res:luts/<name>`, `@res:textures/<name>`, or
+	 *  `curve:<name>` for a fitted curve.
+	 */
+	reference: string,
+	/**  The file written. */
+	path: string,
+	/**  Its content hash. */
+	hash: string,
+};
+
+/**  A job's answer: its outputs and what the tool measured (a fit's error, a script's log). */
+export type CraftResult = {
+	outputs: CraftOutput[],
+	notes?: string[],
+	/**  For `fit-curve`: the named curve that fits (or the new one), and its RMS error. */
+	curve?: FittedCurve | null,
+};
+
 /**  The whole critic outcome for one round. */
 export type CriticReport = {
 	/**  1..=3 fix rounds (09 §1). */
@@ -679,6 +780,16 @@ export type CueEvent = {
 	space: SpaceId,
 	run?: RunId | null,
 } & EventBody;
+
+/**  Where the motion to fit comes from. */
+export type CurveSource = 
+/**  `(t, v)` samples, any scale; normalised to 0..1 both ways (start → end). */
+{ from: "samples"; samples: ([(number | null), (number | null)])[] } | 
+/**
+ *  A tracked anchor of an indexed clip between two source times: its travel along its main
+ *  direction, normalised.
+ */
+{ from: "track"; anchor: Anchor; from_s: number | null; to_s: number | null };
 
 /**  `cut grid="words" pacing="snappy"`. */
 export type Cut = {
@@ -735,6 +846,31 @@ export type Diagnostic = {
 	hint: string,
 	did_you_mean?: string | null,
 	alternatives?: string[],
+};
+
+export type DiagramEdge = {
+	from: Name,
+	to: Name,
+	bend?: number | null,
+	head?: Head,
+};
+
+export type DiagramNode = {
+	id: Name,
+	/**  Centre in the unit box. */
+	at: [(number | null), (number | null)],
+	/**  Width, height in the unit box. */
+	size: [(number | null), (number | null)],
+	shape?: NodeShape,
+};
+
+/**  Nodes and edges: two layers (`<name>-nodes`, `<name>-edges`); labels are `text` nodes. */
+export type DiagramSpec = {
+	name: Name,
+	nodes: DiagramNode[],
+	edges?: DiagramEdge[],
+	aspect?: number | null,
+	hand?: Hand,
 };
 
 /**  A declared dial: typed, ranged, with a default (07 §2: out-of-range values clamp). */
@@ -969,6 +1105,25 @@ export type FirstRunStatus = {
 	free_bytes_gb: number | null,
 };
 
+/**  Fit a motion to the library's curves, or to a new curve when none is within `tolerance`. */
+export type FitCurveSpec = {
+	name: Name,
+	source: CurveSource,
+	/**  The largest RMS error (0..1 of the travel) a named curve may have and still be the answer. */
+	tolerance?: number | null,
+	/**  Save a new fitted curve under `name` when no named curve fits. */
+	save?: boolean,
+};
+
+export type FittedCurve = {
+	name: string,
+	error: number | null,
+	/**  A new curve was fitted (no library curve was within tolerance). */
+	new: boolean,
+	/**  Cubic segments `[c1x, c1y, c2x, c2y, tox, toy]`. */
+	segments: ([(number | null), (number | null), (number | null), (number | null), (number | null), (number | null)])[],
+};
+
 export type FloatSpec = {
 	amp: number | null,
 	freq: number | null,
@@ -1129,6 +1284,30 @@ export type Glyphs = {
 	finish?: GlyphFinish | null,
 };
 
+export type GoboPattern = 
+/**  Venetian-blind slats. */
+"blinds" | 
+/**  A window frame of panes. */
+"window" | 
+/**  Dappled leaf shadow. */
+"leaves" | 
+/**  A lattice / trellis. */
+"lattice";
+
+/**  A gobo: a light pattern (white = lit) a `gobo` shader or light projects. */
+export type GoboSpec = {
+	name: Name,
+	pattern: GoboPattern,
+	/**  Slats, panes per side or leaf clusters. */
+	count?: number,
+	/**  Degrees. */
+	angle?: number | null,
+	/**  Penumbra 0..1. */
+	softness?: number | null,
+	size?: [number, number],
+	seed?: number,
+};
+
 /**  GPU memory budget (01 §13). */
 export type GpuBudget = {
 	os_budget_mb: number,
@@ -1147,6 +1326,16 @@ export type Grain = {
 /**  Grain kinds for the glue shader (01 §8.2). */
 export type GrainKind = "35mm" | "16mm" | "scanlines" | "paper";
 
+/**  How hand-made a line looks: 0 = drafted, 1 = a quick marker. */
+export type Hand = {
+	/**  Wobble along the line, 0..1. */
+	rough?: number | null,
+	/**  Overdrawn passes, 1..3 (a marker goes over itself). */
+	passes?: number,
+	/**  The jitter seed; the same seed redraws the same line. */
+	seed?: number,
+};
+
 /**  Velocity handoff (01 §6). */
 export type Handoff = "auto" | "off";
 
@@ -1162,6 +1351,13 @@ export type HandoffSummary = {
 	jobs_in_flight: JobId[],
 	intent_note: string,
 };
+
+/**  An arrow's head. */
+export type Head = 
+/**  Two strokes. */
+"open" | 
+/**  A filled triangle outline. */
+"closed" | "none";
 
 /**  Editability: a number always shipped with its reasons (02 §5). */
 export type Headroom = {
@@ -1399,6 +1595,43 @@ export type LookSpill = {
 	range?: [number, number] | null,
 };
 
+/**
+ *  A colour grade baked to a 3D LUT (`.cube`). Every field is optional and neutral by default;
+ *  the stages run in order: exposure → white balance → contrast → lift/gamma/gain → split tone →
+ *  saturation → duotone → film shoulder.
+ */
+export type LutSpec = {
+	name: Name,
+	/**  Grid size: 17, 33 or 65 (33 when 0). */
+	size?: number,
+	/**  Stops. */
+	exposure?: number | null,
+	/**  −1 cool … +1 warm. */
+	temperature?: number | null,
+	/**  −1 green … +1 magenta. */
+	tint?: number | null,
+	/**  −1..1 around mid grey. */
+	contrast?: number | null,
+	/**  Per-channel offsets of the darks (−0.2..0.2). */
+	lift?: [(number | null), (number | null), (number | null)],
+	/**  Per-channel gamma (0 = 1). */
+	gamma?: [(number | null), (number | null), (number | null)],
+	/**  Per-channel gain (0 = 1). */
+	gain?: [(number | null), (number | null), (number | null)],
+	/**  The colour the shadows lean to, and the highlights (linear RGB 0..1, zero = none). */
+	shadows?: [(number | null), (number | null), (number | null)],
+	highlights?: [(number | null), (number | null), (number | null)],
+	/**  How far the split tone leans (0..1). */
+	split?: number | null,
+	/**  0 = grey, 1 = as is (the default), 2 = doubled. */
+	saturation?: number | null,
+	/**  Map luma onto two inks (dark, light), linear RGB; `duotone_mix` 0..1 (1 by default). */
+	duotone?: [([(number | null), (number | null), (number | null)]), ([(number | null), (number | null), (number | null)])] | null,
+	duotone_mix?: number | null,
+	/**  A film shoulder that rolls highlights off instead of clipping. */
+	film?: boolean,
+};
+
 /**  A mask-fill edge. */
 export type MaskEdge = "clean" | "cloud";
 
@@ -1425,7 +1658,12 @@ export type MaskKind =
 /**  Only inside the subject matte. */
 "subject" | 
 /**  Only outside the subject matte. */
-"background";
+"background" | 
+/**
+ *  A grey image (`mask="@res:textures/<map>"`): black never shows, and the amount uncovers
+ *  from white down, so a gradient map wipes in its own order and a hard map cuts.
+ */
+"map";
 
 /**  One `[materials]` entry (01 §8.1). */
 export type Material = {
@@ -1552,6 +1790,8 @@ export type NodeId = string;
 export type NodeKind = "matte" | "plate" | "prop" | "part" | "text" | "shape" | "group" | "camera" | "light" | "component" | "transition" | "fx" | "audio" | 
 /**  A live sub-viewport of the source footage (v1 primitive 2.2). */
 "view";
+
+export type NodeShape = "box" | "circle" | "pill" | "diamond";
 
 /**  A signed offset. */
 export type Offset = {
@@ -2031,6 +2271,19 @@ export type SceneHeader = {
 	template: TemplatePin,
 };
 
+/**
+ *  A Python script run in the sandbox: no network, no subprocesses, no writes outside its
+ *  output folder, a time limit. It reads `CUE_IN` (copied inputs) and writes into `CUE_OUT`;
+ *  every `.svg` / `.png` / `.cube` it leaves there becomes a resource.
+ */
+export type ScriptSpec = {
+	name: Name,
+	source: string,
+	/**  Seconds (1..120, 30 when 0). */
+	timeout_s?: number,
+	seed?: number,
+};
+
 /**  A span in seconds on the source (records are for reading, not identity: beats are keys). */
 export type SecSpan = {
 	start: number | null,
@@ -2292,6 +2545,33 @@ export type StoryboardResult = {
 	warnings: string[],
 };
 
+/**  An accent stroke. */
+export type StrokeKind = 
+/**  A marker line under a word. */
+"underline" | 
+/**  A rising tapered sweep. */
+"swoosh" | 
+/**  A loose loop around something. */
+"circle" | 
+/**  A line through a word. */
+"strike" | 
+/**  A tick. */
+"check" | 
+/**  An X. */
+"cross" | 
+/**  Short rays out of a point (an emphasis burst). */
+"burst" | 
+/**  A zig-zag scribble filling a box. */
+"scribble";
+
+export type StrokeSpec = {
+	name: Name,
+	kind: StrokeKind,
+	/**  The box's width / height. */
+	aspect?: number | null,
+	hand?: Hand,
+};
+
 /**  A validated `style.cue`. */
 export type StyleCue = {
 	header: StyleHeader,
@@ -2360,6 +2640,8 @@ export type Surface = {
 	deform_amount?: number | null,
 	mask?: MaskKind | null,
 	mask_amount?: number | null,
+	/**  The image of a `map` mask. */
+	mask_map?: ResRef | null,
 	/**  Direction of a wipe or tear, degrees (0 = left to right). */
 	mask_angle?: number | null,
 	/**  Edge softness, as a fraction of the layer. */
@@ -2455,6 +2737,28 @@ export type Texture = {
 /**  Print textures (01 §8.1 stage 4). */
 export type TextureKind = "riso" | "halftone" | "stipple" | "chalk" | "flat";
 
+export type TexturePattern = 
+/**  Paper fibre and tooth. */
+"paper" | 
+/**  Film grain. */
+"grain" | 
+/**  A dot screen. */
+"halftone" | 
+/**  Risograph: dot screen with misregistered ink breakup. */
+"riso";
+
+/**  A tileable grey-scale texture. */
+export type TextureSpec = {
+	name: Name,
+	kind: TexturePattern,
+	/**  Feature size in pixels (fibre, grain, dot pitch). */
+	scale?: number | null,
+	/**  Strength 0..1. */
+	amount?: number | null,
+	size?: [number, number],
+	seed?: number,
+};
+
 /**  A point or span on the master timeline, in 1/240000 s. */
 export type Ticks = number;
 
@@ -2487,6 +2791,20 @@ export type ToolDef = {
 	name: string,
 	description: string,
 	input_schema: unknown,
+};
+
+export type TornSide = "top" | "bottom" | "left" | "right";
+
+/**  A torn-paper alpha mask (white = paper): one ripped edge with fibres. */
+export type TornSpec = {
+	name: Name,
+	/**  The torn side. */
+	side: TornSide,
+	/**  How deep the tear wanders, as a fraction of the size (0.01..0.3). */
+	depth?: number | null,
+	/**  Pixel size. */
+	size?: [number, number],
+	seed?: number,
 };
 
 export type TraceMode = "ink" | "outline";

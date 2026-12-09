@@ -98,6 +98,10 @@ updated: 2026-12-09 · by: Claude (Opus 5.5) · commit: see `git log -1`
 - `Rig::Headlock` (plate pan + eye-line levelling, push owned by the plate, bounded by the picture) · source furniture in stage 6 v5 (`cue-index/furniture.rs`: PP-OCRv5 det → `source.text.<n>`, letterbox `content_box` the plate covers, depth `subject.body` + 6 bands) · stage 8 v2 free zones avoid body/text/bars, zone text wraps + fits · audio transients (`BeatRecord.hits`, `b07.hit|hit(n)|drop`, `BusKind::Transient` → `audio_energy()`); smoke-verified on both clips (`out/sheet-furniture.png`).
 - Gates: workspace clippy `-D warnings` clean · `contracts --check` 52 match · lib tests cue-contracts 25, cue-core 31, cue-index 30, cue-doc 7 green. Next: 2.4 fan/cascade/parallax hands, 2.6 craft runner, critic, hands, /reverse, app.
 
+## v1 craft runner (§2.6, contracts 1.6.0)
+- `cue-harness/craft/`: geometry (hand-drawn strokes/arrows/brackets/diagrams, layered bar/stacked/line/area/radar charts → plain-path SVG), lab (staged-grade `.cube`, torn mask, gobos, tileable paper/grain/halftone/riso), `fit-curve` (library match or Nelder–Mead 1–2 cubic fit saved to `curves/`), sandboxed Python (`-I`, audit hooks: no net/subprocess/ctypes/writes outside `CUE_OUT`, timeout); `cue-craft <jobs.json>` bin · engine: `mask="@res:textures/x"` map mask, `shape size=` honoured + zone fit + title-safe; smoke `@res:` resolver + `CUE_LUT`; verified on both clips (`out/sheet-craft3.png`, `sheet-craft4.png`, `sheet-lab*.png`).
+- Gates: clippy `-D warnings` clean · `contracts --check` 54 match · lib tests contracts 26, core 31, doc 7, harness 13 green. Not yet: ImageGen adapter + Asset Gate (canvas Half 2), §2.4 fan/cascade/parallax. Next: those, then critic, hands, /reverse, app.
+
 ## working law
 Small targeted per-crate checks in the foreground (`cargo clippy -p <crate>`, `cargo test -p <crate> --lib`). Never chain slow multi-crate accept runs in one background call; never re-run closed phases.
 

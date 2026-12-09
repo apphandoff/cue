@@ -51,7 +51,8 @@ fn bez_d(p0: f64, p1: f64, p2: f64, p3: f64, s: f64) -> f64 {
 }
 
 impl Curve {
-    fn validate(&self, file: &Path) -> Result<(), LibraryError> {
+    /// Check the curve is a legal library curve (monotone in t, ends at (1, 1), in the value band).
+    pub fn validate(&self, file: &Path) -> Result<(), LibraryError> {
         if self.name == "linear" {
             return Err(lerr(file, "the library has no linear curve"));
         }
