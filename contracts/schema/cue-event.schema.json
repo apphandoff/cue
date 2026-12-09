@@ -1604,17 +1604,31 @@
     },
     "TransitionKind": {
       "description": "Motivated transitions (01 §7). There is no crossfade.",
-      "type": "string",
-      "enum": [
-        "whip",
-        "rack-bridge",
-        "flash",
-        "punch-through",
-        "panel-slide",
-        "tape-wipe",
-        "object-carry",
-        "hard-cut",
-        "match-move"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "whip",
+            "rack-bridge",
+            "flash",
+            "punch-through",
+            "panel-slide",
+            "tape-wipe",
+            "object-carry",
+            "hard-cut",
+            "match-move"
+          ]
+        },
+        {
+          "description": "The next beat bleeds in through an ink threshold (v1).",
+          "type": "string",
+          "const": "ink-bleed"
+        },
+        {
+          "description": "A directional speed smear carries the cut (v1).",
+          "type": "string",
+          "const": "smear"
+        }
       ]
     },
     "IndexProgress": {

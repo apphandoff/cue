@@ -25,6 +25,10 @@ use crate::tiles::{FrameKey, InputIdentity, TileCache, TileFormat, frame_key};
 
 /// The title-safe width a text block wraps within, as a fraction of the frame width.
 const SAFE_W: f64 = 0.84;
+/// Seconds an ink-bleed transition takes each side of its cut.
+const TRANSITION_INK: f64 = 0.45;
+/// Seconds a smear transition takes each side of its cut.
+const TRANSITION_SMEAR: f64 = 0.16;
 
 /// Footage, mattes and part textures: provided by `cue-media` and `cue-index`. Every media has
 /// an identity (`InputIdentity`) so the tile cache can key frames by their inputs.
@@ -35,6 +39,9 @@ pub trait Media: InputIdentity {
     fn matte(&self, media: &MediaRef, src_t: Ticks) -> Option<CpuFrame>;
     /// One texture of a part set, RGBA8 straight alpha, sRGB.
     fn part_texture(&self, set: &ResRef, file: &str) -> Option<CpuFrame>;
+    /// Relative inverse depth at `src_t` (near = 255), R8, the index's depth plane (02 stage 6);
+    /// `None` where the media has none.
+    fn depth(&self, media: &MediaRef, src_t: Ticks) -> Option<CpuFrame>;
 }
 
 /// Engine failures.
@@ -50,6 +57,8 @@ pub enum EngineError {
     Text(String),
     #[error("library: {0}")]
     Library(String),
+    #[error("shader {0}")]
+    Shader(String),
 }
 
 /// The determinism record of a frame: BLAKE3-256 of the exact RGBA pixels. Frame hashes are
@@ -124,7 +133,18 @@ const USTRIDE: u64 = 512;
 struct CardU {
     clip: [[f32; 4]; 4],
     world: [[f32; 4]; 4],
-    v: [[f32; 4]; 14],
+    v: [[f32; 4]; 20],
+}
+
+/// One vertex of a deformed card (`vs_mesh`): clip position, card-local uv, world position with
+/// the vertex's shade in `w`, screen velocity across the shutter.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct MeshVertex {
+    clip: [f32; 4],
+    luv: [f32; 2],
+    world: [f32; 4],
+    vel: [f32; 2],
 }
 
 #[repr(C)]
@@ -199,6 +219,134 @@ struct CardDraw {
     seed: u32,
     boil: f64,
     order: (f64, String),
+    /// The v1 surface stack.
+    surf: Surf,
+}
+
+/// A card's v1 surface: yaw, mesh deform, texture sub-rect, mask, frame and back stock.
+#[derive(Clone, Default)]
+struct Surf {
+    /// Yaw, degrees.
+    spin: f64,
+    deform: Option<(cue_contracts::doc::node::Deform, f64)>,
+    /// Seconds into the node (travelling waves).
+    phase: f64,
+    /// The texture rect the card shows (a view's crop), `None` = the whole texture.
+    uv: Option<[f64; 4]>,
+    /// kind, amount, angle (rad), feather (card.wgsl `mask`).
+    mask: [f32; 4],
+    /// Corner radius and border width, card heights.
+    radius: f64,
+    border_w: f64,
+    border: Option<[f32; 3]>,
+    back: Option<[f32; 3]>,
+    /// The texture holds premultiplied linear colour (a layer shader's output).
+    lin: bool,
+    /// A layer-stage shader the card's texture runs through first (`shader=`).
+    layer: Option<LayerFx>,
+    /// Geometry a text finish adds round the type (a selection box, a pill): the node's own
+    /// `shader=` styles the type, not this.
+    decor: bool,
+}
+
+/// A layer-stage shader bound to a card.
+#[derive(Clone)]
+struct LayerFx {
+    compiled: std::sync::Arc<crate::plugin::Compiled>,
+    params: [[f32; 4]; 4],
+    seed: f32,
+}
+
+/// A frame-stage shader pass (`fx` node): drawn at its depth over everything below it.
+struct FxPass {
+    order: (f64, String),
+    compiled: std::sync::Arc<crate::plugin::Compiled>,
+    amount: f32,
+    region: f32,
+    params: [[f32; 4]; 4],
+    seed: f32,
+}
+
+/// Shader params (up to 16) packed into the uniform's four vec4s.
+fn pack_params(p: &[f64]) -> [[f32; 4]; 4] {
+    let mut out = [[0.0f32; 4]; 4];
+    for (i, v) in p.iter().take(16).enumerate() {
+        out[i / 4][i % 4] = *v as f32;
+    }
+    out
+}
+
+/// A card's bind group, its mesh vertex range (deformed cards) and its depth order.
+type CardGroup = (wgpu::BindGroup, Option<std::ops::Range<u32>>, (f64, String));
+
+/// Record one card pass over `groups` into `view`.
+fn draw_cards(
+    enc: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    clear: bool,
+    groups: &[CardGroup],
+    card_pipe: &wgpu::RenderPipeline,
+    mesh_pipe: &wgpu::RenderPipeline,
+    vbuf: Option<&wgpu::Buffer>,
+) {
+    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("cue.cards"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: if clear { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load },
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    // 0 nothing bound, 1 flat cards, 2 meshes
+    let mut bound = 0u8;
+    for (bg, range, _) in groups {
+        pass.set_bind_group(0, bg, &[]);
+        match (range, vbuf) {
+            (Some(r), Some(vb)) => {
+                if bound != 2 {
+                    pass.set_pipeline(mesh_pipe);
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    bound = 2;
+                }
+                pass.draw(r.clone(), 0..1);
+            }
+            _ => {
+                if bound != 1 {
+                    pass.set_pipeline(card_pipe);
+                    bound = 1;
+                }
+                pass.draw(0..4, 0..1);
+            }
+        }
+    }
+}
+
+/// Record a full-frame shader pass writing `target`.
+fn draw_shader(enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, pipe: &wgpu::RenderPipeline, bg: &wgpu::BindGroup) {
+    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("cue.shader"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(pipe);
+    pass.set_bind_group(0, bg, &[]);
+    pass.draw(0..3, 0..1);
 }
 
 /// The engine: device, pipelines, Vello, fonts, caches.
@@ -213,6 +361,9 @@ pub struct Engine {
     /// Parsed illustrations by content hash (`shape import=`).
     vectors: HashMap<ContentHash, std::sync::Arc<crate::kit::VectorArt>>,
     card_pipe: wgpu::RenderPipeline,
+    mesh_pipe: wgpu::RenderPipeline,
+    /// Bound as the matte on frames without one (masks then see no subject).
+    no_matte: Lease,
     glue_pipe: wgpu::RenderPipeline,
     nv12_pipe: wgpu::ComputePipeline,
     nv12_bgl: wgpu::BindGroupLayout,
@@ -239,6 +390,8 @@ pub struct Engine {
     pub alloc_failures: u64,
     /// The frame tile cache (01 §10).
     pub tiles: TileCache,
+    /// Compiled WGSL shaders, core and `@plugin:` (v1 §2.3).
+    plugins: crate::plugin::Plugins,
     /// Hash of everything in the engine that changes pixels: shaders, library, fonts, version.
     pub fingerprint: ContentHash,
 }
@@ -285,7 +438,64 @@ fn bgl(device: &wgpu::Device, label: &str) -> wgpu::BindGroupLayout {
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
+    })
+}
+
+/// The deformed-card pipeline: `card.wgsl`'s `vs_mesh` over a triangle list of [`MeshVertex`].
+fn mesh_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    blend: wgpu::BlendState,
+) -> wgpu::RenderPipeline {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("card.mesh"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/card.wgsl").into()),
+    });
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x2, 2 => Float32x4, 3 => Float32x2];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("card.mesh"),
+        layout: Some(&pl),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_mesh"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<MeshVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &attrs,
+            })],
+        },
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: HDR,
+                blend: Some(blend),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
     })
 }
 
@@ -454,6 +664,7 @@ impl Engine {
         };
         let card_pipe =
             pipeline(&gpu.device, include_str!("shaders/card.wgsl"), &card_bgl, HDR, Some(premult_over), true);
+        let mesh_pipe = mesh_pipeline(&gpu.device, &card_bgl, premult_over);
         let glue_pipe = pipeline(&gpu.device, include_str!("shaders/glue.wgsl"), &glue_bgl, OUT, None, false);
         let nv12_bgl = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("nv12"),
@@ -572,8 +783,32 @@ impl Engine {
         let fingerprint = engine_fingerprint(library_dir);
         let identity_lut = lut_texture(&gpu, &mut pool, &crate::lut::Lut3d::identity(2));
         let matte_refine = crate::matte::MatteRefine::new(&gpu.device);
+        let no_matte = pool.lease(
+            &gpu.device,
+            PoolKey {
+                format: wgpu::TextureFormat::R8Unorm,
+                w: 1,
+                h: 1,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                mips: 1,
+                depth: 1,
+            },
+        );
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &no_matte.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[0u8],
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(1), rows_per_image: Some(1) },
+            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        );
         let budget = crate::vram::VramBudget::discover(gpu.info.vendor, gpu.info.device);
+        let plugins = crate::plugin::Plugins::new(&gpu.device);
         Ok(Engine {
+            plugins,
             tiles: TileCache::default(),
             fingerprint,
             gpu,
@@ -584,6 +819,8 @@ impl Engine {
             placed: HashMap::new(),
             vectors: HashMap::new(),
             card_pipe,
+            mesh_pipe,
+            no_matte,
             glue_pipe,
             nv12_pipe,
             nv12_bgl,
@@ -676,6 +913,21 @@ impl Engine {
 
     /// Load the template LUT of `ir` once per content hash. A malformed `.cube` is an asset
     /// error, never a silent identity grade.
+    /// Validate a shader end to end (naga, then a 64×64 GPU dry run): the Toolsmith's
+    /// `create_shader` check.
+    #[must_use]
+    pub fn validate_shader(&self, src: &str) -> crate::plugin::Report {
+        self.plugins.dry_run(&self.gpu.device, &self.gpu.queue, src)
+    }
+
+    fn shader(&mut self, s: &cue_doc::ir::IrShader) -> Result<std::sync::Arc<crate::plugin::Compiled>, EngineError> {
+        self.plugins.get(&self.gpu.device, &s.hash, &s.path).map_err(|d| {
+            EngineError::Shader(
+                d.iter().map(|x| format!("{}:{}:{}: {}", s.name, x.line, x.col, x.message)).collect::<Vec<_>>().join("; "),
+            )
+        })
+    }
+
     fn ensure_lut(&mut self, ir: &Ir) -> Result<(), EngineError> {
         let Some(r) = &ir.lut else { return Ok(()) };
         if self.luts.contains_key(&r.hash) {
@@ -927,6 +1179,18 @@ impl Engine {
         let source = ir.audio.iter().find(|a| a.id.is_none()).map(|a| a.media.clone());
         let src_t = beat.map_or(t, |b| b.src.start + (t - b.span.start));
         let mut fx_halation = 0.0;
+        let mut passes: Vec<FxPass> = Vec::new();
+        let t_secs = t.as_secs_f64() as f32;
+        let beat_progress = beat.map_or(0.0, |b| {
+            ((t.0 - b.span.start.0) as f64 / (b.span.end.0 - b.span.start.0).max(1) as f64).clamp(0.0, 1.0)
+        }) as f32;
+        // audio energy: every hit rings and decays (a 0.22 s release)
+        let energy = ir
+            .events
+            .iter()
+            .filter(|e| matches!(e.kind, BusKind::Hit) && e.t.0 <= t.0)
+            .map(|e| (-(t.0 - e.t.0) as f64 / tpf as f64 / (0.22 * ir.fps.as_f64())).exp())
+            .fold(0.0, f64::max) as f32;
 
         // footage: the base frame unless a plate replaces the background
         let mut conv =
@@ -940,6 +1204,31 @@ impl Engine {
         }
         // the matted subject: explicit matte nodes, or implicit when text sits behind
         let mut subject_needed = behind && !has_matte;
+        // the matte alone (no subject card): shaders and masks that read it
+        let mut matte_needed = false;
+        let mut depth_needed = false;
+        for n in beat_nodes.iter().filter(|n| n.span.contains(t)) {
+            if let IrKind::Fx { shader: Some(s), on, .. } = &n.kind {
+                let c = self.shader(s)?;
+                matte_needed |= *on != cue_contracts::doc::node::Region::All || c.uses_matte;
+                depth_needed |= c.uses_depth;
+            }
+            if let Some(s) = &n.surface.shader {
+                matte_needed |= self.shader(s)?.uses_matte;
+            }
+            // an orbit passes behind the subject: the subject card must sit between its halves
+            if let IrKind::Text { glyphs: Some(g), .. } = &n.kind
+                && matches!(g.path, cue_contracts::doc::node::GlyphPath::Orbit)
+                && !has_matte
+            {
+                subject_needed = true;
+            }
+            matte_needed |= n.surface.mask.is_some_and(|m| {
+                matches!(m.kind, cue_contracts::doc::node::MaskKind::Subject | cue_contracts::doc::node::MaskKind::Background)
+            });
+        }
+        // the matte bound for masks and shader regions (the subject card's, when there is one)
+        let mut frame_matte: Option<usize> = None;
         for n in &beat_nodes {
             if let IrKind::Matte { media: m, .. } = &n.kind
                 && n.span.contains(t)
@@ -947,10 +1236,11 @@ impl Engine {
                 subject_needed = false;
                 let mat = n.material.as_ref().map(|x| x.1.clone());
                 let foot = self.footage_temp(media, m, src_t, &mut temps, &mut seen, &mut conv, &mut fbufs);
-                if let Some(c) = foot.and_then(|fi| {
+                if let Some((c, mi)) = foot.and_then(|fi| {
                     self.subject(media, m, src_t, fi, zoom, cam.rz, mat, n.z, &mut temps, &mut conv, &mut fbufs)
                 }) {
                     draws.push(c);
+                    frame_matte = Some(mi);
                 }
             }
         }
@@ -958,11 +1248,28 @@ impl Engine {
         if subject_needed
             && let Some(m) = &source
             && let Some(fi) = self.footage_temp(media, m, src_t, &mut temps, &mut seen, &mut conv, &mut fbufs)
-            && let Some(c) =
+            && let Some((c, mi)) =
                 self.subject(media, m, src_t, fi, zoom, cam.rz, None, 0.0, &mut temps, &mut conv, &mut fbufs)
         {
             draws.push(c);
+            frame_matte = Some(mi);
         }
+        if matte_needed
+            && frame_matte.is_none()
+            && let Some(m) = &source
+            && let Some(fi) = self.footage_temp(media, m, src_t, &mut temps, &mut seen, &mut conv, &mut fbufs)
+            && let Some((_, mi)) =
+                self.subject(media, m, src_t, fi, zoom, cam.rz, None, 0.0, &mut temps, &mut conv, &mut fbufs)
+        {
+            frame_matte = Some(mi);
+        }
+
+        // the depth plane, for shaders that read it (the same footage frame space as the matte)
+        let frame_depth = if depth_needed {
+            source.as_ref().and_then(|m| media.depth(m, src_t)).and_then(|d| self.matte_temp(&d, &mut temps))
+        } else {
+            None
+        };
 
         let t_subject = t_start.elapsed();
         for n in &beat_nodes {
@@ -1004,6 +1311,18 @@ impl Engine {
                 seed: seed ^ boil_seed,
                 boil,
                 order: (n.z, n.id.to_string()),
+                surf: Surf {
+                    spin: st.spin,
+                    deform: n.surface.deform.map(|(k, _)| (k, st.deform)),
+                    phase: (t - n.span.start).as_secs_f64(),
+                    mask: n.surface.mask.map_or([0.0; 4], |m| {
+                        [mask_code(m.kind), st.mask as f32, m.angle.to_radians() as f32, m.feather as f32]
+                    }),
+                    // the back of a turned page is card stock: the template's `stock` token, else a
+                    // warm uncoated white (a dark `paper` ground is a background, not a page)
+                    back: n.surface.deform.map(|_| palette("stock").map_or([0.80, 0.77, 0.71], |c| [c.0[0], c.0[1], c.0[2]])),
+                    ..Surf::default()
+                },
             };
             match &n.kind {
                 IrKind::Text { font, fallbacks, text, kit: Some(tk), .. } => {
@@ -1210,6 +1529,215 @@ impl Engine {
                         ..base
                     });
                 }
+                IrKind::Text { font, fallbacks, text, highlight, glyphs: Some(g), .. } => {
+                    use cue_contracts::doc::node::{GlyphFinish, GlyphUnit};
+                    let size = st.size.unwrap_or(0.045);
+                    let px = (size * f64::from(h)).max(4.0) as f32;
+                    let id = n.id.as_str();
+                    let lt = (t - n.span.start).as_secs_f64();
+                    let (line, warns) =
+                        shape_line(&self.fonts, font, fallbacks, text, px, id).map_err(|d| EngineError::Text(d.to_string()))?;
+                    warnings.extend(warns);
+                    let lk = ContentHash::of(format!("glyphline|{text}|{font:?}|{fallbacks:?}|{px}").as_bytes());
+                    let l2 = line.clone();
+                    let (hash, rw, rh) =
+                        self.raster_cached(lk, move || raster::text(&l2, 1.0, raster::TextLayer::Type));
+                    // a straight run stays inside the title-safe width (07 §3 clamping)
+                    let fit = if matches!(g.path, cue_contracts::doc::node::GlyphPath::Line | cue_contracts::doc::node::GlyphPath::Plane) {
+                        let w0 = f64::from(line.width) / f64::from(h) * st.scale;
+                        (aspect * SAFE_W / w0.max(1e-6)).min(1.0)
+                    } else {
+                        1.0
+                    };
+                    let k = 1.0 / f64::from(h) * st.scale * fit;
+                    // each unit's slice of the one line raster (the font's own kerning and spacing)
+                    let spans = crate::glyphs::units(text, g.per);
+                    let mut extents = Vec::with_capacity(spans.len());
+                    let mut uvs = Vec::with_capacity(spans.len());
+                    let width_of = |s: &str| -> Result<f32, EngineError> {
+                        if s.is_empty() {
+                            return Ok(0.0);
+                        }
+                        shape_line(&self.fonts, font, fallbacks, s, px, id)
+                            .map(|(l, _)| l.width)
+                            .map_err(|d| EngineError::Text(d.to_string()))
+                    };
+                    for u in &spans {
+                        let x0 = (width_of(&text[..u.start])? - 1.0).max(0.0);
+                        let x1 = (width_of(&text[..u.end])? + 1.0).min(line.width + 4.0);
+                        extents.push((f64::from(x0 + x1) / 2.0 * k, f64::from(x1 - x0) * k));
+                        let (fw, pad) = (rw as f32, 4.0);
+                        uvs.push([f64::from((pad + x0) / fw), 0.0, f64::from((pad + x1) / fw), 1.0]);
+                    }
+                    let width = f64::from(line.width) * k;
+                    let line_h = f64::from(rh) * k;
+                    let scene_rect = |r: [f64; 4]| {
+                        let c = crate::solver::to_scene([r[0] + r[2] / 2.0, r[1] + r[3] / 2.0], aspect);
+                        [c[0], c[1], r[2] * aspect, r[3]]
+                    };
+                    let around = g.around.as_ref().and_then(|a| a.zone.or_else(|| tracks.rect(a.name.as_str(), src_t))).map(scene_rect);
+                    let shoulders = match (tracks.at("subject.shoulder.l", src_t), tracks.at("subject.shoulder.r", src_t)) {
+                        (Some(a), Some(b)) => {
+                            let (a, b) = (crate::solver::to_scene(a, aspect), crate::solver::to_scene(b, aspect));
+                            Some(if a[0] <= b[0] { (a, b) } else { (b, a) })
+                        }
+                        _ => None,
+                    };
+                    let spec = crate::glyphs::PathSpec {
+                        path: g.path,
+                        centre: st.pos,
+                        z: n.z,
+                        around,
+                        shoulders,
+                        radius: g.radius,
+                        sweep: g.sweep,
+                        line_h,
+                        t: lt,
+                        half: [aspect / 2.0, 0.5],
+                    };
+                    let placed = crate::glyphs::place(&spec, &extents, width, g.stagger);
+                    // highlighted words take the accent
+                    let words = crate::glyphs::units(text, GlyphUnit::Word);
+                    let wtext: Vec<&str> = words.iter().map(|u| &text[u.start..u.end]).collect();
+                    let hl_words = crate::textblock::highlighted(&wtext, highlight.as_deref());
+                    let hl = |u: &crate::glyphs::UnitSpan| {
+                        words.iter().zip(&hl_words).any(|(w, on)| *on && u.start < w.end && u.end > w.start)
+                    };
+                    // the finish: a core layer shader on every unit, or geometry round the text
+                    let finish = match g.finish {
+                        GlyphFinish::Neon => Some("glyph-neon"),
+                        GlyphFinish::Chrome => Some("glyph-chrome"),
+                        GlyphFinish::Puffy => Some("glyph-puffy"),
+                        GlyphFinish::Extrude => Some("glyph-extrude"),
+                        _ => None,
+                    };
+                    let ink = n.tint.or_else(|| palette("ink"));
+                    let srgb = |c: Rgba| [c.0[0], c.0[1], c.0[2]].map(|v| f64::from(crate::compositor::srgb_encode(v)));
+                    let layer_fx = match finish {
+                        Some(name) => {
+                            let Some((path, sh)) = self.lib.shaders.get(name).cloned() else {
+                                return Err(EngineError::Shader(format!("{name}: not in the library")));
+                            };
+                            let params: Vec<f64> = match (g.finish, ink) {
+                                (GlyphFinish::Neon, Some(c)) => srgb(c).to_vec(),
+                                _ => Vec::new(),
+                            };
+                            let s = cue_doc::ir::IrShader { name: name.into(), path, hash: sh, params };
+                            Some(LayerFx { compiled: self.shader(&s)?, params: pack_params(&s.params), seed: (seed & 0xffff) as f32 })
+                        }
+                        None => None,
+                    };
+                    let pill = g.finish == GlyphFinish::Pill;
+                    let tint_of = |u: &crate::glyphs::UnitSpan| match g.finish {
+                        GlyphFinish::Neon | GlyphFinish::Chrome => None,
+                        // type on a chrome pill is dark
+                        GlyphFinish::Pill => palette("paper").or(Some(Rgba([0.02, 0.02, 0.02, 1.0]))),
+                        _ if hl(u) => palette("accent").or(ink),
+                        _ => ink,
+                    };
+                    let behind = matches!(n.side, Some(Side::Behind));
+                    let mut bbox = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+                    for (j, p) in placed.iter().enumerate() {
+                        let Some(span) = spans.get(p.unit) else { continue };
+                        let (_, uw) = extents[p.unit];
+                        let size = [uw * p.scale, line_h * p.scale];
+                        bbox = [
+                            bbox[0].min(p.pos[0] - size[0] / 2.0),
+                            bbox[1].min(p.pos[1] - size[1] / 2.0),
+                            bbox[2].max(p.pos[0] + size[0] / 2.0),
+                            bbox[3].max(p.pos[1] + size[1] / 2.0),
+                        ];
+                        if p.opacity <= 0.0 {
+                            continue;
+                        }
+                        let unit = CardDraw {
+                            tex: Tex::Cached(hash.clone()),
+                            center: p.pos,
+                            size,
+                            rotation: base.rotation + p.rotation,
+                            tilt: base.tilt + p.tilt,
+                            opacity: base.opacity * p.opacity,
+                            premult: true,
+                            tint: tint_of(span),
+                            light: None,
+                            order: (p.pos[2], format!("{}~g{j:04}", n.id)),
+                            surf: Surf {
+                                spin: base.surf.spin + p.spin,
+                                uv: Some(uvs[p.unit]),
+                                layer: layer_fx.clone(),
+                                ..base.surf.clone()
+                            },
+                            ..base.clone()
+                        };
+                        if finish.is_none() && !pill && !behind {
+                            draws.push(CardDraw {
+                                center: [p.pos[0] + 0.0015, p.pos[1] - 0.003, p.pos[2] - 0.001],
+                                shadow: true,
+                                blur: 0.18,
+                                tint: None,
+                                order: (p.pos[2] - 0.001, format!("{}~g{j:04}~shadow", n.id)),
+                                surf: Surf { layer: None, ..unit.surf.clone() },
+                                ..unit.clone()
+                            });
+                        }
+                        draws.push(unit);
+                    }
+                    let (bw, bh) = (bbox[2] - bbox[0], bbox[3] - bbox[1]);
+                    if bw > 0.0 && bh > 0.0 && (pill || g.finish == GlyphFinish::Selection) {
+                        let centre = [(bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0];
+                        let s1080 = f64::from(h) / 1080.0;
+                        if pill {
+                            // a chrome pill badge under the type
+                            let (pw, ph) = (bw + line_h * 0.7, bh + line_h * 0.15);
+                            let (wpx, hpx) = ((pw * f64::from(h)) as u32, (ph * f64::from(h)) as u32);
+                            let pk = ContentHash::of(format!("pill|{wpx}|{hpx}").as_bytes());
+                            let (ph_hash, _, _) = self.raster_cached(pk, move || raster::pill(wpx, hpx));
+                            let chrome = match self.lib.shaders.get("glyph-chrome").cloned() {
+                                Some((path, sh)) => {
+                                    let s = cue_doc::ir::IrShader { name: "glyph-chrome".into(), path, hash: sh, params: vec![0.12, 0.0, -0.55] };
+                                    Some(LayerFx { compiled: self.shader(&s)?, params: pack_params(&s.params), seed: 0.0 })
+                                }
+                                None => None,
+                            };
+                            draws.push(CardDraw {
+                                tex: Tex::Cached(ph_hash),
+                                center: [centre[0], centre[1], n.z - 0.002],
+                                size: [pw, ph],
+                                premult: true,
+                                tint: None,
+                                light: None,
+                                order: (n.z - 0.002, format!("{}~pill", n.id)),
+                                surf: Surf { layer: chrome, decor: true, ..base.surf.clone() },
+                                ..base.clone()
+                            });
+                        } else {
+                            // a design-tool selection: frame and four handles in the second accent
+                            let m = line_h * 0.12;
+                            let (sw, sh) = (bw + 2.0 * m, bh + 2.0 * m);
+                            let (wpx, hpx) = ((sw * f64::from(h)) as u32, (sh * f64::from(h)) as u32);
+                            let col = palette("accent-2").or_else(|| palette("accent")).map_or([61, 123, 242], |c| {
+                                srgb(c).map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8)
+                            });
+                            let (stroke, handle) = (2.0 * s1080, 11.0 * s1080);
+                            let sk = ContentHash::of(format!("selection|{wpx}|{hpx}|{col:?}|{stroke}|{handle}").as_bytes());
+                            let reach = (handle / 2.0 + stroke).ceil();
+                            let (sel_hash, _, _) =
+                                self.raster_cached(sk, move || raster::selection(wpx, hpx, stroke, handle, col).0);
+                            let grow = 2.0 * reach / f64::from(h);
+                            draws.push(CardDraw {
+                                tex: Tex::Cached(sel_hash),
+                                center: [centre[0], centre[1], n.z + 0.002],
+                                size: [sw + grow, sh + grow],
+                                premult: true,
+                                tint: None,
+                                light: None,
+                                order: (n.z + 0.002, format!("{}~selection", n.id)),
+                                surf: Surf { layer: None, decor: true, ..base.surf.clone() },
+                                ..base.clone()
+                            });
+                        }
+                    }
+                }
                 IrKind::Text { font, fallbacks, text, highlight, accent, .. } => {
                     use crate::textblock::{self as tb, Part};
                     let size = st.size.unwrap_or(0.045);
@@ -1363,6 +1891,7 @@ impl Engine {
                             glow: 0.0,
                             seed: base.seed,
                             boil: 0.0,
+                            surf: base.surf.clone(),
                         });
                     }
                     draws.push(CardDraw { tex: Tex::Cached(image.hash.clone()), size, ..base });
@@ -1417,14 +1946,116 @@ impl Engine {
                         ..base
                     });
                 }
-                IrKind::Fx { fx, amount } if fx == "halation" => fx_halation += amount,
+                IrKind::Fx { fx, amount, .. } if fx == "halation" => fx_halation += amount,
+                IrKind::Fx { shader: Some(s), amount, on, .. } => {
+                    let compiled = self.shader(s)?;
+                    passes.push(FxPass {
+                        order: (n.z, n.id.to_string()),
+                        compiled,
+                        amount: (amount * st.opacity) as f32,
+                        region: match on {
+                            cue_contracts::doc::node::Region::All => 0.0,
+                            cue_contracts::doc::node::Region::Subject => 1.0,
+                            cue_contracts::doc::node::Region::Background => 2.0,
+                        },
+                        params: pack_params(&s.params),
+                        seed: (seed & 0xffff) as f32,
+                    });
+                }
+                IrKind::View { of, zoom: vz, radius, border, border_width } => {
+                    let Some(m) = &source else { continue };
+                    let Some(fi) = self.footage_temp(media, m, src_t, &mut temps, &mut seen, &mut conv, &mut fbufs)
+                    else {
+                        continue;
+                    };
+                    let (fw, fh) = temps.get(fi).map_or((16, 9), |x| (x.1, x.2));
+                    let crop = view_crop(
+                        of.zone.or_else(|| tracks.rect(of.name.as_str(), src_t)),
+                        tracks.at(of.name.as_str(), src_t),
+                        f64::from(fw) / f64::from(fh),
+                        *vz,
+                    );
+                    let hgt = st.size.unwrap_or(0.16) * st.scale;
+                    let size = [hgt * crop.1, hgt];
+                    let surf = Surf {
+                        uv: Some(crop.0),
+                        radius: *radius,
+                        border_w: *border_width,
+                        border: (*border_width > 0.0)
+                            .then(|| border.or_else(|| palette("paper")).map_or([0.95, 0.94, 0.91], |c| [c.0[0], c.0[1], c.0[2]])),
+                        ..base.surf.clone()
+                    };
+                    // a framed picture lifts off the frame: a soft drop shadow under it
+                    draws.push(CardDraw {
+                        tex: Tex::Temp(fi),
+                        center: [st.pos[0] + 0.004, st.pos[1] - 0.008, n.z - 0.001],
+                        size,
+                        shadow: true,
+                        blur: 0.45,
+                        order: (n.z - 0.001, format!("{}~shadow", n.id)),
+                        material: None,
+                        tint: None,
+                        light: None,
+                        glow: 0.0,
+                        boil: 0.0,
+                        surf: surf.clone(),
+                        ..base.clone()
+                    });
+                    draws.push(CardDraw { tex: Tex::Temp(fi), size, light: None, surf, ..base });
+                }
                 _ => {}
+            }
+            if let Some(s) = &n.surface.shader {
+                let fx = LayerFx { compiled: self.shader(s)?, params: pack_params(&s.params), seed: (seed & 0xffff) as f32 };
+                for d in &mut draws[first_draw..] {
+                    if !d.shadow && !d.surf.decor {
+                        d.surf.layer = Some(fx.clone());
+                    }
+                }
             }
             for d in &mut draws[first_draw..] {
                 if d.screen.is_none() {
                     d.vel = velocity(d, &st, &st_open, &st_close, &cam_open, &cam_close, aspect, w, h);
                 }
             }
+        }
+        // shader transitions carry the cut over the whole frame: ink blooms over the outgoing beat,
+        // covers the cut and recedes off the incoming one; a smear streaks hardest on the cut
+        for tr in &ir.transitions {
+            use cue_contracts::doc::node::{Dir, TransitionKind};
+            let (name, win) = match tr.kind {
+                TransitionKind::InkBleed => ("ink-bleed", TRANSITION_INK),
+                TransitionKind::Smear => ("speed-smear", TRANSITION_SMEAR),
+                _ => continue,
+            };
+            let d = (t.0 - tr.at.0) as f64 / Ticks::from_secs_f64(1.0).0 as f64;
+            if d.abs() >= win {
+                continue;
+            }
+            let p = 1.0 - d.abs() / win;
+            let Some((path, sh)) = self.lib.shaders.get(name).cloned() else {
+                return Err(EngineError::Shader(format!("{name}: not in the library")));
+            };
+            let angle = match tr.dir {
+                Some(Dir::Left) => 180.0,
+                Some(Dir::Up) => 90.0,
+                Some(Dir::Down) => 270.0,
+                _ => 0.0,
+            };
+            let (amount, params) = match tr.kind {
+                // past the midpoint the reveal runs backwards off the incoming beat
+                TransitionKind::InkBleed => ((p * p * (3.0 - 2.0 * p)) as f32, vec![0.5, 0.55, 0.0]),
+                _ => ((p * p) as f32, vec![angle, 140.0]),
+            };
+            let s = cue_doc::ir::IrShader { name: name.into(), path, hash: sh, params };
+            passes.push(FxPass {
+                order: (f64::MAX, format!("~transition~{}", tr.id)),
+                compiled: self.shader(&s)?,
+                amount,
+                region: 0.0,
+                params: pack_params(&s.params),
+                seed: (crate::noise::mix(tr.at.0 as u64) & 0xffff) as f32,
+            });
         }
         let t_collect = t_start.elapsed();
         if std::env::var_os("CUE_PROFILE").is_some() {
@@ -1444,7 +2075,9 @@ impl Engine {
                 format: HDR,
                 w,
                 h,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
                 mips: 1,
                 depth: 1,
             },
@@ -1465,7 +2098,8 @@ impl Engine {
         let mut enc =
             self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("cue.frame") });
         // one pooled uniform buffer per frame: card slots, then glue, then the NV12 dims
-        let slots = draws.len() as u64 + 1;
+        let layered = draws.iter().filter(|d| d.surf.layer.is_some()).count();
+        let slots = (draws.len() + layered + passes.len()) as u64 + 1;
         let ubuf = self.pool.lease_buffer(
             &self.gpu.device,
             BufKey::new(slots * USTRIDE, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST),
@@ -1473,13 +2107,100 @@ impl Engine {
         let mut ubytes = vec![0u8; (slots * USTRIDE) as usize];
         let mut slot = 0u64;
         let mut groups = Vec::new();
+        let mut verts: Vec<MeshVertex> = Vec::new();
+        // layer stage: a card's texture runs through its shader into a padded linear temp
+        for d in &mut draws {
+            let Some(fx) = d.surf.layer.clone() else { continue };
+            let dims = match &d.tex {
+                Tex::Cached(hs) => self.images.get(hs).map(|x| (x.1, x.2)),
+                Tex::Temp(k) => temps.get(*k).map(|x| (x.1, x.2)),
+            };
+            let Some((sw, sh)) = dims else { continue };
+            let [u0, v0, u1, v1] = d.surf.uv.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+            let grow = 1.0 + 2.0 * f64::from(fx.compiled.pad);
+            let ow = ((f64::from(sw) * (u1 - u0).abs() * grow).round() as u32).clamp(1, 4096);
+            let oh = ((f64::from(sh) * (v1 - v0).abs() * grow).round() as u32).clamp(1, 4096);
+            let input = if d.surf.lin {
+                2.0
+            } else if d.premult {
+                1.0
+            } else {
+                0.0
+            };
+            let u = crate::plugin::CueU {
+                t: [t_secs, beat_progress, energy, fx.seed],
+                res: [ow as f32, oh as f32, 1.0, 0.0],
+                footage: [1.0, 0.0, 0.0, 0.0],
+                layer: [1.0, fx.compiled.pad, input, if fx.compiled.own_amount { 1.0 } else { 0.0 }],
+                rect: [u0 as f32, v0 as f32, u1 as f32, v1 as f32],
+                params: fx.params,
+            };
+            let lt = self.pool.lease(
+                &self.gpu.device,
+                PoolKey {
+                    format: HDR,
+                    w: ow,
+                    h: oh,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    mips: 1,
+                    depth: 1,
+                },
+            );
+            let off = slot * USTRIDE;
+            let ub = bytemuck::bytes_of(&u);
+            ubytes[off as usize..off as usize + ub.len()].copy_from_slice(ub);
+            slot += 1;
+            let src = match &d.tex {
+                Tex::Cached(hs) => self.images.get(hs).map(|x| &x.0.view),
+                Tex::Temp(k) => temps.get(*k).map(|x| &x.0.view),
+            };
+            let Some(src) = src else {
+                self.pool.give_back(lt);
+                continue;
+            };
+            let bg = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &self.plugins.bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &ubuf.buffer,
+                            offset: off,
+                            size: wgpu::BufferSize::new(ub.len() as u64),
+                        }),
+                    },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(src) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.no_matte.view) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&self.no_matte.view) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                ],
+            });
+            draw_shader(&mut enc, &lt.view, &fx.compiled.pipe, &bg);
+            temps.push((lt, ow, oh));
+            d.tex = Tex::Temp(temps.len() - 1);
+            d.surf.uv = None;
+            d.surf.lin = true;
+            d.size = [d.size[0] * grow, d.size[1] * grow];
+        }
+        let matte_view = frame_matte.and_then(|i| temps.get(i)).map_or(&self.no_matte.view, |x| &x.0.view);
         for d in &draws {
-            let Some(u) = card_uniform(d, &cam, aspect, w, h) else { continue };
+            let Some(u) = card_uniform(d, &cam, aspect, w, h, frame_matte.is_some()) else { continue };
             let view = match &d.tex {
                 Tex::Cached(hsh) => self.images.get(hsh).map(|x| &x.0.view),
                 Tex::Temp(i) => temps.get(*i).map(|x| &x.0.view),
             };
             let Some(view) = view else { continue };
+            let range = if d.surf.deform.is_some() {
+                let grow = [-f64::from(u.v[19][0]), -f64::from(u.v[19][1])];
+                let Some(mv) = mesh_vertices(d, &cam, aspect, w, h, grow) else { continue };
+                let first = verts.len() as u32;
+                verts.extend(mv);
+                Some(first..verts.len() as u32)
+            } else {
+                None
+            };
             let off = slot * USTRIDE;
             let ub = bytemuck::bytes_of(&u);
             ubytes[off as usize..off as usize + ub.len()].copy_from_slice(ub);
@@ -1498,33 +2219,104 @@ impl Engine {
                     },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(matte_view) },
                 ],
             });
-            groups.push(bg);
+            groups.push((bg, range, d.order.clone()));
         }
-        {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("cue.cards"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &hdr.view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.card_pipe);
-            for bg in &groups {
-                pass.set_bind_group(0, bg, &[]);
-                pass.draw(0..4, 0..1);
+        let vbuf = (!verts.is_empty()).then(|| {
+            let bytes: &[u8] = bytemuck::cast_slice(&verts);
+            let b = self.pool.lease_buffer(
+                &self.gpu.device,
+                BufKey::new(
+                    (bytes.len() as u64).next_power_of_two().max(256),
+                    wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                ),
+            );
+            self.gpu.queue.write_buffer(&b.buffer, 0, bytes);
+            b
+        });
+        // frame stage: each fx pass sits between the cards below and above it
+        passes.sort_by(|a, b| a.order.0.total_cmp(&b.order.0).then_with(|| a.order.1.cmp(&b.order.1)));
+        let depth_view = frame_depth.and_then(|i| temps.get(i)).map_or(&self.no_matte.view, |x| &x.0.view);
+        let scene_copy = (!passes.is_empty()).then(|| {
+            self.pool.lease(
+                &self.gpu.device,
+                PoolKey {
+                    format: HDR,
+                    w,
+                    h,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    mips: 1,
+                    depth: 1,
+                },
+            )
+        });
+        let mut steps: Vec<(usize, wgpu::BindGroup, &crate::plugin::Compiled)> = Vec::new();
+        if let Some(sc) = &scene_copy {
+            for p in &passes {
+                let before = groups.partition_point(|g| {
+                    g.2.0.total_cmp(&p.order.0).then_with(|| g.2.1.cmp(&p.order.1)) == std::cmp::Ordering::Less
+                });
+                let u = crate::plugin::CueU {
+                    t: [t_secs, beat_progress, energy, p.seed],
+                    res: [w as f32, h as f32, p.amount, p.region],
+                    footage: [
+                        zoom as f32,
+                        cam.rz.to_radians() as f32,
+                        if frame_matte.is_some() { 1.0 } else { 0.0 },
+                        if frame_depth.is_some() { 1.0 } else { 0.0 },
+                    ],
+                    layer: [0.0, 0.0, 2.0, if p.compiled.own_amount { 1.0 } else { 0.0 }],
+                    rect: [0.0, 0.0, 1.0, 1.0],
+                    params: p.params,
+                };
+                let off = slot * USTRIDE;
+                let ub = bytemuck::bytes_of(&u);
+                ubytes[off as usize..off as usize + ub.len()].copy_from_slice(ub);
+                slot += 1;
+                let bg = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &self.plugins.bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &ubuf.buffer,
+                                offset: off,
+                                size: wgpu::BufferSize::new(ub.len() as u64),
+                            }),
+                        },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&sc.view) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&sc.view) },
+                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(matte_view) },
+                        wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(depth_view) },
+                        wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    ],
+                });
+                steps.push((before, bg, &p.compiled));
             }
         }
+        {
+            let vb = vbuf.as_ref().map(|b| &b.buffer);
+            let mut start = 0usize;
+            for k in 0..=steps.len() {
+                let end = steps.get(k).map_or(groups.len(), |s| s.0).max(start);
+                if end > start || k == 0 {
+                    draw_cards(&mut enc, &hdr.view, k == 0, &groups[start..end], &self.card_pipe, &self.mesh_pipe, vb);
+                }
+                start = end;
+                if let (Some((_, bg, c)), Some(sc)) = (steps.get(k), &scene_copy) {
+                    enc.copy_texture_to_texture(
+                        hdr.texture.as_image_copy(),
+                        sc.texture.as_image_copy(),
+                        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                    );
+                    draw_shader(&mut enc, &hdr.view, &c.pipe, bg);
+                }
+            }
+        }
+        drop(steps);
         // glue
         let hit = ir
             .events
@@ -1607,8 +2399,14 @@ impl Engine {
             self.pool.give_back(l);
         }
         self.pool.give_back(hdr);
+        if let Some(sc) = scene_copy {
+            self.pool.give_back(sc);
+        }
         self.tiles.put_gpu(key.clone(), out, &mut self.pool);
         self.pool.give_back_buffer(ubuf);
+        if let Some(vb) = vbuf {
+            self.pool.give_back_buffer(vb);
+        }
         for b in fbufs.into_iter().chain(rbufs) {
             self.pool.give_back_buffer(b);
         }
@@ -2020,7 +2818,7 @@ impl Engine {
         temps: &mut Vec<(Lease, u32, u32)>,
         conv: &mut wgpu::CommandEncoder,
         bufs: &mut Vec<BufLease>,
-    ) -> Option<CardDraw> {
+    ) -> Option<(CardDraw, usize)> {
         let a = media.matte(m, src_t)?;
         let matte_idx = self.matte_temp(&a, temps)?;
         // the half-resolution matte becomes a full-resolution alpha guided by the frame, with the
@@ -2037,7 +2835,7 @@ impl Engine {
         )?;
         let mut c = footage_card(Tex::Temp(refined), zoom, roll, material, z);
         c.order = (z, "~subject".into());
-        Some(c)
+        Some((c, matte_idx))
     }
 
     /// Upload a matte frame (R8) as a temp texture.
@@ -2152,6 +2950,10 @@ impl Media for OneFrame {
     fn footage(&self, _m: &MediaRef, _t: Ticks) -> Option<CpuFrame> {
         Some(self.0.clone())
     }
+    fn depth(&self, _m: &MediaRef, _t: Ticks) -> Option<CpuFrame> {
+        // a single still was never indexed: it has no depth
+        None
+    }
     fn matte(&self, _m: &MediaRef, _t: Ticks) -> Option<CpuFrame> {
         None
     }
@@ -2206,6 +3008,7 @@ fn footage_card(tex: Tex, zoom: f64, roll: f64, material: Option<Material>, z: f
         seed: 0,
         boil: 0.0,
         order: (z, "~footage".into()),
+        surf: Surf::default(),
     }
 }
 
@@ -2242,29 +3045,126 @@ fn project(
             px[i] = [(nx + 1.0) * 0.5 * f64::from(w), (1.0 - ny) * 0.5 * f64::from(h)];
             continue;
         }
-        // authored positions and sizes are screen units at rest; depth scales them so the card
-        // projects where it was placed, and parallax emerges from camera motion (01 §3)
-        let (sr, cr) = d.rotation.to_radians().sin_cos();
-        let lx = c[0] * d.size[0];
-        let ly = c[1] * d.size[1];
-        let (rx, ry) = (lx * cr - ly * sr, lx * sr + ly * cr);
-        let lz = ry * d.tilt.to_radians().sin();
-        let ry = ry * d.tilt.to_radians().cos();
-        let wx = (d.center[0] + rx) * s0;
-        let wy = (d.center[1] + ry) * s0;
-        let depth = dist * s0 - lz * s0 - cam.dolly * dist;
-        let v = rot([wx - cam.x, wy - cam.y, -depth], cam.rx, cam.ry, cam.rz);
-        let wz = -v[2];
-        if wz < 0.02 {
-            return None;
-        }
-        let ndc_x = v[0] * dist / wz * 2.0 / aspect;
-        let ndc_y = v[1] * dist / wz * 2.0;
-        clip[i] = [(ndc_x * wz) as f32, (ndc_y * wz) as f32, (0.5 * wz) as f32, wz as f32];
-        world[i] = [(d.center[0] + rx) as f32, (d.center[1] + ry) as f32, d.center[2] as f32, 1.0];
-        px[i] = [(ndc_x + 1.0) * 0.5 * f64::from(w), (1.0 - ndc_y) * 0.5 * f64::from(h)];
+        let (cl, wo, p) = project_local(d, cam, aspect, w, h, [c[0] * d.size[0], c[1] * d.size[1], 0.0])?;
+        clip[i] = cl;
+        world[i] = [wo[0], wo[1], wo[2], 1.0];
+        px[i] = p;
     }
     Some((clip, world, px, centre_depth))
+}
+
+/// Project a card-local point (frame heights from the card's centre, y up, z toward the
+/// camera, before roll, pitch and yaw): clip position, world position (lighting), output pixel.
+/// Authored positions and sizes are screen units at rest; depth scales them so the card projects
+/// where it was placed, and parallax emerges from camera motion (01 §3).
+fn project_local(
+    d: &CardDraw,
+    cam: &CameraState,
+    aspect: f64,
+    w: u32,
+    h: u32,
+    l: [f64; 3],
+) -> Option<([f32; 4], [f32; 3], [f64; 2])> {
+    let dist = camera_distance(cam.fov);
+    let s0 = (-DEPTH_WARP * d.center[2]).exp();
+    let [rx, ry, lz] = crate::mesh::orient(l, d.rotation, d.tilt, d.surf.spin);
+    let wx = (d.center[0] + rx) * s0;
+    let wy = (d.center[1] + ry) * s0;
+    let depth = dist * s0 - lz * s0 - cam.dolly * dist;
+    let v = rot([wx - cam.x, wy - cam.y, -depth], cam.rx, cam.ry, cam.rz);
+    let wz = -v[2];
+    if wz < 0.02 {
+        return None;
+    }
+    let ndc_x = v[0] * dist / wz * 2.0 / aspect;
+    let ndc_y = v[1] * dist / wz * 2.0;
+    Some((
+        [(ndc_x * wz) as f32, (ndc_y * wz) as f32, (0.5 * wz) as f32, wz as f32],
+        [(d.center[0] + rx) as f32, (d.center[1] + ry) as f32, (d.center[2] + lz) as f32],
+        [(ndc_x + 1.0) * 0.5 * f64::from(w), (1.0 - ndc_y) * 0.5 * f64::from(h)],
+    ))
+}
+
+/// The triangles of a deformed card, far to near (painter's order inside the mesh), with the
+/// card's quad corners' shutter velocities interpolated over the grid. `grow` as in [`project`].
+fn mesh_vertices(
+    d: &CardDraw,
+    cam: &CameraState,
+    aspect: f64,
+    w: u32,
+    h: u32,
+    grow: [f64; 2],
+) -> Option<Vec<MeshVertex>> {
+    let (kind, amount) = d.surf.deform?;
+    let shape = crate::mesh::Shape { kind, amount, size: d.size, t: d.surf.phase };
+    let (nx, ny) = crate::mesh::GRID;
+    let (u0, v0, u1, v1) = (-grow[0], -grow[1], 1.0 + grow[0], 1.0 + grow[1]);
+    let mut grid: Vec<(MeshVertex, f64)> = Vec::with_capacity((nx + 1) * (ny + 1));
+    for j in 0..=ny {
+        for i in 0..=nx {
+            let (fu, fv) = (i as f64 / nx as f64, j as f64 / ny as f64);
+            let (u, v) = (u0 + (u1 - u0) * fu, v0 + (v1 - v0) * fv);
+            let (x, y) = ((u - 0.5) * d.size[0], (0.5 - v) * d.size[1]);
+            let p = shape.at(x, y);
+            let n = crate::mesh::orient(shape.normal(x, y), d.rotation, d.tilt, d.surf.spin);
+            let (clip, world, _) = project_local(d, cam, aspect, w, h, p)?;
+            // bilinear corner velocities (TL, TR, BL, BR)
+            let lerp = |a: [f64; 2], b: [f64; 2], t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            let vel = lerp(lerp(d.vel[0], d.vel[1], fu), lerp(d.vel[2], d.vel[3], fu), fv);
+            grid.push((
+                MeshVertex {
+                    clip,
+                    luv: [u as f32, v as f32],
+                    world: [world[0], world[1], world[2], crate::mesh::shade(n) as f32],
+                    vel: [vel[0] as f32, vel[1] as f32],
+                },
+                f64::from(clip[3]),
+            ));
+        }
+    }
+    let at = |i: usize, j: usize| &grid[j * (nx + 1) + i];
+    let mut tris: Vec<([MeshVertex; 3], f64)> = Vec::with_capacity(nx * ny * 2);
+    for j in 0..ny {
+        for i in 0..nx {
+            let (a, b, c, e) = (at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1));
+            tris.push(([a.0, b.0, c.0], a.1 + b.1 + c.1));
+            tris.push(([b.0, e.0, c.0], b.1 + e.1 + c.1));
+        }
+    }
+    // far first; ties keep grid order (stable sort): deterministic
+    tris.sort_by(|x, y| y.1.total_cmp(&x.1));
+    Some(tris.into_iter().flat_map(|t| t.0).collect())
+}
+
+/// What a view shows of the source: the texture rect round the tracked box (or zone) and the
+/// card's aspect (w/h). The box is padded so the feature sits inside with air, `zoom` pushes
+/// in, and the rect is slid back inside the frame rather than sampling past its edge.
+fn view_crop(rect: Option<[f64; 4]>, centre: Option<[f64; 2]>, src_aspect: f64, zoom: f64) -> ([f64; 4], f64) {
+    let r = rect.unwrap_or_else(|| {
+        let c = centre.unwrap_or([0.5, 0.5]);
+        [c[0] - 0.12, c[1] - 0.08, 0.24, 0.16]
+    });
+    let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    // the box's aspect in pixels, kept within a picture-like range
+    let box_aspect = (r[2] * src_aspect / r[3].max(1e-4)).clamp(0.75, 2.2);
+    let ch = (r[3].max(r[2] * src_aspect / box_aspect) * 1.35 / zoom.max(0.1)).clamp(0.02, 1.0);
+    let cw = (ch * box_aspect / src_aspect).min(1.0);
+    let x0 = (cx - cw / 2.0).clamp(0.0, 1.0 - cw);
+    let y0 = (cy - ch / 2.0).clamp(0.0, 1.0 - ch);
+    ([x0, y0, x0 + cw, y0 + ch], box_aspect)
+}
+
+/// The card shader's code for a mask kind.
+fn mask_code(k: cue_contracts::doc::node::MaskKind) -> f32 {
+    use cue_contracts::doc::node::MaskKind;
+    match k {
+        MaskKind::Torn => 1.0,
+        MaskKind::Ink => 2.0,
+        MaskKind::Iris => 3.0,
+        MaskKind::Wipe => 4.0,
+        MaskKind::Subject => 5.0,
+        MaskKind::Background => 6.0,
+    }
 }
 
 /// The screen velocity of a card's corners across the shutter: the card re-posed with the
@@ -2303,6 +3203,7 @@ fn velocity(
             seed: 0,
             boil: 0.0,
             order: (0.0, String::new()),
+            surf: Surf { spin: d.surf.spin + s.spin - st.spin, ..d.surf.clone() },
         }
     };
     let (Some(a), Some(b)) = (
@@ -2331,7 +3232,7 @@ fn blur_radius_px(d: &CardDraw, cam: &CameraState, centre_depth: f64, h: u32) ->
 }
 
 /// Project a card and fill its uniforms. `None` when the card is behind the camera.
-fn card_uniform(d: &CardDraw, cam: &CameraState, aspect: f64, w: u32, h: u32) -> Option<CardU> {
+fn card_uniform(d: &CardDraw, cam: &CameraState, aspect: f64, w: u32, h: u32, has_matte: bool) -> Option<CardU> {
     let (_, _, base_px, depth) = project(d, cam, aspect, w, h, [0.0; 2])?;
     let radius = blur_radius_px(d, cam, depth, h);
     let speed = d.vel.iter().map(|v| (v[0] * v[0] + v[1] * v[1]).sqrt()).fold(0.0, f64::max);
@@ -2344,9 +3245,22 @@ fn card_uniform(d: &CardDraw, cam: &CameraState, aspect: f64, w: u32, h: u32) ->
         [0.0; 2]
     };
     let (clip, world, _, _) = project(d, cam, aspect, w, h, grow)?;
-    let mut v = [[0.0f32; 4]; 14];
-    v[0] = [-grow[0] as f32, -grow[1] as f32, (1.0 + grow[0]) as f32, (1.0 + grow[1]) as f32];
-    v[1] = [d.opacity as f32, radius as f32, if d.premult { 1.0 } else { 0.0 }, if d.shadow { 1.0 } else { 0.0 }];
+    let mut v = [[0.0f32; 4]; 20];
+    let [tu0, tv0, tu1, tv1] = d.surf.uv.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+    v[0] = [
+        (tu0 - grow[0] * (tu1 - tu0)) as f32,
+        (tv0 - grow[1] * (tv1 - tv0)) as f32,
+        (tu1 + grow[0] * (tu1 - tu0)) as f32,
+        (tv1 + grow[1] * (tv1 - tv0)) as f32,
+    ];
+    let input = if d.surf.lin {
+        2.0
+    } else if d.premult {
+        1.0
+    } else {
+        0.0
+    };
+    v[1] = [d.opacity as f32, radius as f32, input, if d.shadow { 1.0 } else { 0.0 }];
     v[2] = match d.tint {
         Some(Rgba(c)) => [c[0], c[1], c[2], 1.0],
         None => [0.0; 4],
@@ -2395,6 +3309,19 @@ fn card_uniform(d: &CardDraw, cam: &CameraState, aspect: f64, w: u32, h: u32) ->
     v[11] = [w as f32, h as f32, (d.seed & 0xffff) as f32, d.glow as f32];
     v[12] = [d.vel[0][0] as f32, d.vel[0][1] as f32, d.vel[1][0] as f32, d.vel[1][1] as f32];
     v[13] = [d.vel[2][0] as f32, d.vel[2][1] as f32, d.vel[3][0] as f32, d.vel[3][1] as f32];
+    let card_h = d.size[1].max(1e-6);
+    v[14] = d.surf.mask;
+    v[15] = [
+        (d.surf.radius / card_h) as f32,
+        (d.size[0] / card_h) as f32,
+        (d.surf.border_w / card_h) as f32,
+        if has_matte { 1.0 } else { 0.0 },
+    ];
+    v[16] = d.surf.border.map_or([0.0; 4], |c| [c[0], c[1], c[2], 1.0]);
+    v[17] = d.surf.back.map_or([0.0; 4], |c| [c[0], c[1], c[2], 1.0]);
+    let zoom = 1.0 / (1.0 - cam.dolly).max(0.2);
+    v[18] = [zoom as f32, cam.rz.to_radians() as f32, if d.surf.deform.is_some() { 1.0 } else { 0.0 }, 0.0];
+    v[19] = [-grow[0] as f32, -grow[1] as f32, (1.0 + grow[0]) as f32, (1.0 + grow[1]) as f32];
     Some(CardU { clip, world, v })
 }
 
@@ -2546,6 +3473,7 @@ mod tests {
             seed: 0,
             boil: 0.0,
             order: (z, String::new()),
+            surf: Surf::default(),
         }
     }
 

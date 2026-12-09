@@ -27,6 +27,8 @@ pub trait Locator: Send + Sync {
     fn part_dir(&self, set: &ResRef) -> Option<PathBuf>;
     /// The subject matte for a media at a source time (index stage 6), R8.
     fn matte(&self, m: &MediaRef, src_t: Ticks) -> Option<CpuFrame>;
+    /// Relative inverse depth for a media at a source time (index stage 6), R8, near = 255.
+    fn depth(&self, m: &MediaRef, src_t: Ticks) -> Option<CpuFrame>;
     /// The media's identity: its content hash (blob refs carry it; the index records it for
     /// space media). The tile cache keys frames by it.
     fn identity(&self, m: &MediaRef) -> Option<ContentHash>;
@@ -80,6 +82,9 @@ impl Media for FileSource<'_> {
     }
     fn matte(&self, m: &MediaRef, src_t: Ticks) -> Option<CpuFrame> {
         self.locator.matte(m, src_t)
+    }
+    fn depth(&self, m: &MediaRef, src_t: Ticks) -> Option<CpuFrame> {
+        self.locator.depth(m, src_t)
     }
     fn part_texture(&self, set: &ResRef, file: &str) -> Option<CpuFrame> {
         load_png(&self.locator.part_dir(set)?.join(file)).ok()
@@ -224,6 +229,9 @@ impl Media for DecodeRing<'_> {
     }
     fn matte(&self, m: &MediaRef, src_t: Ticks) -> Option<CpuFrame> {
         self.direct.matte(m, src_t)
+    }
+    fn depth(&self, m: &MediaRef, src_t: Ticks) -> Option<CpuFrame> {
+        self.direct.depth(m, src_t)
     }
     fn part_texture(&self, set: &ResRef, file: &str) -> Option<CpuFrame> {
         self.direct.part_texture(set, file)

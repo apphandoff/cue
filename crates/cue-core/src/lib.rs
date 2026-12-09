@@ -9,11 +9,14 @@
 
 pub mod compositor;
 pub mod fonts;
+pub mod glyphs;
 pub mod gpu;
 pub mod kit;
 pub mod lut;
 pub mod matte;
+pub mod mesh;
 pub mod noise;
+pub mod plugin;
 pub mod raster;
 pub mod solver;
 pub mod textblock;

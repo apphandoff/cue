@@ -948,6 +948,9 @@ impl Locator for SpaceLocator {
     fn matte(&self, m: &MediaRef, src_t: Ticks) -> Option<CpuFrame> {
         self.index.matte(m, src_t)
     }
+    fn depth(&self, m: &MediaRef, src_t: Ticks) -> Option<CpuFrame> {
+        self.index.depth(m, src_t)
+    }
     fn identity(&self, m: &MediaRef) -> Option<ContentHash> {
         self.index.identity(m)
     }

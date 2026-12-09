@@ -38,7 +38,13 @@ export type AnchorDecl = {
 };
 
 /**  Properties an animation may drive (01 §6, the Q1 set plus engine-internal and vector props). */
-export type AnimProp = "position" | "rotation" | "tilt" | "scale" | "opacity" | "size" | "focus" | "blur" | "glow" | "reveal" | "trim" | "dash" | "morph" | "taper" | "fill";
+export type AnimProp = "position" | "rotation" | "tilt" | "scale" | "opacity" | "size" | "focus" | "blur" | "glow" | "reveal" | "trim" | "dash" | "morph" | "taper" | "fill" | 
+/**  Yaw about the card's vertical axis (degrees). */
+"spin" | 
+/**  The mesh deform's amount. */
+"deform" | 
+/**  The procedural mask's amount (how much of the layer shows). */
+"mask";
 
 /**  An animation endpoint: a number, a relative offset (`+0.06`), or an anchor/zone. */
 export type AnimValue = { kind: "num"; v: number | null } | 
@@ -679,6 +685,20 @@ export type CutSection = {
 	padding?: string | null,
 };
 
+/**
+ *  A mesh deform of a card (01 v1 §2.4): the card is a subdivided grid bent in 3D, lit per
+ *  vertex, its back face shown where it turns away.
+ */
+export type Deform = 
+/**  Wrapped round a vertical cylinder (a curved wall, a label round a can). */
+"bend" | 
+/**  A page turning over from its right edge. */
+"curl" | 
+/**  Cloth or a flag pinned at its left edge, rippling. */
+"wave" | 
+/**  Bulged towards the viewer (a CRT face, a lens). */
+"bulge";
+
 /**  A depth: a band plus an offset, or a number (`z=-8`, `z="subject+0.01"`, `z="back"`). */
 export type Depth = {
 	band?: Band | null,
@@ -1040,6 +1060,61 @@ export type Gesture = {
 	word?: string | null,
 };
 
+/**  The surface glyphs are drawn with. */
+export type GlyphFinish = 
+/**  Flat ink in the node's tint. */
+"ink" | 
+/**  A hot core with a coloured bloom. */
+"neon" | 
+/**  Inflated, glossy, soft-shadowed (puffy sticker type). */
+"puffy" | 
+/**  Brushed chrome with a specular band. */
+"chrome" | 
+/**  Extruded depth with a bevelled face. */
+"extrude" | 
+/**  A design-tool selection box with four handles round the word. */
+"selection" | 
+/**  A rounded pill badge behind the word. */
+"pill";
+
+/**  The path glyphs are laid along (01 v1 §2.1). */
+export type GlyphPath = 
+/**  A straight line (the default block layout when no other path is set). */
+"line" | 
+/**
+ *  A full ring round the anchor, seen in perspective, front half over the subject and the
+ *  back half behind.
+ */
+"orbit" | 
+/**  Part of a circle over or under the anchor. */
+"arc" | 
+/**  A vertical stack, one word per line, each word fitted to a common width. */
+"spine" | 
+/**  Round the border of the anchor's box. */
+"frame" | 
+/**  Along the outline of the subject's silhouette. */
+"silhouette" | 
+/**  Flat on a plane receding in perspective (a floor, a desk, a keyboard). */
+"plane";
+
+/**  The unit glyphs move in. */
+export type GlyphUnit = "block" | "word" | "glyph";
+
+/**  Glyph layout, kinetics and finish of a text node. */
+export type Glyphs = {
+	path?: GlyphPath | null,
+	/**  The anchor the path is laid round (default: the node's own anchor). */
+	around?: Anchor | null,
+	per?: GlyphUnit | null,
+	/**  Seconds between units entering. */
+	stagger?: number | null,
+	/**  Path radius in frame heights (orbit, arc). */
+	radius?: number | null,
+	/**  Arc sweep in degrees. */
+	sweep?: number | null,
+	finish?: GlyphFinish | null,
+};
+
 /**  GPU memory budget (01 §13). */
 export type GpuBudget = {
 	os_budget_mb: number,
@@ -1320,6 +1395,24 @@ export type MaskFillSpec = {
 	curve?: Name | null,
 };
 
+/**
+ *  A procedural mask (01 v1 §2.2): how a layer is cut, its amount (0 hidden … 1 whole)
+ *  driven by `mask-amount` or `animate mask`.
+ */
+export type MaskKind = 
+/**  Torn paper: a fibrous, jagged tear with a white paper rim. */
+"torn" | 
+/**  Ink bleed: a noise threshold that spreads like ink in wet paper. */
+"ink" | 
+/**  A circle opening from the centre. */
+"iris" | 
+/**  A straight feathered wipe along `mask-angle`. */
+"wipe" | 
+/**  Only inside the subject matte. */
+"subject" | 
+/**  Only outside the subject matte. */
+"background";
+
 /**  One `[materials]` entry (01 §8.1). */
 export type Material = {
 	/**  Source luminance → palette tokens. 2 = duotone, 3 = tritone. */
@@ -1408,24 +1501,43 @@ export type Node = {
 	place?: Placement,
 	style?: Styling,
 	timing?: Timing,
+	/**  The v1 surface stack: yaw, mesh deform, mask, layer shader. */
+	surface?: Surface,
 	motion?: Motion[],
 	children?: Node[],
 };
 
 /**  The kind-specific body of a node. */
-export type NodeBody = ({ node: "matte"; of: string }) & { amount?: never; dials?: never; fx?: never; gain_db?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never } | ({ node: "plate"; image: ImageRef; light: LightRef }) & { amount?: never; dials?: never; fx?: never; gain_db?: never; highlight?: never; lane?: never; media?: never; name?: never; of?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never } | ({ node: "prop"; image: ImageRef; shadow: Shadow }) & { amount?: never; dials?: never; fx?: never; gain_db?: never; highlight?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; role?: never; set?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never } | ({ node: "part"; set: ResRef; name: PartName }) & { amount?: never; dials?: never; fx?: never; gain_db?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; of?: never; role?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never } | ({ node: "text"; role: Role; slot: string; highlight?: string | null }) & { amount?: never; dials?: never; fx?: never; gain_db?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; set?: never; shadow?: never; slots?: never; source?: never; use?: never; vector?: never } | ({ node: "shape"; source: ShapeSource; vector: VectorProps }) & { amount?: never; dials?: never; fx?: never; gain_db?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; use?: never } | ({ node: "group" }) & { amount?: never; dials?: never; fx?: never; gain_db?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never } | {
+export type NodeBody = ({ node: "matte"; of: string }) & { amount?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | ({ node: "plate"; image: ImageRef; light: LightRef }) & { amount?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; lane?: never; media?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | ({ node: "prop"; image: ImageRef; shadow: Shadow }) & { amount?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | ({ node: "part"; set: ResRef; name: PartName }) & { amount?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | ({ node: "text"; role: Role; slot: string; highlight?: string | null; 
+/**  Glyph layout, kinetics and finish (v1 primitive 2.1). */
+glyphs?: Glyphs }) & { amount?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; set?: never; shadow?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | ({ node: "shape"; source: ShapeSource; vector: VectorProps }) & { amount?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; use?: never; zoom?: never } | ({ node: "group" }) & { amount?: never; border?: never; border_width?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | {
 	node: "camera",
 } & Camera | {
 	node: "light",
-} & Light | ({ node: "component"; use: Name; slots: { [key in string]: SlotValue }; dials: { [key in string]: number | null } }) & { amount?: never; fx?: never; gain_db?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; role?: never; set?: never; shadow?: never; slot?: never; source?: never; vector?: never } | {
+} & Light | ({ node: "component"; use: Name; slots: { [key in string]: SlotValue }; dials: { [key in string]: number | null } }) & { amount?: never; border?: never; border_width?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; source?: never; vector?: never; zoom?: never } | {
 	node: "transition",
-} & Transition | ({ node: "fx"; fx: Name; amount?: number | null }) & { dials?: never; gain_db?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never } | ({ node: "audio"; lane: Lane; media: MediaRef; gain_db?: number | null }) & { amount?: never; dials?: never; fx?: never; highlight?: never; image?: never; light?: never; name?: never; of?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never };
+} & Transition | ({ node: "fx"; fx: ShaderRef; amount?: number | null; 
+/**  Where the pass applies, split by the subject matte (default all). */
+on?: Region | null; 
+/**  The shader's `params[16]`. */
+params?: (number | null)[] }) & { border?: never; border_width?: never; dials?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; of?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | ({ node: "audio"; lane: Lane; media: MediaRef; gain_db?: number | null }) & { amount?: never; border?: never; border_width?: never; dials?: never; fx?: never; glyphs?: never; highlight?: never; image?: never; light?: never; name?: never; of?: never; on?: never; params?: never; radius?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never; zoom?: never } | 
+/**
+ *  A live, tracked crop of the source footage shown as a card (eye/mouth PIPs, a screen
+ *  inside a CRT, a video page): `of` is the anchor whose tracked box it frames.
+ */
+({ node: "view"; of: Anchor; zoom?: number | null; 
+/**  Corner radius in frame heights (0 = square; ≥ half the size = a circle). */
+radius?: number | null; border?: Token | null; 
+/**  Border width in frame heights. */
+border_width?: number | null }) & { amount?: never; dials?: never; fx?: never; gain_db?: never; glyphs?: never; highlight?: never; image?: never; lane?: never; light?: never; media?: never; name?: never; on?: never; params?: never; role?: never; set?: never; shadow?: never; slot?: never; slots?: never; source?: never; use?: never; vector?: never };
 
 /**  A stable node id `<beat>.<role>[.<n>]` (00 invariant 5). */
 export type NodeId = string;
 
 /**  The closed set of node kinds. Nothing else can appear in a scene. */
-export type NodeKind = "matte" | "plate" | "prop" | "part" | "text" | "shape" | "group" | "camera" | "light" | "component" | "transition" | "fx" | "audio";
+export type NodeKind = "matte" | "plate" | "prop" | "part" | "text" | "shape" | "group" | "camera" | "light" | "component" | "transition" | "fx" | "audio" | 
+/**  A live sub-viewport of the source footage (v1 primitive 2.2). */
+"view";
 
 /**  A signed offset. */
 export type Offset = {
@@ -1752,6 +1864,9 @@ export type ReattachArgs = {
 	beat: BeatId,
 };
 
+/**  Where a frame pass applies, split by the subject matte. */
+export type Region = "all" | "subject" | "background";
+
 /**  A relative judgement versus the reference. */
 export type Relative = "weaker" | "equal" | "stronger";
 
@@ -1942,6 +2057,9 @@ export type Settings = {
 
 /**  Error or warning. */
 export type Severity = "error" | "warning";
+
+/**  A shader: a core `.wgsl` from the library (`halftone`) or a plugin (`@plugin:crt-glow`). */
+export type ShaderRef = string;
 
 /**
  *  A prop's shadow (01 §5). `None` carries its reason, so an unexplained missing shadow is
@@ -2214,6 +2332,24 @@ export type SubscribeArgs = {
 	channel: ChannelRef,
 };
 
+/**  The v1 surface stack of a visual node. */
+export type Surface = {
+	/**  Yaw about the vertical axis, degrees (rotation is roll, tilt is pitch). */
+	spin?: number | null,
+	deform?: Deform | null,
+	deform_amount?: number | null,
+	mask?: MaskKind | null,
+	mask_amount?: number | null,
+	/**  Direction of a wipe or tear, degrees (0 = left to right). */
+	mask_angle?: number | null,
+	/**  Edge softness, as a fraction of the layer. */
+	mask_feather?: number | null,
+	/**  A layer shader run over the layer's own pixels before it composites. */
+	shader?: ShaderRef | null,
+	/**  The shader's `params[16]`. */
+	params?: (number | null)[],
+};
+
 /**  A taste file: patches in commit order. */
 export type TasteLayer = {
 	patches: Patch[],
@@ -2345,7 +2481,11 @@ export type Transition = {
 };
 
 /**  Motivated transitions (01 §7). There is no crossfade. */
-export type TransitionKind = "whip" | "rack-bridge" | "flash" | "punch-through" | "panel-slide" | "tape-wipe" | "object-carry" | "hard-cut" | "match-move";
+export type TransitionKind = "whip" | "rack-bridge" | "flash" | "punch-through" | "panel-slide" | "tape-wipe" | "object-carry" | "hard-cut" | "match-move" | 
+/**  The next beat bleeds in through an ink threshold (v1). */
+"ink-bleed" | 
+/**  A directional speed smear carries the cut (v1). */
+"smear";
 
 /**  The preview transport path in use (10 §1.1). */
 export type Transport = "stream" | "still" | "raw";

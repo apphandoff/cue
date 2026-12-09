@@ -354,6 +354,10 @@
           "$ref": "#/$defs/Timing",
           "default": {}
         },
+        "surface": {
+          "description": "The v1 surface stack: yaw, mesh deform, mask, layer shader.",
+          "$ref": "#/$defs/Surface"
+        },
         "motion": {
           "type": "array",
           "items": {
@@ -474,6 +478,10 @@
                 "string",
                 "null"
               ]
+            },
+            "glyphs": {
+              "description": "Glyph layout, kinetics and finish (v1 primitive 2.1).",
+              "$ref": "#/$defs/Glyphs"
             }
           },
           "required": [
@@ -592,7 +600,7 @@
               "const": "fx"
             },
             "fx": {
-              "$ref": "#/$defs/Name"
+              "$ref": "#/$defs/ShaderRef"
             },
             "amount": {
               "type": [
@@ -600,6 +608,25 @@
                 "null"
               ],
               "format": "double"
+            },
+            "on": {
+              "description": "Where the pass applies, split by the subject matte (default all).",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Region"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "params": {
+              "description": "The shader's `params[16]`.",
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              }
             }
           },
           "required": [
@@ -632,6 +659,56 @@
             "node",
             "lane",
             "media"
+          ]
+        },
+        {
+          "description": "A live, tracked crop of the source footage shown as a card (eye/mouth PIPs, a screen\ninside a CRT, a video page): `of` is the anchor whose tracked box it frames.",
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": "string",
+              "const": "view"
+            },
+            "of": {
+              "$ref": "#/$defs/Anchor"
+            },
+            "zoom": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "radius": {
+              "description": "Corner radius in frame heights (0 = square; ≥ half the size = a circle).",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "border": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Token"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "border_width": {
+              "description": "Border width in frame heights.",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            }
+          },
+          "required": [
+            "node",
+            "of"
           ]
         }
       ]
@@ -755,6 +832,170 @@
     "Role": {
       "description": "A font role (`serif-accent`, `caption`). Font names live only in `style.cue`.",
       "type": "string"
+    },
+    "Glyphs": {
+      "description": "Glyph layout, kinetics and finish of a text node.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GlyphPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "around": {
+          "description": "The anchor the path is laid round (default: the node's own anchor).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Anchor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "per": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GlyphUnit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stagger": {
+          "description": "Seconds between units entering.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "radius": {
+          "description": "Path radius in frame heights (orbit, arc).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "sweep": {
+          "description": "Arc sweep in degrees.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "finish": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GlyphFinish"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "GlyphPath": {
+      "description": "The path glyphs are laid along (01 v1 §2.1).",
+      "oneOf": [
+        {
+          "description": "A straight line (the default block layout when no other path is set).",
+          "type": "string",
+          "const": "line"
+        },
+        {
+          "description": "A full ring round the anchor, seen in perspective, front half over the subject and the\nback half behind.",
+          "type": "string",
+          "const": "orbit"
+        },
+        {
+          "description": "Part of a circle over or under the anchor.",
+          "type": "string",
+          "const": "arc"
+        },
+        {
+          "description": "A vertical stack, one word per line, each word fitted to a common width.",
+          "type": "string",
+          "const": "spine"
+        },
+        {
+          "description": "Round the border of the anchor's box.",
+          "type": "string",
+          "const": "frame"
+        },
+        {
+          "description": "Along the outline of the subject's silhouette.",
+          "type": "string",
+          "const": "silhouette"
+        },
+        {
+          "description": "Flat on a plane receding in perspective (a floor, a desk, a keyboard).",
+          "type": "string",
+          "const": "plane"
+        }
+      ]
+    },
+    "Anchor": {
+      "description": "A tracked anchor name from the index (02 §6) or a free zone (`zone:best`).",
+      "type": "string"
+    },
+    "GlyphUnit": {
+      "description": "The unit glyphs move in.",
+      "type": "string",
+      "enum": [
+        "block",
+        "word",
+        "glyph"
+      ]
+    },
+    "GlyphFinish": {
+      "description": "The surface glyphs are drawn with.",
+      "oneOf": [
+        {
+          "description": "Flat ink in the node's tint.",
+          "type": "string",
+          "const": "ink"
+        },
+        {
+          "description": "A hot core with a coloured bloom.",
+          "type": "string",
+          "const": "neon"
+        },
+        {
+          "description": "Inflated, glossy, soft-shadowed (puffy sticker type).",
+          "type": "string",
+          "const": "puffy"
+        },
+        {
+          "description": "Brushed chrome with a specular band.",
+          "type": "string",
+          "const": "chrome"
+        },
+        {
+          "description": "Extruded depth with a bevelled face.",
+          "type": "string",
+          "const": "extrude"
+        },
+        {
+          "description": "A design-tool selection box with four handles round the word.",
+          "type": "string",
+          "const": "selection"
+        },
+        {
+          "description": "A rounded pill badge behind the word.",
+          "type": "string",
+          "const": "pill"
+        }
+      ]
     },
     "ShapeSource": {
       "description": "Where a shape's geometry comes from.",
@@ -1232,10 +1473,6 @@
         "down"
       ]
     },
-    "Anchor": {
-      "description": "A tracked anchor name from the index (02 §6) or a free zone (`zone:best`).",
-      "type": "string"
-    },
     "Drift": {
       "description": "A camera's ambient drift (01 §4). `None` carries its reason.",
       "oneOf": [
@@ -1401,17 +1638,31 @@
     },
     "TransitionKind": {
       "description": "Motivated transitions (01 §7). There is no crossfade.",
-      "type": "string",
-      "enum": [
-        "whip",
-        "rack-bridge",
-        "flash",
-        "punch-through",
-        "panel-slide",
-        "tape-wipe",
-        "object-carry",
-        "hard-cut",
-        "match-move"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "whip",
+            "rack-bridge",
+            "flash",
+            "punch-through",
+            "panel-slide",
+            "tape-wipe",
+            "object-carry",
+            "hard-cut",
+            "match-move"
+          ]
+        },
+        {
+          "description": "The next beat bleeds in through an ink threshold (v1).",
+          "type": "string",
+          "const": "ink-bleed"
+        },
+        {
+          "description": "A directional speed smear carries the cut (v1).",
+          "type": "string",
+          "const": "smear"
+        }
       ]
     },
     "Motive": {
@@ -1539,6 +1790,19 @@
         "from",
         "to",
         "motive"
+      ]
+    },
+    "ShaderRef": {
+      "description": "A shader: a core `.wgsl` from the library (`halftone`) or a plugin (`@plugin:crt-glow`).",
+      "type": "string"
+    },
+    "Region": {
+      "description": "Where a frame pass applies, split by the subject matte.",
+      "type": "string",
+      "enum": [
+        "all",
+        "subject",
+        "background"
       ]
     },
     "Lane": {
@@ -1932,6 +2196,149 @@
         "dur"
       ]
     },
+    "Surface": {
+      "description": "The v1 surface stack of a visual node.",
+      "type": "object",
+      "properties": {
+        "spin": {
+          "description": "Yaw about the vertical axis, degrees (rotation is roll, tilt is pitch).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "deform": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deform"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deform_amount": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "mask": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MaskKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mask_amount": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "mask_angle": {
+          "description": "Direction of a wipe or tear, degrees (0 = left to right).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "mask_feather": {
+          "description": "Edge softness, as a fraction of the layer.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "shader": {
+          "description": "A layer shader run over the layer's own pixels before it composites.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShaderRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "params": {
+          "description": "The shader's `params[16]`.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      }
+    },
+    "Deform": {
+      "description": "A mesh deform of a card (01 v1 §2.4): the card is a subdivided grid bent in 3D, lit per\nvertex, its back face shown where it turns away.",
+      "oneOf": [
+        {
+          "description": "Wrapped round a vertical cylinder (a curved wall, a label round a can).",
+          "type": "string",
+          "const": "bend"
+        },
+        {
+          "description": "A page turning over from its right edge.",
+          "type": "string",
+          "const": "curl"
+        },
+        {
+          "description": "Cloth or a flag pinned at its left edge, rippling.",
+          "type": "string",
+          "const": "wave"
+        },
+        {
+          "description": "Bulged towards the viewer (a CRT face, a lens).",
+          "type": "string",
+          "const": "bulge"
+        }
+      ]
+    },
+    "MaskKind": {
+      "description": "A procedural mask (01 v1 §2.2): how a layer is cut, its amount (0 hidden … 1 whole)\ndriven by `mask-amount` or `animate mask`.",
+      "oneOf": [
+        {
+          "description": "Torn paper: a fibrous, jagged tear with a white paper rim.",
+          "type": "string",
+          "const": "torn"
+        },
+        {
+          "description": "Ink bleed: a noise threshold that spreads like ink in wet paper.",
+          "type": "string",
+          "const": "ink"
+        },
+        {
+          "description": "A circle opening from the centre.",
+          "type": "string",
+          "const": "iris"
+        },
+        {
+          "description": "A straight feathered wipe along `mask-angle`.",
+          "type": "string",
+          "const": "wipe"
+        },
+        {
+          "description": "Only inside the subject matte.",
+          "type": "string",
+          "const": "subject"
+        },
+        {
+          "description": "Only outside the subject matte.",
+          "type": "string",
+          "const": "background"
+        }
+      ]
+    },
     "Motion": {
       "description": "One motion with its start time.",
       "type": "object",
@@ -2142,23 +2549,42 @@
     },
     "AnimProp": {
       "description": "Properties an animation may drive (01 §6, the Q1 set plus engine-internal and vector props).",
-      "type": "string",
-      "enum": [
-        "position",
-        "rotation",
-        "tilt",
-        "scale",
-        "opacity",
-        "size",
-        "focus",
-        "blur",
-        "glow",
-        "reveal",
-        "trim",
-        "dash",
-        "morph",
-        "taper",
-        "fill"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "position",
+            "rotation",
+            "tilt",
+            "scale",
+            "opacity",
+            "size",
+            "focus",
+            "blur",
+            "glow",
+            "reveal",
+            "trim",
+            "dash",
+            "morph",
+            "taper",
+            "fill"
+          ]
+        },
+        {
+          "description": "Yaw about the card's vertical axis (degrees).",
+          "type": "string",
+          "const": "spin"
+        },
+        {
+          "description": "The mesh deform's amount.",
+          "type": "string",
+          "const": "deform"
+        },
+        {
+          "description": "The procedural mask's amount (how much of the layer shows).",
+          "type": "string",
+          "const": "mask"
+        }
       ]
     },
     "AnimValue": {

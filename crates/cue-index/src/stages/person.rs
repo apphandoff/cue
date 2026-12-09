@@ -36,6 +36,9 @@ pub const ANCHORS: &[&str] = &[
     "subject.head",
     "subject.face",
     "subject.eyes",
+    "subject.eye.l",
+    "subject.eye.r",
+    "subject.mouth",
     "subject.chest",
     "subject.torso",
     "subject.hand.l",
@@ -469,6 +472,25 @@ impl IndexStage for PersonGeometry {
                     let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt().max(2.0);
                     let (cx, cy) = (0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]));
                     (norm([cx - 0.8 * d, cy - 0.3 * d, 1.6 * d, 0.6 * d]), f.score)
+                }),
+                dt,
+            );
+            // single features from the face's five points (the subject's own left and right):
+            // boxes scale with the eye distance so a PIP crop frames the same feature at any size
+            let feature = |c: [f32; 2], w: f32, h: f32| [c[0] - w / 2.0, c[1] - h / 2.0, w, h];
+            let eye_d = |f: Face| {
+                ((f.kps[0][0] - f.kps[1][0]).powi(2) + (f.kps[0][1] - f.kps[1][1]).powi(2)).sqrt().max(2.0)
+            };
+            tracks[ti("subject.eye.l")]
+                .push(i, face.map(|f| (norm(feature(f.kps[1], 0.62 * eye_d(f), 0.42 * eye_d(f))), f.score)), dt);
+            tracks[ti("subject.eye.r")]
+                .push(i, face.map(|f| (norm(feature(f.kps[0], 0.62 * eye_d(f), 0.42 * eye_d(f))), f.score)), dt);
+            tracks[ti("subject.mouth")].push(
+                i,
+                face.map(|f| {
+                    let (a, b) = (f.kps[3], f.kps[4]);
+                    let mw = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt().max(0.5 * eye_d(f));
+                    (norm(feature([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])], 1.5 * mw, 0.9 * mw)), f.score)
                 }),
                 dt,
             );

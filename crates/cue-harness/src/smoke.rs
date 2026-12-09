@@ -1,0 +1,284 @@
+//! Real-pixel smoke renders (v1 laws): compile a scene body against an indexed clip and render
+//! a few frames to PNG, so every primitive, shader and effect is judged on real footage, never
+//! coded blind. The Toolsmith's `render_compare` renders its held-out beats through the same
+//! path.
+//!
+//! Muted or untranscribed clips have no beats from the index, so the beats are synthetic: a
+//! fixed grid of `beat_s`-second beats with placeholder words and a stress on every second
+//! word (the audio-transient stand-in), carrying the anchors the index actually tracked in
+//! each beat's window. Everything else (footage, mattes, tracks) is the index's own.
+
+use std::path::{Path, PathBuf};
+
+use cue_contracts::cfg::style::{StyleCue, parse_style};
+use cue_contracts::ids::{Anchor, BeatId, ContentHash, MediaRef, WordId};
+use cue_contracts::index::{
+    BeatRecord, Breath, Busy, Energy, Framing, FreeZone, Headroom, Level, Peak, SecSpan, SubjectRec, WordRec,
+};
+use cue_contracts::time::Ticks;
+use cue_core::compositor::Engine;
+use cue_core::solver::Tracks;
+use cue_doc::compile::DocCompiler;
+use cue_doc::ir::{Ir, ResolvedRes};
+use cue_doc::library::Library;
+use cue_doc::resolve::{Ctx, Registry, Resources};
+use cue_index::source::{IndexLocator, IndexTracks};
+use cue_media::export::FileSource;
+
+use crate::HarnessError;
+
+/// Resources for smoke scenes: plugins and template files from one folder, nothing else.
+struct SmokeRes {
+    dir: PathBuf,
+}
+
+impl Resources for SmokeRes {
+    fn image(&self, _r: &cue_contracts::doc::node::ImageRef) -> Option<ResolvedRes> {
+        None
+    }
+    fn vector(&self, _r: &cue_contracts::ids::ResRef) -> Option<ResolvedRes> {
+        None
+    }
+    fn part_set(&self, _r: &cue_contracts::ids::ResRef) -> Option<cue_contracts::doc::parts::PartSet> {
+        None
+    }
+    fn template_file(&self, rel: &str) -> Option<ResolvedRes> {
+        let p = self.dir.join(rel);
+        let bytes = std::fs::read(&p).ok()?;
+        Some(ResolvedRes { hash: ContentHash::of(&bytes), path: p.display().to_string(), w: 0, h: 0, alpha: false })
+    }
+}
+
+/// An indexed clip ready for smoke renders.
+pub struct Smoke {
+    pub engine: Engine,
+    lib: Library,
+    style: StyleCue,
+    registry: Registry,
+    res: SmokeRes,
+    media: MediaRef,
+    locator: IndexLocator,
+    tracks: IndexTracks,
+    pub records: Vec<BeatRecord>,
+    duration: f64,
+    canvas: [u32; 2],
+}
+
+impl std::fmt::Debug for Smoke {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Smoke").field("media", &self.media).field("beats", &self.records.len()).finish_non_exhaustive()
+    }
+}
+
+fn herr(e: impl std::fmt::Display) -> HarnessError {
+    HarnessError::Storage(e.to_string())
+}
+
+impl Smoke {
+    /// Open `clip`, whose index lives under `index_root/<content hash>/`, with synthetic beats
+    /// of `beat_s` seconds. `plugins` is where `@plugin:` shaders and template files resolve.
+    ///
+    /// # Errors
+    /// The clip is not indexed (stage 6), the library or a model store does not load, no GPU.
+    pub fn open(
+        clip: &Path,
+        index_root: &Path,
+        library: &Path,
+        plugins: &Path,
+        beat_s: f64,
+    ) -> Result<Smoke, HarnessError> {
+        let hash = ContentHash::of(&std::fs::read(clip).map_err(herr)?);
+        let dir = index_root.join(hash.as_str());
+        let tracks = IndexTracks::load(&dir).map_err(herr)?;
+        let media = MediaRef::parse(&format!("blob:{}", hash.as_str())).map_err(herr)?;
+        let store = cue_index::job::model_store(cue_index::models::default_root()).map_err(herr)?;
+        let mut locator = IndexLocator::new(plugins.to_owned(), store);
+        locator.add(&media, clip, hash, &dir);
+        let probe = cue_media::ff::probe(clip).map_err(herr)?;
+        let (w, h) = (probe.width, probe.height);
+        let duration = probe.duration.as_secs_f64();
+        let canvas = if w >= h { [1920, 1080] } else { [1080, 1920] };
+        let lib = Library::load(library).map_err(herr)?;
+        let src = std::fs::read_to_string(library.join("raw.style.cue")).map_err(herr)?;
+        let p = parse_style(&src);
+        let mut style = p.doc.ok_or_else(|| herr("raw.style.cue does not parse"))?;
+        style.header.template.canvas = format!("{}x{}", canvas[0], canvas[1]);
+        let mut registry = Registry::with_kit();
+        for d in [library.join("components"), library.join("effects")] {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            let mut files: Vec<PathBuf> =
+                rd.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "kdl")).collect();
+            files.sort();
+            for f in files {
+                let src = std::fs::read_to_string(&f).map_err(herr)?;
+                registry.add(&src).map_err(|d| herr(format!("{}: {d:?}", f.display())))?;
+            }
+        }
+        let records = synthetic_beats(&tracks, duration, beat_s);
+        let engine = Engine::new(library).map_err(herr)?;
+        Ok(Smoke {
+            engine,
+            lib,
+            style,
+            registry,
+            res: SmokeRes { dir: plugins.to_owned() },
+            media,
+            locator,
+            tracks,
+            records,
+            duration,
+            canvas,
+        })
+    }
+
+    /// The scene header and timeline every smoke body is compiled under.
+    #[must_use]
+    pub fn header(&self) -> String {
+        let end = self.duration - 0.05;
+        format!(
+            "cue version=1 canvas=\"{}x{}\" fps=30 template=\"raw@1\"\n\ntimeline {{\n    source \"clip\" media=\"{}\" in=\"00:00:00.000\" out=\"{}\"\n    cut grid=\"words\" pacing=\"natural\"\n}}\n\n",
+            self.canvas[0],
+            self.canvas[1],
+            self.media.as_str(),
+            clock(end)
+        )
+    }
+
+    /// Compile a scene body (beats, nodes) under the smoke header.
+    ///
+    /// # Errors
+    /// The compiler's diagnostics, rendered as text.
+    pub fn compile(&self, body: &str) -> Result<Ir, String> {
+        let src = format!("{}{body}", self.header());
+        let ctx = Ctx { lib: &self.lib, style: &self.style, records: &self.records, res: &self.res, registry: &self.registry };
+        DocCompiler::new().compile_src(&src, &ctx, 0).map(|c| c.ir).map_err(|d| {
+            d.0.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
+        })
+    }
+
+    /// Render frame `into` (0..1) of `beat` at `height`, as RGBA8.
+    ///
+    /// # Errors
+    /// The beat is not in the cut, or the engine fails.
+    pub fn render(&mut self, ir: &Ir, beat: &str, into: f64, height: u32) -> Result<image::RgbaImage, String> {
+        let b = ir.beats.iter().find(|b| b.id.as_str() == beat).ok_or_else(|| format!("{beat} is not in the cut"))?;
+        let tpf = ir.fps.ticks_per_frame();
+        let f = (b.span.start.0 + ((b.span.end.0 - b.span.start.0) as f64 * into.clamp(0.0, 1.0)) as i64) / tpf;
+        let w = (f64::from(height) * f64::from(ir.canvas[0]) / f64::from(ir.canvas[1])).round() as u32;
+        let src = FileSource::new(&self.locator);
+        let fr = self.engine.render(ir, f, w, height, &src, &self.tracks).map_err(|e| e.to_string())?;
+        image::RgbaImage::from_raw(w, height, fr.pixels.data).ok_or_else(|| "short frame".to_owned())
+    }
+
+    /// Render and save frames; returns their paths.
+    ///
+    /// # Errors
+    /// Compile, render or write failures.
+    pub fn shots(
+        &mut self,
+        body: &str,
+        frames: &[(&str, f64)],
+        height: u32,
+        out: &Path,
+        name: &str,
+    ) -> Result<Vec<PathBuf>, String> {
+        let ir = self.compile(body)?;
+        std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
+        let mut paths = Vec::new();
+        for (beat, into) in frames {
+            let img = self.render(&ir, beat, *into, height)?;
+            let p = out.join(format!("{name}-{beat}-{:02}.png", (into * 100.0).round() as u32));
+            img.save(&p).map_err(|e| e.to_string())?;
+            paths.push(p);
+        }
+        Ok(paths)
+    }
+
+    /// The tracked box of an anchor at a source time (tests, the Toolsmith's checks).
+    #[must_use]
+    pub fn rect(&self, anchor: &str, secs: f64) -> Option<[f64; 4]> {
+        Tracks::rect(&self.tracks, anchor, Ticks::from_secs_f64(secs))
+    }
+}
+
+fn clock(s: f64) -> String {
+    let ms = (s.max(0.0) * 1000.0).round() as u64;
+    format!("{:02}:{:02}:{:02}.{:03}", ms / 3_600_000, (ms / 60_000) % 60, (ms / 1000) % 60, ms % 1000)
+}
+
+/// A fixed grid of beats over the clip, each carrying the anchors tracked in its window.
+#[must_use]
+pub fn synthetic_beats(tracks: &IndexTracks, duration: f64, beat_s: f64) -> Vec<BeatRecord> {
+    let mut out = Vec::new();
+    let n = ((duration - 0.1) / beat_s).floor().max(1.0) as usize;
+    let mut wid = 1u32;
+    for i in 0..n {
+        let start = i as f64 * beat_s + 0.05;
+        let words: Option<Vec<WordRec>> = (0..4)
+            .map(|k| {
+                let ws = start + f64::from(k) * (beat_s - 0.1) / 4.0;
+                let we = ws + (beat_s - 0.1) / 4.0 - 0.04;
+                let stressed = k % 2 == 1;
+                let w = WordRec {
+                    id: WordId::parse(&format!("w{wid:04}")).ok()?,
+                    text: ["one", "two", "three", "four"][k as usize].to_owned(),
+                    t: SecSpan { start: ws, end: we },
+                    stress_st: stressed.then_some(6.0),
+                    stress_at: stressed.then_some(ws + 0.08),
+                    pause_after: false,
+                };
+                wid += 1;
+                Some(w)
+            })
+            .collect();
+        let Some(words) = words else { continue };
+        let peak = words.iter().find(|w| w.stress_st.is_some()).map(|w| Peak {
+            word: w.id.clone(),
+            at: w.stress_at.unwrap_or(w.t.start),
+            strength: 0.8,
+        });
+        let mid = Ticks::from_secs_f64(start + beat_s / 2.0);
+        let anchors: Vec<Anchor> = tracks
+            .anchors()
+            .into_iter()
+            .filter(|a| a.starts_with("frame.") || tracks.rect(a, mid).is_some())
+            .filter_map(|a| Anchor::parse(a).ok())
+            .collect();
+        let end = words.last().map_or(start + beat_s, |w| w.t.end);
+        let Ok(beat) = BeatId::parse(&format!("b{:02}", i + 1)) else { continue };
+        out.push(BeatRecord {
+            beat,
+            t: SecSpan { start, end },
+            shot: "s01".into(),
+            speaker: None,
+            words,
+            pause_before_ms: 40,
+            peak,
+            energy: if i % 2 == 0 { Energy::Rise } else { Energy::Hit },
+            breath: Breath { after: false, dramatic: false },
+            subject: Some(SubjectRec { framing: Framing::MCU, face_h: 0.2, pos: "center".into(), moving: "still".into() }),
+            free: vec![
+                FreeZone {
+                    name: "top".into(),
+                    area_pct: 18.0,
+                    rect: [0.08, 0.05, 0.84, 0.2],
+                    contrast_light: 4.5,
+                    contrast_dark: 4.5,
+                },
+                FreeZone {
+                    name: "lower-third".into(),
+                    area_pct: 16.0,
+                    rect: [0.08, 0.7, 0.84, 0.18],
+                    contrast_light: 4.5,
+                    contrast_dark: 4.5,
+                },
+            ],
+            busy: Busy { bg: Level::Medium, motion: Level::Low, contrast_at_free: Level::Medium },
+            headroom: Headroom { value: 0.7, reasons: "synthetic smoke beat".into() },
+            eyes: None,
+            matte_unstable: vec![],
+            anchors,
+        });
+    }
+    out
+}

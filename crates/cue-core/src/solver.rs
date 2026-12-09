@@ -17,6 +17,11 @@ pub trait Tracks {
     fn at(&self, anchor: &str, src_t: Ticks) -> Option<[f64; 2]>;
     /// Identity of the tracking data (a tile-cache key input, 01 §10).
     fn fingerprint(&self) -> cue_contracts::ids::ContentHash;
+    /// The anchor's tracked box `[x, y, w, h]` (normalised) at `src_t`, when the data has
+    /// boxes: what a view crops and what a path is laid round (v1 §2.1, §2.2).
+    fn rect(&self, _anchor: &str, _src_t: Ticks) -> Option<[f64; 4]> {
+        None
+    }
 }
 
 /// No tracking data: anchors fall back to their zone or the frame centre.
@@ -57,6 +62,12 @@ pub struct NodeState {
     pub snap_to: [f64; 2],
     pub mask_level: f64,
     pub split: f64,
+    /// Yaw, degrees (v1 surface stack).
+    pub spin: f64,
+    /// Mesh deform amount.
+    pub deform: f64,
+    /// Procedural mask amount (1 = the whole layer shows).
+    pub mask: f64,
     /// Is anything about this node changing at `t` (dead-frame check, motion blur)?
     pub moving: bool,
 }
@@ -83,6 +94,9 @@ impl Default for NodeState {
             snap_to: [0.0, 0.0],
             mask_level: 0.0,
             split: 0.0,
+            spin: 0.0,
+            deform: 0.0,
+            mask: 1.0,
             moving: false,
         }
     }
@@ -174,6 +188,9 @@ impl Solver<'_> {
         st.blur = n.blur;
         st.glow = n.glow;
         st.size = n.size;
+        st.spin = n.surface.spin;
+        st.deform = n.surface.deform.map_or(0.0, |d| d.1);
+        st.mask = n.surface.mask.map_or(1.0, |m| m.amount);
         if let Some(p) = &n.enter {
             self.preset(p, t, &mut st, true);
         }
@@ -220,6 +237,8 @@ impl Solver<'_> {
                         }
                         AnimProp::Rotation => st.rotation += w * 10.0,
                         AnimProp::Tilt => st.tilt += w * 10.0,
+                        AnimProp::Spin => st.spin += w * 10.0,
+                        AnimProp::Deform => st.deform += w,
                         AnimProp::Scale => st.scale *= 1.0 + w,
                         AnimProp::Opacity => st.opacity = (st.opacity + w).clamp(0.0, 1.0),
                         _ => {}
@@ -310,6 +329,9 @@ fn apply(
                 AnimProp::Trim => st.trim.1 = st.trim.1 * (1.0 - w) + x * w,
                 AnimProp::Dash => st.dash_offset += x * w,
                 AnimProp::Fill => st.mask_level = st.mask_level * (1.0 - w) + x * w,
+                AnimProp::Spin => st.spin += x * w,
+                AnimProp::Deform => st.deform = st.deform * (1.0 - w) + x * w,
+                AnimProp::Mask => st.mask = st.mask * (1.0 - w) + x * w,
                 AnimProp::Focus | AnimProp::Morph | AnimProp::Taper | AnimProp::Position => {}
             }
         }

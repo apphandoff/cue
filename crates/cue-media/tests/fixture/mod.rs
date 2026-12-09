@@ -85,6 +85,10 @@ impl Locator for Loc {
     fn identity(&self, m: &MediaRef) -> Option<cue_contracts::ids::ContentHash> {
         cue_media::export::file_identity(m, &self.clip)
     }
+    fn depth(&self, _m: &MediaRef, _t: Ticks) -> Option<CpuFrame> {
+        // the fixture clip is not indexed: no depth plane
+        None
+    }
     fn matte(&self, _m: &MediaRef, _t: Ticks) -> Option<CpuFrame> {
         // the fixture's matte is one still (the index's per-frame matte arrives with P3); decode
         // it once, as the index's matte cache would

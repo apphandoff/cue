@@ -5,6 +5,28 @@ change set: bump `cue-contracts`'s version, regenerate this folder (`cargo xtask
 update the golden fixtures, update every dependent crate, re-run every affected acceptance suite,
 and record it here and in `STATE.md`.
 
+## 1.4.0 — amendment: the v1 visual substrate (surface stack, views, glyph paths, shader fx)
+
+- `NodeKind::View` (`view "<id>" of="<anchor>" zoom= radius= border= border-width=`): a live,
+  tracked sub-viewport of the source footage, framed with rounded corners, a border token and a
+  drop shadow (eye/mouth PIPs, a CRT cutout, a page that is video).
+- Every visual node carries a `Surface`: `spin` (yaw), `deform` (`bend|curl|wave|bulge`) with
+  `deform-amount`, `mask` (`torn|ink|iris|wipe|subject|background`) with `mask-amount`,
+  `mask-angle`, `mask-feather`, and `shader` (a core `library/shaders/*.wgsl` name or
+  `@plugin:<name>`) with `params` (≤ 16 numbers). `animate prop=` gains `spin`, `deform`, `mask`.
+- `text` gains the glyph engine: `path` (`line|orbit|arc|spine|frame|silhouette|plane`),
+  `around`, `per` (`block|word|glyph`), `stagger`, `radius`, `sweep`, `finish`
+  (`ink|neon|puffy|chrome|extrude|selection|pill`).
+- `fx` is a shader pass: `kind` names a shader (or `halation`, the glue pass), `on`
+  (`all|subject|background`) splits it by the subject matte, `params` feed it, and `z` places it
+  in the depth stack (default: over everything).
+- `TransitionKind` gains `ink-bleed` (motive exposure) and `smear` (motive camera).
+- Why: v1 §2 — six irreducible visual primitives (glyph engine, sub-viewports and masks, the
+  WGSL plugin substrate, the mesh deformer) need typed, semantic handles; 1.3.0 could only draw
+  flat cards.
+- Affected: `doc/node.rs`, generated `schema/` and `ts/` (regenerated). Suites re-run: fast
+  per-crate checks and real-pixel smoke renders (`cue-smoke`) per the v1 laws.
+
 ## 1.3.0 — amendment: component layers follow their instance, offsets bind per axis
 
 - A component layer may write `anchor="primary"`: it follows the instance's own anchor (07 §1

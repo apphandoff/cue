@@ -33,6 +33,10 @@ impl Media for FileMedia {
     fn footage(&self, _m: &MediaRef, _t: Ticks) -> Option<CpuFrame> {
         load_png(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/assets/footage/frame.png")).ok()
     }
+    fn depth(&self, _m: &MediaRef, _t: Ticks) -> Option<CpuFrame> {
+        // the fixture frame has no depth plane
+        None
+    }
     fn matte(&self, _m: &MediaRef, _t: Ticks) -> Option<CpuFrame> {
         let f = load_png(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/assets/footage/matte.png")).ok()?;
         let data: Vec<u8> = f.data.as_chunks::<4>().0.iter().map(|p| p[0]).collect();

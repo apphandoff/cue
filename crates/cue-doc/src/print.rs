@@ -381,11 +381,28 @@ pub fn node(n: &Node, indent: usize, out: &mut String) {
             p.push(format!("name={}", q(name.as_str())));
             "part"
         }
-        NodeBody::Text { role, slot, highlight } => {
+        NodeBody::Text { role, slot, highlight, glyphs } => {
             p.push(format!("role={}", q(role.as_str())));
             p.push(format!("slot={}", q(slot)));
             if let Some(h) = highlight {
                 p.push(format!("highlight={}", q(h)));
+            }
+            if let Some(x) = glyphs.path {
+                p.push(format!("path={}", q(&kebab(&x))));
+            }
+            if let Some(a) = &glyphs.around {
+                p.push(format!("around={}", q(a.as_str())));
+            }
+            if let Some(x) = glyphs.per {
+                p.push(format!("per={}", q(&kebab(&x))));
+            }
+            for (k, v) in [("stagger", glyphs.stagger), ("radius", glyphs.radius), ("sweep", glyphs.sweep)] {
+                if let Some(v) = v {
+                    p.push(format!("{k}={}", num(v)));
+                }
+            }
+            if let Some(x) = glyphs.finish {
+                p.push(format!("finish={}", q(&kebab(&x))));
             }
             "text"
         }
@@ -450,12 +467,33 @@ pub fn node(n: &Node, indent: usize, out: &mut String) {
             transition(t, &mut p);
             "transition"
         }
-        NodeBody::Fx { fx, amount } => {
+        NodeBody::Fx { fx, amount, on, params } => {
             p.push(format!("kind={}", q(fx.as_str())));
             if let Some(a) = amount {
                 p.push(format!("amount={}", num(*a)));
             }
+            if let Some(o) = on {
+                p.push(format!("on={}", q(&kebab(o))));
+            }
+            if !params.is_empty() {
+                p.push(format!("params={}", q(&params.iter().map(|x| num(*x)).collect::<Vec<_>>().join(" "))));
+            }
             "fx"
+        }
+        NodeBody::View { of, zoom, radius, border, border_width } => {
+            p.push(format!("of={}", q(of.as_str())));
+            for (k, v) in [("zoom", zoom), ("radius", radius)] {
+                if let Some(v) = v {
+                    p.push(format!("{k}={}", num(*v)));
+                }
+            }
+            if let Some(b) = border {
+                p.push(format!("border={}", q(b.as_str())));
+            }
+            if let Some(v) = border_width {
+                p.push(format!("border-width={}", num(*v)));
+            }
+            "view"
         }
         NodeBody::Audio { lane, media, gain_db } => {
             p.push(format!("lane={}", q(&kebab(lane))));
@@ -515,6 +553,31 @@ pub fn node(n: &Node, indent: usize, out: &mut String) {
         if let Some(v) = v {
             p.push(format!("{k}={}", num(v)));
         }
+    }
+    // surface
+    let su = &n.surface;
+    if let Some(v) = su.spin {
+        p.push(format!("spin={}", num(v)));
+    }
+    if let Some(d) = su.deform {
+        p.push(format!("deform={}", q(&kebab(&d))));
+    }
+    if let Some(v) = su.deform_amount {
+        p.push(format!("deform-amount={}", num(v)));
+    }
+    if let Some(m) = su.mask {
+        p.push(format!("mask={}", q(&kebab(&m))));
+    }
+    for (k, v) in [("mask-amount", su.mask_amount), ("mask-angle", su.mask_angle), ("mask-feather", su.mask_feather)] {
+        if let Some(v) = v {
+            p.push(format!("{k}={}", num(v)));
+        }
+    }
+    if let Some(sh) = &su.shader {
+        p.push(format!("shader={}", q(sh.as_str())));
+    }
+    if !su.params.is_empty() {
+        p.push(format!("params={}", q(&su.params.iter().map(|x| num(*x)).collect::<Vec<_>>().join(" "))));
     }
     // timing
     if let Some(t) = &n.timing.at {

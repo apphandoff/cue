@@ -18,17 +18,28 @@ struct Card {
     misc: vec4<f32>,             // out width, out height, card seed, glow
     vel01: vec4<f32>,            // corner 0 and 1 screen velocity across the shutter (px)
     vel23: vec4<f32>,            // corner 2 and 3
+    mask: vec4<f32>,             // kind (0 none 1 torn 2 ink 3 iris 4 wipe 5 subject 6 background), amount, angle (rad), feather
+    frame: vec4<f32>,            // corner radius (card heights), card aspect (w/h), border width (card heights), matte bound (0/1)
+    border: vec4<f32>,           // border rgb (linear), enabled
+    back: vec4<f32>,             // back-face rgb (linear), enabled
+    screen: vec4<f32>,           // footage zoom, roll (rad), mesh card (0/1), 0
+    lrect: vec4<f32>,            // card-local uv of the drawn quad's corners (u0, v0, u1, v1)
 };
 
 @group(0) @binding(0) var<uniform> card: Card;
 @group(0) @binding(1) var tex: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
+@group(0) @binding(3) var matte: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) world: vec3<f32>,
     @location(2) vel: vec2<f32>,
+    // card-local uv (0..1 over the card, beyond on grown cards): masks, corners, borders
+    @location(3) luv: vec2<f32>,
+    // per-vertex light of a deformed mesh; negative on its back face
+    @location(4) shade: f32,
 };
 
 @vertex
@@ -41,7 +52,145 @@ fn vs(@builtin(vertex_index) i: u32) -> VsOut {
     o.world = card.world[i].xyz;
     var vels = array<vec2<f32>, 4>(card.vel01.xy, card.vel01.zw, card.vel23.xy, card.vel23.zw);
     o.vel = vels[i];
+    o.luv = mix(card.lrect.xy, card.lrect.zw, c);
+    o.shade = 1.0;
     return o;
+}
+
+// A deformed card (01 v1 §2.4): a grid projected on the CPU, one vertex per grid point, lit per
+// vertex; its uv is card-local, so the card's uv rect maps it onto the texture.
+@vertex
+fn vs_mesh(
+    @location(0) clip: vec4<f32>,
+    @location(1) luv: vec2<f32>,
+    @location(2) world: vec4<f32>,
+    @location(3) vel: vec2<f32>,
+) -> VsOut {
+    var o: VsOut;
+    o.pos = clip;
+    o.luv = luv;
+    let t = (luv - card.lrect.xy) / max(card.lrect.zw - card.lrect.xy, vec2(1e-6));
+    o.uv = mix(card.uv.xy, card.uv.zw, t);
+    o.world = world.xyz;
+    o.shade = world.w;
+    o.vel = vel;
+    return o;
+}
+
+fn hashf(p: vec2<f32>, seed: f32) -> f32 {
+    let q = vec2<u32>(vec2<i32>(floor(p)) + vec2(4096));
+    return hash2(q, u32(seed));
+}
+
+fn vnoise(p: vec2<f32>, seed: f32) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hashf(i, seed);
+    let b = hashf(i + vec2(1.0, 0.0), seed);
+    let c = hashf(i + vec2(0.0, 1.0), seed);
+    let d = hashf(i + vec2(1.0, 1.0), seed);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn fbm(p: vec2<f32>, seed: f32) -> f32 {
+    var v = 0.0;
+    var a = 0.5;
+    var q = p;
+    for (var k = 0u; k < 5u; k = k + 1u) {
+        v = v + a * vnoise(q, seed + f32(k) * 17.0);
+        q = q * 2.03 + vec2(1.7, 9.2);
+        a = a * 0.5;
+    }
+    return v;
+}
+
+// The subject matte at an output pixel: the footage card's zoom and roll undone.
+fn matte_at(pos: vec2<f32>) -> f32 {
+    if (card.frame.w < 0.5) {
+        return 0.0;
+    }
+    let ndc = vec2(pos.x / card.misc.x * 2.0 - 1.0, 1.0 - pos.y / card.misc.y * 2.0);
+    let r = -card.screen.y;
+    let p = vec2(ndc.x * cos(r) - ndc.y * sin(r), ndc.x * sin(r) + ndc.y * cos(r)) / (2.0 * max(card.screen.x, 1e-3));
+    let uv = vec2(p.x + 0.5, 0.5 - p.y);
+    if (any(uv < vec2(0.0)) || any(uv > vec2(1.0))) {
+        return 0.0;
+    }
+    return textureSampleLevel(matte, samp, uv, 0.0).r;
+}
+
+// Coverage of the card's procedural mask at a card-local uv, and its edge band (the torn
+// rim, the ink's wet edge): (coverage, edge).
+fn mask_at(luv: vec2<f32>, pos: vec2<f32>) -> vec2<f32> {
+    let kind = u32(card.mask.x);
+    if (kind == 0u) {
+        return vec2(1.0, 0.0);
+    }
+    let amount = card.mask.y;
+    let f = max(card.mask.w, 1e-4);
+    let seed = card.misc.z;
+    if (kind == 5u || kind == 6u) {
+        let m = matte_at(pos);
+        let cov = select(1.0 - m, m, kind == 5u);
+        return vec2(mix(1.0, cov, clamp(amount, 0.0, 1.0)), 0.0);
+    }
+    let aspect = card.frame.y;
+    let q = (luv - 0.5) * vec2(aspect, 1.0);
+    if (kind == 3u) {
+        let rmax = 0.5 * length(vec2(aspect, 1.0));
+        let r = length(q) / rmax;
+        let lim = amount * (1.0 + f);
+        return vec2(1.0 - smoothstep(lim - f, lim, r), 0.0);
+    }
+    if (kind == 2u) {
+        // ink: a noise field ordered from the centre outward, thresholded by the amount
+        let n = fbm(q * 3.2 + vec2(seed * 0.013, 0.0), seed);
+        let radial = length(q) / (0.5 * length(vec2(aspect, 1.0)));
+        let field = clamp(0.55 * radial + 0.45 * n, 0.0, 1.0);
+        let lim = amount * (1.0 + 2.0 * f) - f;
+        let cov = 1.0 - smoothstep(lim - f * 0.35, lim + f * 0.35, field);
+        let edge = (1.0 - smoothstep(0.0, f * 1.2, abs(field - lim))) * cov;
+        return vec2(cov, edge);
+    }
+    // wipe and torn: a line across the card along `angle`
+    let d = vec2(cos(card.mask.z), sin(card.mask.z));
+    let span = 0.5 * (abs(d.x) * aspect + abs(d.y));
+    var s = dot(q * vec2(1.0, -1.0), d) / max(span, 1e-4) * 0.5 + 0.5;
+    if (kind == 1u) {
+        // a tear: fibrous jags along the line, coarse wander plus fine teeth
+        let along = dot(q * vec2(1.0, -1.0), vec2(-d.y, d.x));
+        let jag = (fbm(vec2(along * 7.0, seed * 0.1), seed) - 0.5) * 0.10 + (vnoise(vec2(along * 90.0, 3.0), seed) - 0.5) * 0.018;
+        s = s + jag;
+        let lim = amount * (1.0 + 0.16) - 0.08;
+        let cov = 1.0 - smoothstep(lim - 0.0015, lim + 0.0015, s);
+        // the white paper rim exposed by the tear, frayed with fibre noise
+        let rim_w = 0.010 + 0.008 * vnoise(vec2(along * 40.0, 1.0), seed);
+        let edge = smoothstep(lim - rim_w, lim - rim_w * 0.4, s) * cov;
+        return vec2(cov, edge);
+    }
+    let lim = amount * (1.0 + 2.0 * f) - f;
+    return vec2(1.0 - smoothstep(lim - f, lim + f, s), 0.0);
+}
+
+// Rounded-corner coverage and the border band of a framed card (views, PIP boxes).
+fn frame_at(luv: vec2<f32>, pos: vec2<f32>) -> vec2<f32> {
+    let aspect = card.frame.y;
+    let r = card.frame.x;
+    let bw = card.frame.z;
+    if (r <= 0.0 && bw <= 0.0) {
+        return vec2(select(1.0, 0.0, any(luv < vec2(0.0)) || any(luv > vec2(1.0))), 0.0);
+    }
+    let half = vec2(0.5 * aspect, 0.5);
+    let p = (luv - 0.5) * vec2(aspect, 1.0);
+    let rr = min(r, min(half.x, half.y));
+    let qd = abs(p) - half + vec2(rr);
+    let sd = length(max(qd, vec2(0.0))) + min(max(qd.x, qd.y), 0.0) - rr;
+    // one output pixel in card heights, from the screen-space derivative of the card uv
+    let px = max(length(vec2(dpdx(luv.y), dpdy(luv.y))), 1e-5);
+    let cov = 1.0 - smoothstep(-px, px, sd);
+    let band = select(0.0, smoothstep(-bw - px, -bw + px, sd), bw > 0.0);
+    return vec2(cov, band);
 }
 
 fn pcg(v: u32) -> u32 {
@@ -61,7 +210,7 @@ fn tap(uv: vec2<f32>, lod: f32) -> vec4<f32> {
     }
     let c = textureSampleLevel(tex, samp, uv, lod);
     if (card.p0.z > 0.5) {
-        return c;
+        return c;  // premultiplied (sRGB from Vello, or linear from a layer shader)
     }
     return vec4(c.rgb * c.a, c.a);
 }
@@ -151,15 +300,37 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     if (card.p0.z < 0.5) {
         c = vec4(select(pm.rgb / pm.a, vec3(0.0), pm.a <= 0.0), pm.a);
     }
-    var a = c.a * card.p0.x;
+    let fr = frame_at(in.luv, in.pos.xy);
+    let mk = mask_at(in.luv, in.pos.xy);
+    var a = c.a * card.p0.x * mk.x * select(1.0, fr.x, card.frame.x > 0.0 || card.frame.z > 0.0);
     // shadow pass: the card's alpha, dark, projected along the light (01 §5)
     if (card.p0.w > 0.5) {
         return vec4(0.0, 0.0, 0.0, a * 0.55);
     }
     // inputs: straight linear (images, uploaded as sRGB textures) or premultiplied sRGB (Vello)
     var rgb = c.rgb;
-    if (card.p0.z > 0.5) {
+    if (card.p0.z > 0.5 && card.p0.z < 1.5) {
         rgb = select(to_linear(c.rgb / max(c.a, 1e-5)), vec3(0.0), c.a <= 0.0);
+    } else if (card.p0.z >= 1.5) {
+        rgb = select(c.rgb / max(c.a, 1e-5), vec3(0.0), c.a <= 0.0);
+    }
+    // a frame's border is opaque card stock over the picture
+    if (card.border.w > 0.5 && fr.y > 0.0) {
+        rgb = mix(rgb, card.border.rgb, fr.y);
+        a = max(a, fr.y * fr.x * card.p0.x * mk.x);
+    }
+    // the back of a turned mesh is the card's back stock; the front keeps its picture
+    if (in.shade < 0.0 && card.back.w > 0.5) {
+        rgb = card.back.rgb;
+        a = max(a, 0.0);
+    }
+    rgb = rgb * abs(in.shade);
+    // a torn edge shows the paper's white core; an ink edge pools darker
+    if (u32(card.mask.x) == 1u && mk.y > 0.0) {
+        let fib = vnoise(in.pos.xy * 0.45, card.misc.z + 5.0);
+        rgb = mix(rgb, vec3(0.93, 0.92, 0.88) * (0.86 + 0.14 * fib), mk.y);
+    } else if (u32(card.mask.x) == 2u && mk.y > 0.0) {
+        rgb = rgb * (1.0 - 0.45 * mk.y);
     }
     let px = vec2<u32>(in.pos.xy);
     let lit = light_at(in.world);

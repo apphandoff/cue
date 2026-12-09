@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 
 use cue_contracts::cfg::style::{FontSpec, Material, Optics};
 use cue_contracts::doc::node::{
-    AnimProp, Axis, Camera, Dir, Generator, Lane, Light, MaskEdge, Orient, TransitionKind, VectorProps,
+    AnimProp, Axis, Camera, Deform, Dir, Generator, GlyphFinish, GlyphPath, GlyphUnit, Lane, Light, MaskEdge,
+    MaskKind, Orient, Region, TransitionKind, VectorProps,
 };
 use cue_contracts::doc::values::{Drift, Range, Shadow, Side};
 use cue_contracts::ids::{Anchor, BeatId, ContentHash, MediaRef, NodeId, PartName, ResRef};
@@ -249,6 +250,9 @@ pub enum IrKind {
         /// Engine-native text behaviour of a kit primitive (odometer roll, typing cursor).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kit: Option<TextKit>,
+        /// The glyph engine (v1 §2.1): per-unit 2.5D instances on a path, with a finish.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        glyphs: Option<IrGlyphs>,
     },
     Shape {
         generator: Option<(Generator, BTreeMap<String, f64>)>,
@@ -276,12 +280,86 @@ pub enum IrKind {
     Fx {
         fx: String,
         amount: f64,
+        #[serde(default = "region_all")]
+        on: Region,
+        /// The pass's shader (`None` for the engine-native glue effects, like `halation`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shader: Option<IrShader>,
+    },
+    /// A live sub-viewport of the source footage framing a tracked anchor (v1 §2.2).
+    View {
+        of: IrAnchor,
+        zoom: f64,
+        /// Corner radius, frame heights.
+        radius: f64,
+        border: Option<Rgba>,
+        border_width: f64,
     },
     /// A component instance; its layers are the node's children.
     Instance {
         component: String,
         version: u32,
     },
+}
+
+fn region_all() -> Region {
+    Region::All
+}
+
+/// A resolved shader: a core library `.wgsl` or a plugin, by content.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IrShader {
+    /// `halftone` or `@plugin:crt-glow`.
+    pub name: String,
+    pub path: String,
+    pub hash: ContentHash,
+    pub params: Vec<f64>,
+}
+
+/// A resolved procedural mask.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct IrMask {
+    pub kind: MaskKind,
+    pub amount: f64,
+    pub angle: f64,
+    pub feather: f64,
+}
+
+/// The v1 surface stack of a node.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct IrSurface {
+    /// Yaw, degrees.
+    #[serde(default)]
+    pub spin: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deform: Option<(Deform, f64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<IrMask>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shader: Option<IrShader>,
+}
+
+impl IrSurface {
+    #[must_use]
+    pub fn is_plain(&self) -> bool {
+        *self == IrSurface::default()
+    }
+}
+
+/// Resolved glyph layout.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IrGlyphs {
+    pub path: GlyphPath,
+    /// What the path goes round (the node's anchor when unset).
+    pub around: Option<IrAnchor>,
+    pub per: GlyphUnit,
+    /// Seconds between units entering.
+    pub stagger: f64,
+    /// Path radius, frame heights (`None` = fitted to the anchor's tracked box).
+    pub radius: Option<f64>,
+    /// Arc sweep, degrees.
+    pub sweep: f64,
+    pub finish: GlyphFinish,
 }
 
 /// Engine-native text behaviour (01 §9.1).
@@ -353,6 +431,9 @@ pub struct IrNode {
     pub tint: Option<Rgba>,
     pub glow: f64,
     pub blur: f64,
+    /// The v1 surface stack (yaw, mesh deform, mask, layer shader).
+    #[serde(default, skip_serializing_if = "IrSurface::is_plain")]
+    pub surface: IrSurface,
     pub motions: Vec<IrMotion>,
     pub children: Vec<IrNode>,
     /// Content hash of this node's resolved form (tile cache key component, 01 §10).

@@ -715,6 +715,9 @@ impl Locator for ProxyLocator<'_> {
     fn matte(&self, m: &MediaRef, src_t: Ticks) -> Option<CpuFrame> {
         self.inner.matte(m, src_t)
     }
+    fn depth(&self, m: &MediaRef, src_t: Ticks) -> Option<CpuFrame> {
+        self.inner.depth(m, src_t)
+    }
     fn identity(&self, m: &MediaRef) -> Option<ContentHash> {
         let id = self.inner.identity(m)?;
         Some(if self.proxies.contains_key(m.as_str()) {

@@ -1,0 +1,30 @@
+// Neon silhouette: a glowing tube traced round the subject's edge.
+// params: 0-2 colour (sRGB, default 0.25 0.9 1.0), 3 width (px at 1080p, default 5),
+//         4 glow (default 1), 5 background dim (0..1)
+fn effect(uv: vec2<f32>, px: vec2<f32>) -> vec4<f32> {
+    let k = resolution().y / 1080.0;
+    let col = to_linear(vec3(param_or(0u, 0.25), param_or(1u, 0.9), param_or(2u, 1.0)));
+    let wpx = param_or(3u, 5.0) * k;
+    let r = 1.0 / resolution();
+    let m = matte(uv);
+    // the edge: how much the matte changes within the tube's width
+    var lo = m;
+    var hi = m;
+    var halo = 0.0;
+    for (var i = 0; i < 12; i = i + 1) {
+        let a = f32(i) * 0.5235988;
+        let d = vec2(cos(a), sin(a));
+        let s = matte(uv + d * wpx * r);
+        lo = min(lo, s);
+        hi = max(hi, s);
+        let far = matte(uv + d * wpx * 5.0 * r);
+        halo = halo + abs(far - m);
+    }
+    let edge = smoothstep(0.25, 0.75, hi - lo);
+    halo = halo / 12.0;
+    let flicker = 0.94 + 0.06 * noise(vec2(time() * 9.0, seed()));
+    let g = param_or(4u, 1.0);
+    let base = scene(uv).rgb * (1.0 - param(5u) * (1.0 - m));
+    let light = col * (edge * 3.2 + halo * 1.6 * g) * flicker + vec3(1.0) * edge * edge * 1.2;
+    return vec4(base + light * (1.0 + audio_energy() * 0.5), 1.0);
+}

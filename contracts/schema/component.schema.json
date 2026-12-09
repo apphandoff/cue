@@ -530,21 +530,30 @@
     },
     "NodeKind": {
       "description": "The closed set of node kinds. Nothing else can appear in a scene.",
-      "type": "string",
-      "enum": [
-        "matte",
-        "plate",
-        "prop",
-        "part",
-        "text",
-        "shape",
-        "group",
-        "camera",
-        "light",
-        "component",
-        "transition",
-        "fx",
-        "audio"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "matte",
+            "plate",
+            "prop",
+            "part",
+            "text",
+            "shape",
+            "group",
+            "camera",
+            "light",
+            "component",
+            "transition",
+            "fx",
+            "audio"
+          ]
+        },
+        {
+          "description": "A live sub-viewport of the source footage (v1 primitive 2.2).",
+          "type": "string",
+          "const": "view"
+        }
       ]
     },
     "RepeatDecl": {

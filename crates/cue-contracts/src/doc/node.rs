@@ -32,11 +32,13 @@ pub enum NodeKind {
     Transition,
     Fx,
     Audio,
+    /// A live sub-viewport of the source footage (v1 primitive 2.2).
+    View,
 }
 
 impl NodeKind {
     /// `source` lives in `timeline`; the rest are listed here.
-    pub const ALL: [(&'static str, NodeKind); 13] = [
+    pub const ALL: [(&'static str, NodeKind); 14] = [
         ("matte", NodeKind::Matte),
         ("plate", NodeKind::Plate),
         ("prop", NodeKind::Prop),
@@ -50,6 +52,7 @@ impl NodeKind {
         ("transition", NodeKind::Transition),
         ("fx", NodeKind::Fx),
         ("audio", NodeKind::Audio),
+        ("view", NodeKind::View),
     ];
     #[must_use]
     pub fn parse(s: &str) -> Option<NodeKind> {
@@ -72,6 +75,7 @@ impl NodeKind {
                 | NodeKind::Shape
                 | NodeKind::Group
                 | NodeKind::Component
+                | NodeKind::View
         )
     }
 }
@@ -284,10 +288,14 @@ pub enum TransitionKind {
     ObjectCarry,
     HardCut,
     MatchMove,
+    /// The next beat bleeds in through an ink threshold (v1).
+    InkBleed,
+    /// A directional speed smear carries the cut (v1).
+    Smear,
 }
 
 impl TransitionKind {
-    pub const ALL: [(&'static str, TransitionKind); 9] = [
+    pub const ALL: [(&'static str, TransitionKind); 11] = [
         ("whip", TransitionKind::Whip),
         ("rack-bridge", TransitionKind::RackBridge),
         ("flash", TransitionKind::Flash),
@@ -297,12 +305,15 @@ impl TransitionKind {
         ("object-carry", TransitionKind::ObjectCarry),
         ("hard-cut", TransitionKind::HardCut),
         ("match-move", TransitionKind::MatchMove),
+        ("ink-bleed", TransitionKind::InkBleed),
+        ("smear", TransitionKind::Smear),
     ];
     /// The motive a kind must cite.
     #[must_use]
     pub const fn motive_kind(self) -> MotiveKind {
         match self {
-            TransitionKind::Whip => MotiveKind::Camera,
+            TransitionKind::Whip | TransitionKind::Smear => MotiveKind::Camera,
+            TransitionKind::InkBleed => MotiveKind::Exposure,
             TransitionKind::RackBridge => MotiveKind::Focus,
             TransitionKind::Flash => MotiveKind::Exposure,
             TransitionKind::PunchThrough | TransitionKind::TapeWipe | TransitionKind::ObjectCarry => MotiveKind::Node,
@@ -475,6 +486,10 @@ pub enum NodeBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[specta(optional)]
         highlight: Option<String>,
+        /// Glyph layout, kinetics and finish (v1 primitive 2.1).
+        #[serde(default, skip_serializing_if = "Glyphs::is_plain")]
+        #[specta(optional)]
+        glyphs: Glyphs,
     },
     Shape {
         source: ShapeSource,
@@ -491,10 +506,18 @@ pub enum NodeBody {
     },
     Transition(Transition),
     Fx {
-        fx: Name,
+        fx: ShaderRef,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[specta(optional)]
         amount: Option<f64>,
+        /// Where the pass applies, split by the subject matte (default all).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        on: Option<Region>,
+        /// The shader's `params[16]`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[specta(optional)]
+        params: Vec<f64>,
     },
     Audio {
         lane: Lane,
@@ -502,6 +525,25 @@ pub enum NodeBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[specta(optional)]
         gain_db: Option<f64>,
+    },
+    /// A live, tracked crop of the source footage shown as a card (eye/mouth PIPs, a screen
+    /// inside a CRT, a video page): `of` is the anchor whose tracked box it frames.
+    View {
+        of: Anchor,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        zoom: Option<f64>,
+        /// Corner radius in frame heights (0 = square; ≥ half the size = a circle).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        radius: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        border: Option<Token>,
+        /// Border width in frame heights.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        border_width: Option<f64>,
     },
 }
 
@@ -524,10 +566,16 @@ pub enum AnimProp {
     Morph,
     Taper,
     Fill,
+    /// Yaw about the card's vertical axis (degrees).
+    Spin,
+    /// The mesh deform's amount.
+    Deform,
+    /// The procedural mask's amount (how much of the layer shows).
+    Mask,
 }
 
 impl AnimProp {
-    pub const ALL: [(&'static str, AnimProp); 15] = [
+    pub const ALL: [(&'static str, AnimProp); 18] = [
         ("position", AnimProp::Position),
         ("rotation", AnimProp::Rotation),
         ("tilt", AnimProp::Tilt),
@@ -543,6 +591,9 @@ impl AnimProp {
         ("morph", AnimProp::Morph),
         ("taper", AnimProp::Taper),
         ("fill", AnimProp::Fill),
+        ("spin", AnimProp::Spin),
+        ("deform", AnimProp::Deform),
+        ("mask", AnimProp::Mask),
     ];
 }
 
@@ -662,6 +713,10 @@ pub struct Node {
     pub style: Styling,
     #[serde(default)]
     pub timing: Timing,
+    /// The v1 surface stack: yaw, mesh deform, mask, layer shader.
+    #[serde(default, skip_serializing_if = "Surface::is_plain")]
+    #[specta(optional)]
+    pub surface: Surface,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[specta(optional)]
     pub motion: Vec<Motion>,
@@ -686,6 +741,8 @@ const PLACE_KEYS: &[&str] = &[
     "offset",
 ];
 const STYLE_KEYS: &[&str] = &["look", "in", "out", "speed", "material", "tint", "glow", "blur"];
+const SURFACE_KEYS: &[&str] =
+    &["spin", "deform", "deform-amount", "mask", "mask-amount", "mask-angle", "mask-feather", "shader", "params"];
 const TIME_KEYS: &[&str] = &["at", "until"];
 const MOTION_NODES: &[&str] = &[
     "animate",
@@ -709,7 +766,9 @@ pub fn kind_keys(kind: NodeKind) -> &'static [&'static str] {
         NodeKind::Plate => &["res", "light"],
         NodeKind::Prop => &["res", "shadow", "reason", "light"],
         NodeKind::Part => &["set", "name"],
-        NodeKind::Text => &["role", "slot", "highlight", "case"],
+        NodeKind::Text => {
+            &["role", "slot", "highlight", "case", "path", "around", "per", "stagger", "radius", "sweep", "finish"]
+        }
         NodeKind::Shape => &[
             "generator",
             "import",
@@ -756,8 +815,9 @@ pub fn kind_keys(kind: NodeKind) -> &'static [&'static str] {
         NodeKind::Light => &["kind", "preset", "aim", "angle", "softness", "warmth", "intensity"],
         NodeKind::Component => &["use"],
         NodeKind::Transition => &["kind", "from", "to", "motive", "dir"],
-        NodeKind::Fx => &["kind", "amount"],
+        NodeKind::Fx => &["kind", "amount", "on", "params", "z"],
         NodeKind::Audio => &["lane", "media", "gain"],
+        NodeKind::View => &["of", "zoom", "radius", "border", "border-width"],
     }
 }
 
@@ -768,6 +828,7 @@ pub fn allowed_keys(kind: NodeKind) -> Vec<&'static str> {
     if kind.is_visual() {
         v.extend_from_slice(PLACE_KEYS);
         v.extend_from_slice(STYLE_KEYS);
+        v.extend_from_slice(SURFACE_KEYS);
     }
     if !matches!(kind, NodeKind::Camera) {
         v.extend_from_slice(TIME_KEYS);
@@ -1406,6 +1467,11 @@ pub fn parse_node(
             hard_missing |= missing(cx, &r, "motive", Code::SlopUnmotivated, "a transition without a motive");
         }
         NodeKind::Fx => hard_missing |= missing(cx, &r, "kind", Code::MissingField, "an fx needs kind=\"…\""),
+        NodeKind::View => {
+            hard_missing |=
+                missing(cx, &r, "of", Code::MissingField, "a view frames a tracked anchor: of=\"subject.eye.l\"");
+            hard_missing |= missing(cx, &r, "z", Code::SlopNoDepth, "a view without a depth");
+        }
         NodeKind::Audio => {
             hard_missing |= missing(cx, &r, "lane", Code::MissingField, "audio needs lane=\"voice|music\"");
             hard_missing |= missing(cx, &r, "media", Code::MissingField, "audio needs media=\"blob:…\"");
@@ -1416,20 +1482,22 @@ pub fn parse_node(
     // ── shared props ──────────────────────────────────────────────────────────────────────
     let mut place = Placement::default();
     let mut style = Styling::default();
-    if kind.is_visual() {
-        if r.has("z") {
-            let p = cx.node_pos(n);
-            match r.take(cx, "z") {
-                Some(KdlValue::Integer(i)) => place.z = report(cx, &at, "z", p, Depth::from_num(*i as f64)),
-                Some(KdlValue::Float(f)) => place.z = report(cx, &at, "z", p, Depth::from_num(*f)),
-                Some(KdlValue::String(s)) => place.z = report(cx, &at, "z", p, Depth::parse_str(s)),
-                Some(other) => {
-                    let msg = format!("z is a number or a band, got {}", show(other));
-                    cx.emit(Diagnostic::new(Code::BadValue, msg).at(at.clone()).path("z").pos(Some(p)));
-                }
-                None => {}
+    let mut surface = Surface::default();
+    // depth: every visual node, and fx passes (a frame shader sits at its depth in the stack)
+    if (kind.is_visual() || kind == NodeKind::Fx) && r.has("z") {
+        let p = cx.node_pos(n);
+        match r.take(cx, "z") {
+            Some(KdlValue::Integer(i)) => place.z = report(cx, &at, "z", p, Depth::from_num(*i as f64)),
+            Some(KdlValue::Float(f)) => place.z = report(cx, &at, "z", p, Depth::from_num(*f)),
+            Some(KdlValue::String(s)) => place.z = report(cx, &at, "z", p, Depth::parse_str(s)),
+            Some(other) => {
+                let msg = format!("z is a number or a band, got {}", show(other));
+                cx.emit(Diagnostic::new(Code::BadValue, msg).at(at.clone()).path("z").pos(Some(p)));
             }
+            None => {}
         }
+    }
+    if kind.is_visual() {
         if r.has("anchor") {
             // a component layer may follow its instance's anchor (07 §1 `anchor=primary`): bound
             // at instantiation, so the layer itself carries none here
@@ -1524,6 +1592,7 @@ pub fn parse_node(
         style.tint = if r.has("tint") { token_prop(cx, &mut r, "tint") } else { None };
         style.glow = r.num_in(cx, "glow", 0.0, 4.0);
         style.blur = r.num_in(cx, "blur", 0.0, 1.0);
+        surface = parse_surface(cx, &mut r, &at);
     }
     let timing = Timing {
         at: time_prop(cx, &mut r, "at"),
@@ -1587,6 +1656,7 @@ pub fn parse_node(
             let role = r.parsed(cx, "role", Code::BadValue, Role::parse);
             let slot = r.str(cx, "slot");
             let highlight = if r.has("highlight") { r.str(cx, "highlight") } else { None };
+            let glyphs = parse_glyphs(cx, &mut r);
             if r.has("case") {
                 let _ = r.one_of(
                     cx,
@@ -1595,7 +1665,7 @@ pub fn parse_node(
                 );
             }
             match (role, slot) {
-                (Some(role), Some(slot)) => Some(NodeBody::Text { role, slot, highlight }),
+                (Some(role), Some(slot)) => Some(NodeBody::Text { role, slot, highlight, glyphs }),
                 _ => None,
             }
         }
@@ -1688,9 +1758,11 @@ pub fn parse_node(
             }
         }
         NodeKind::Fx => {
-            let fx = name_prop(cx, &mut r, "kind");
+            let fx = r.parsed(cx, "kind", Code::BadValue, ShaderRef::parse);
             let amount = r.num_in(cx, "amount", 0.0, 10.0);
-            fx.map(|fx| NodeBody::Fx { fx, amount })
+            let on = if r.has("on") { r.one_of(cx, "on", &Region::ALL) } else { None };
+            let params = if r.has("params") { params_prop(cx, &mut r, &at) } else { Vec::new() };
+            fx.map(|fx| NodeBody::Fx { fx, amount, on, params })
         }
         NodeKind::Audio => {
             let lane = match r.str(cx, "lane").as_deref() {
@@ -1722,6 +1794,20 @@ pub fn parse_node(
                 (Some(lane), Some(media)) => Some(NodeBody::Audio { lane, media, gain_db }),
                 _ => None,
             }
+        }
+        NodeKind::View => {
+            let of = if mode == IdMode::Layer && matches!(r.node.get("of"), Some(KdlValue::String(a)) if a == "primary")
+            {
+                let _ = r.str(cx, "of");
+                Some(Anchor::known("frame.center"))
+            } else {
+                r.parsed(cx, "of", Code::BadValue, Anchor::parse)
+            };
+            let zoom = r.num_in(cx, "zoom", 0.1, 20.0);
+            let radius = r.num_in(cx, "radius", 0.0, 2.0);
+            let border = if r.has("border") { token_prop(cx, &mut r, "border") } else { None };
+            let border_width = r.num_in(cx, "border-width", 0.0, 0.1);
+            of.map(|of| NodeBody::View { of, zoom, radius, border, border_width })
         }
     };
 
@@ -1763,7 +1849,325 @@ pub fn parse_node(
         (None, IdMode::Scene) => return None,
     };
     let body = body?;
-    Some(Node { id, line: pos.0, body, place, style, timing, motion, children: kids })
+    Some(Node { id, line: pos.0, body, place, style, timing, surface, motion, children: kids })
+}
+
+// ── v1 surface stack (contracts 1.4.0) ────────────────────────────────────────────────────
+
+/// A shader: a core `.wgsl` from the library (`halftone`) or a plugin (`@plugin:crt-glow`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, JsonSchema, specta::Type)]
+#[serde(transparent)]
+#[specta(transparent)]
+pub struct ShaderRef(String);
+
+impl ShaderRef {
+    /// Parse and validate.
+    ///
+    /// # Errors
+    /// Not a kebab name or `@plugin:<kebab>`.
+    pub fn parse(s: &str) -> Result<ShaderRef, String> {
+        let name = s.strip_prefix("@plugin:").unwrap_or(s);
+        if crate::ids::is_kebab_ident(name) && name.len() <= 64 {
+            Ok(ShaderRef(s.to_owned()))
+        } else {
+            Err(format!("a shader is a core name (halftone) or @plugin:<name>, got {s:?}"))
+        }
+    }
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    /// The plugin name when this is `@plugin:<name>`.
+    #[must_use]
+    pub fn plugin(&self) -> Option<&str> {
+        self.0.strip_prefix("@plugin:")
+    }
+    /// The bare shader name (core or plugin).
+    #[must_use]
+    pub fn name(&self) -> &str {
+        self.plugin().unwrap_or(&self.0)
+    }
+}
+
+impl std::fmt::Display for ShaderRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for ShaderRef {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        ShaderRef::parse(&s).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Where a frame pass applies, split by the subject matte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum Region {
+    All,
+    Subject,
+    Background,
+}
+
+impl Region {
+    pub const ALL: [(&'static str, Region); 3] =
+        [("all", Region::All), ("subject", Region::Subject), ("background", Region::Background)];
+}
+
+/// A mesh deform of a card (01 v1 §2.4): the card is a subdivided grid bent in 3D, lit per
+/// vertex, its back face shown where it turns away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum Deform {
+    /// Wrapped round a vertical cylinder (a curved wall, a label round a can).
+    Bend,
+    /// A page turning over from its right edge.
+    Curl,
+    /// Cloth or a flag pinned at its left edge, rippling.
+    Wave,
+    /// Bulged towards the viewer (a CRT face, a lens).
+    Bulge,
+}
+
+impl Deform {
+    pub const ALL: [(&'static str, Deform); 4] =
+        [("bend", Deform::Bend), ("curl", Deform::Curl), ("wave", Deform::Wave), ("bulge", Deform::Bulge)];
+}
+
+/// A procedural mask (01 v1 §2.2): how a layer is cut, its amount (0 hidden … 1 whole)
+/// driven by `mask-amount` or `animate mask`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum MaskKind {
+    /// Torn paper: a fibrous, jagged tear with a white paper rim.
+    Torn,
+    /// Ink bleed: a noise threshold that spreads like ink in wet paper.
+    Ink,
+    /// A circle opening from the centre.
+    Iris,
+    /// A straight feathered wipe along `mask-angle`.
+    Wipe,
+    /// Only inside the subject matte.
+    Subject,
+    /// Only outside the subject matte.
+    Background,
+}
+
+impl MaskKind {
+    pub const ALL: [(&'static str, MaskKind); 6] = [
+        ("torn", MaskKind::Torn),
+        ("ink", MaskKind::Ink),
+        ("iris", MaskKind::Iris),
+        ("wipe", MaskKind::Wipe),
+        ("subject", MaskKind::Subject),
+        ("background", MaskKind::Background),
+    ];
+}
+
+/// The v1 surface stack of a visual node.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema, specta::Type)]
+pub struct Surface {
+    /// Yaw about the vertical axis, degrees (rotation is roll, tilt is pitch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub spin: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub deform: Option<Deform>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub deform_amount: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub mask: Option<MaskKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub mask_amount: Option<f64>,
+    /// Direction of a wipe or tear, degrees (0 = left to right).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub mask_angle: Option<f64>,
+    /// Edge softness, as a fraction of the layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub mask_feather: Option<f64>,
+    /// A layer shader run over the layer's own pixels before it composites.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub shader: Option<ShaderRef>,
+    /// The shader's `params[16]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub params: Vec<f64>,
+}
+
+impl Surface {
+    #[must_use]
+    pub fn is_plain(&self) -> bool {
+        *self == Surface::default()
+    }
+}
+
+/// The path glyphs are laid along (01 v1 §2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum GlyphPath {
+    /// A straight line (the default block layout when no other path is set).
+    Line,
+    /// A full ring round the anchor, seen in perspective, front half over the subject and the
+    /// back half behind.
+    Orbit,
+    /// Part of a circle over or under the anchor.
+    Arc,
+    /// A vertical stack, one word per line, each word fitted to a common width.
+    Spine,
+    /// Round the border of the anchor's box.
+    Frame,
+    /// Along the outline of the subject's silhouette.
+    Silhouette,
+    /// Flat on a plane receding in perspective (a floor, a desk, a keyboard).
+    Plane,
+}
+
+impl GlyphPath {
+    pub const ALL: [(&'static str, GlyphPath); 7] = [
+        ("line", GlyphPath::Line),
+        ("orbit", GlyphPath::Orbit),
+        ("arc", GlyphPath::Arc),
+        ("spine", GlyphPath::Spine),
+        ("frame", GlyphPath::Frame),
+        ("silhouette", GlyphPath::Silhouette),
+        ("plane", GlyphPath::Plane),
+    ];
+}
+
+/// The unit glyphs move in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum GlyphUnit {
+    Block,
+    Word,
+    Glyph,
+}
+
+impl GlyphUnit {
+    pub const ALL: [(&'static str, GlyphUnit); 3] =
+        [("block", GlyphUnit::Block), ("word", GlyphUnit::Word), ("glyph", GlyphUnit::Glyph)];
+}
+
+/// The surface glyphs are drawn with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum GlyphFinish {
+    /// Flat ink in the node's tint.
+    Ink,
+    /// A hot core with a coloured bloom.
+    Neon,
+    /// Inflated, glossy, soft-shadowed (puffy sticker type).
+    Puffy,
+    /// Brushed chrome with a specular band.
+    Chrome,
+    /// Extruded depth with a bevelled face.
+    Extrude,
+    /// A design-tool selection box with four handles round the word.
+    Selection,
+    /// A rounded pill badge behind the word.
+    Pill,
+}
+
+impl GlyphFinish {
+    pub const ALL: [(&'static str, GlyphFinish); 7] = [
+        ("ink", GlyphFinish::Ink),
+        ("neon", GlyphFinish::Neon),
+        ("puffy", GlyphFinish::Puffy),
+        ("chrome", GlyphFinish::Chrome),
+        ("extrude", GlyphFinish::Extrude),
+        ("selection", GlyphFinish::Selection),
+        ("pill", GlyphFinish::Pill),
+    ];
+}
+
+/// Glyph layout, kinetics and finish of a text node.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema, specta::Type)]
+pub struct Glyphs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub path: Option<GlyphPath>,
+    /// The anchor the path is laid round (default: the node's own anchor).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub around: Option<Anchor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub per: Option<GlyphUnit>,
+    /// Seconds between units entering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub stagger: Option<f64>,
+    /// Path radius in frame heights (orbit, arc).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub radius: Option<f64>,
+    /// Arc sweep in degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub sweep: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub finish: Option<GlyphFinish>,
+}
+
+impl Glyphs {
+    #[must_use]
+    pub fn is_plain(&self) -> bool {
+        *self == Glyphs::default()
+    }
+}
+
+fn params_prop(cx: &mut Cx<'_>, r: &mut NodeReader<'_>, at: &str) -> Vec<f64> {
+    let pos = cx.node_pos(r.node);
+    let Some(s) = r.str(cx, "params") else { return Vec::new() };
+    let vals: Result<Vec<f64>, _> = s.split([',', ' ']).filter(|p| !p.is_empty()).map(str::parse::<f64>).collect();
+    match vals {
+        Ok(v) if v.len() <= 16 && v.iter().all(|x| x.is_finite()) => v,
+        _ => {
+            cx.emit(
+                Diagnostic::new(Code::BadValue, "params is up to 16 numbers: params=\"0.5 0.2 1\"")
+                    .at(at.to_owned())
+                    .path("params")
+                    .pos(Some(pos)),
+            );
+            Vec::new()
+        }
+    }
+}
+
+fn parse_surface(cx: &mut Cx<'_>, r: &mut NodeReader<'_>, at: &str) -> Surface {
+    Surface {
+        spin: r.num_in(cx, "spin", -360.0, 360.0),
+        deform: if r.has("deform") { r.one_of(cx, "deform", &Deform::ALL) } else { None },
+        deform_amount: r.num_in(cx, "deform-amount", -2.0, 2.0),
+        mask: if r.has("mask") { r.one_of(cx, "mask", &MaskKind::ALL) } else { None },
+        mask_amount: r.num_in(cx, "mask-amount", 0.0, 1.0),
+        mask_angle: r.num_in(cx, "mask-angle", -360.0, 360.0),
+        mask_feather: r.num_in(cx, "mask-feather", 0.0, 1.0),
+        shader: if r.has("shader") { r.parsed(cx, "shader", Code::BadValue, ShaderRef::parse) } else { None },
+        params: if r.has("params") { params_prop(cx, r, at) } else { Vec::new() },
+    }
+}
+
+fn parse_glyphs(cx: &mut Cx<'_>, r: &mut NodeReader<'_>) -> Glyphs {
+    Glyphs {
+        path: if r.has("path") { r.one_of(cx, "path", &GlyphPath::ALL) } else { None },
+        around: if r.has("around") { r.parsed(cx, "around", Code::BadValue, Anchor::parse) } else { None },
+        per: if r.has("per") { r.one_of(cx, "per", &GlyphUnit::ALL) } else { None },
+        stagger: r.num_in(cx, "stagger", 0.0, 2.0),
+        radius: r.num_in(cx, "radius", 0.01, 2.0),
+        sweep: r.num_in(cx, "sweep", 5.0, 360.0),
+        finish: if r.has("finish") { r.one_of(cx, "finish", &GlyphFinish::ALL) } else { None },
+    }
 }
 
 /// Parse a signed relative offset `"+dx,+dy"` (frame heights). Unsigned components are raw

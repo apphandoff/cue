@@ -228,6 +228,8 @@ pub struct Library {
     pub outs: BTreeMap<String, Preset>,
     pub looks: BTreeMap<String, Look>,
     pub lights: BTreeMap<String, LightPreset>,
+    /// Core shaders (`library/shaders/<name>.wgsl`, v1 §2.3): name → (path, content hash).
+    pub shaders: BTreeMap<String, (String, cue_contracts::ids::ContentHash)>,
 }
 
 #[derive(Deserialize)]
@@ -338,6 +340,24 @@ impl Library {
             }
         }
         lib.lights = lights.light;
+        let sdir = dir.join("shaders");
+        if sdir.is_dir() {
+            let mut files: Vec<_> = fs::read_dir(&sdir)
+                .map_err(|e| lerr(&sdir, e.to_string()))?
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "wgsl"))
+                .collect();
+            files.sort();
+            for p in files {
+                let name = p.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
+                if !cue_contracts::ids::is_kebab_ident(&name) {
+                    return Err(lerr(&p, "a shader file is named <kebab>.wgsl"));
+                }
+                let bytes = fs::read(&p).map_err(|e| lerr(&p, e.to_string()))?;
+                lib.shaders.insert(name, (p.display().to_string(), cue_contracts::ids::ContentHash::of(&bytes)));
+            }
+        }
         Ok(lib)
     }
 }

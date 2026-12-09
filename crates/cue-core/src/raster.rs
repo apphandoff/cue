@@ -82,6 +82,43 @@ pub fn text(line: &ShapedLine, reveal: f64, layer: TextLayer) -> Raster {
     finish(&mut ctx, &mut res, w, h)
 }
 
+/// A design-tool selection box round a `w`×`h` px area: a thin frame in `col` and four square
+/// handles (white, `col` border) on its corners. The raster is the area plus a handle's reach on
+/// every side, so the card is the area's size times `(w + 2·reach) / w`.
+#[must_use]
+pub fn selection(w: u32, h: u32, stroke: f64, handle: f64, col: [u8; 3]) -> (Raster, f64) {
+    let reach = (handle / 2.0 + stroke).ceil();
+    let (cw, ch) = (f64::from(w) + 2.0 * reach, f64::from(h) + 2.0 * reach);
+    let (rw, rh) = (cw.clamp(1.0, 8192.0) as u32, ch.clamp(1.0, 8192.0) as u32);
+    let mut ctx = RenderContext::new(rw as u16, rh as u16);
+    let mut res = Resources::new();
+    let c = Color::from_rgba8(col[0], col[1], col[2], 255);
+    ctx.set_paint(c);
+    ctx.set_stroke(Stroke::new(stroke.max(0.5)));
+    let r = Rect::new(reach, reach, reach + f64::from(w), reach + f64::from(h));
+    ctx.stroke_rect(&r);
+    for (x, y) in [(r.x0, r.y0), (r.x1, r.y0), (r.x0, r.y1), (r.x1, r.y1)] {
+        let hr = Rect::from_center_size((x, y), (handle, handle));
+        ctx.set_paint(Color::WHITE);
+        ctx.fill_rect(&hr);
+        ctx.set_paint(c);
+        ctx.stroke_rect(&hr);
+    }
+    (finish(&mut ctx, &mut res, rw, rh), reach)
+}
+
+/// A filled pill (a rounded rect with fully round ends), white: the base of a pill badge.
+#[must_use]
+pub fn pill(w: u32, h: u32) -> Raster {
+    let (w, h) = (w.clamp(2, 8192), h.clamp(2, 8192));
+    let mut ctx = RenderContext::new(w as u16, h as u16);
+    let mut res = Resources::new();
+    ctx.set_paint(Color::WHITE);
+    let r = RoundedRect::from_rect(Rect::new(1.0, 1.0, f64::from(w) - 1.0, f64::from(h) - 1.0), (f64::from(h) - 2.0) / 2.0);
+    ctx.fill_path(&r.to_path(0.1));
+    finish(&mut ctx, &mut res, w, h)
+}
+
 fn path_of(g: Generator, dials: &std::collections::BTreeMap<String, f64>, px: f64) -> BezPath {
     let d = |k: &str, def: f64| dials.get(k).copied().unwrap_or(def);
     let r = d("radius", 0.2) * px;

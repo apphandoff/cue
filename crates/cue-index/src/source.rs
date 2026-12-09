@@ -43,12 +43,21 @@ pub struct IndexLocator {
     matter: Matter,
     /// Compute a missing matte chunk on request (default); off, only computed chunks are served.
     lazy: bool,
+    /// The last depth frame read: (index folder, stored frame, R8 frame). Depth is stored at
+    /// 2 Hz, so consecutive output frames almost always share one.
+    depth_last: std::sync::Mutex<Option<(PathBuf, u32, CpuFrame)>>,
 }
 
 impl IndexLocator {
     #[must_use]
     pub fn new(parts_root: PathBuf, models: ModelStore) -> IndexLocator {
-        IndexLocator { media: HashMap::new(), parts_root, matter: Matter::new(models), lazy: true }
+        IndexLocator {
+            media: HashMap::new(),
+            parts_root,
+            matter: Matter::new(models),
+            lazy: true,
+            depth_last: std::sync::Mutex::new(None),
+        }
     }
 
     /// Serve only mattes that were already computed.
@@ -68,6 +77,35 @@ impl IndexLocator {
     #[must_use]
     pub fn matter(&self) -> &Matter {
         &self.matter
+    }
+
+    /// The depth frame at or before `src_t` (the plane holds one every half second), as R8.
+    fn depth_at(&self, ix: &Indexed, src_t: Ticks) -> Result<Option<CpuFrame>, IndexError> {
+        let st = Store::open(&ix.index_dir)?;
+        let (_, fps) = proxy_info(&st)?;
+        let path = st.file(crate::stages::person::DEPTH);
+        drop(st);
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let f = (src_t.as_secs_f64() * fps.as_f64()).floor().max(0.0) as u32;
+        let mut r = crate::framestore::PlaneReader::open(&path)?;
+        let at = r.table.partition_point(|e| e.0 <= f);
+        let Some(&(stored, _, _)) = r.table.get(at.saturating_sub(1)) else { return Ok(None) };
+        if let Ok(g) = self.depth_last.lock()
+            && let Some((p, s, fr)) = g.as_ref()
+            && *p == ix.index_dir
+            && *s == stored
+        {
+            return Ok(Some(fr.clone()));
+        }
+        let Some(d) = r.u16_frame(stored)? else { return Ok(None) };
+        let data: Vec<u8> = d.iter().map(|v| (v >> 8) as u8).collect();
+        let fr = CpuFrame { desc: FrameDesc { w: r.w, h: r.h, format: PixelFormat::R8 }, stride: r.w, pts: src_t, data };
+        if let Ok(mut g) = self.depth_last.lock() {
+            *g = Some((ix.index_dir.clone(), stored, fr.clone()));
+        }
+        Ok(Some(fr))
     }
 
     fn matte_at(&self, ix: &Indexed, src_t: Ticks) -> Result<Option<CpuFrame>, IndexError> {
@@ -107,6 +145,17 @@ impl Locator for IndexLocator {
 
     fn identity(&self, m: &MediaRef) -> Option<ContentHash> {
         self.media.get(m.as_str()).map(|i| i.hash.clone())
+    }
+
+    fn depth(&self, m: &MediaRef, src_t: Ticks) -> Option<CpuFrame> {
+        let ix = self.media.get(m.as_str())?;
+        match self.depth_at(ix, src_t) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("cue-index: no depth for {} at {:.3} s: {e}", m.as_str(), src_t.as_secs_f64());
+                None
+            }
+        }
     }
 }
 
@@ -191,6 +240,9 @@ impl Tracks for IndexTracks {
         }
     }
 
+    fn rect(&self, anchor: &str, src_t: Ticks) -> Option<[f64; 4]> {
+        IndexTracks::rect(self, anchor, src_t)
+    }
     fn fingerprint(&self) -> ContentHash {
         self.fingerprint.clone()
     }

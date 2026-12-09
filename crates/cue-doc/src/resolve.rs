@@ -440,6 +440,8 @@ impl R<'_, '_> {
             (None, Some(Side::Behind), _) => -0.05,
             (None, Some(Side::Front), _) => 0.05,
             (None, None, Some(b)) => b.anchor_z(),
+            // an fx pass with no depth grades the whole stack: it sits over everything
+            (None, None, None) if matches!(n.body, NodeBody::Fx { .. }) => Band::Air.range().1,
             (None, None, None) => Band::Front.range().0,
         };
         // the matte must be stable wherever text sits behind it (01 §15)
@@ -588,8 +590,14 @@ impl R<'_, '_> {
                     None
                 }
             },
-            NodeBody::Text { role, slot, highlight } => {
-                self.text_kind(at, role.as_str(), slot.clone(), highlight.clone(), None)
+            NodeBody::Text { role, slot, highlight, glyphs } => {
+                let mut k = self.text_kind(at, role.as_str(), slot.clone(), highlight.clone(), None);
+                if !glyphs.is_plain()
+                    && let Some(IrKind::Text { glyphs: g, .. }) = &mut k
+                {
+                    *g = self.glyphs(at, beat, glyphs);
+                }
+                k
             }
             NodeBody::Shape { source, vector } => {
                 let stroke = vector.stroke.as_ref().and_then(|t| self.token(at, "stroke", t.as_str()));
@@ -661,7 +669,30 @@ impl R<'_, '_> {
                 }
                 Some(IrKind::Light { light: l.clone(), preset })
             }
-            NodeBody::Fx { fx, amount } => Some(IrKind::Fx { fx: fx.to_string(), amount: amount.unwrap_or(1.0) }),
+            NodeBody::Fx { fx, amount, on, params } => {
+                // `halation` is the glue pass's own bloom; every other fx is a shader pass
+                let shader = if fx.as_str() == "halation" { None } else { self.shader(at, "kind", fx, params) };
+                if fx.as_str() != "halation" && shader.is_none() {
+                    None
+                } else {
+                    Some(IrKind::Fx {
+                        fx: fx.to_string(),
+                        amount: amount.unwrap_or(1.0),
+                        on: on.unwrap_or(cue_contracts::doc::node::Region::All),
+                        shader,
+                    })
+                }
+            }
+            NodeBody::View { of, zoom, radius, border, border_width } => {
+                let border = border.as_ref().and_then(|t| self.token(at, "border", t.as_str()));
+                self.anchor(at, beat, of).map(|of| IrKind::View {
+                    of,
+                    zoom: zoom.unwrap_or(1.0),
+                    radius: radius.unwrap_or(0.02),
+                    border,
+                    border_width: border_width.unwrap_or(if border.is_some() { 0.004 } else { 0.0 }),
+                })
+            }
             NodeBody::Component { use_, slots, dials } => {
                 let look_name = n.style.look.as_ref().map(ToString::to_string);
                 self.instance(n, beat, use_.as_str(), slots, dials, look_name.as_deref(), &mut children)
@@ -788,6 +819,7 @@ impl R<'_, '_> {
             }
         }
 
+        let surface = self.surface(at, &n.surface);
         if self.diags.errors().count() > before {
             return None;
         }
@@ -815,6 +847,7 @@ impl R<'_, '_> {
             tint,
             glow: n.style.glow.unwrap_or(0.0),
             blur: n.style.blur.unwrap_or(0.0),
+            surface,
             motions,
             children,
             hash: ContentHash::of(b""),
@@ -830,6 +863,75 @@ impl R<'_, '_> {
             node.hash = node_hash(&node);
         }
         Some(node)
+    }
+
+    /// Resolve a shader by name: a core library `.wgsl` or `@plugin:<name>` from the space's
+    /// or template's `plugins/` folder (v1 §2.3).
+    fn shader(
+        &mut self,
+        at: &NodeId,
+        path: &str,
+        r: &cue_contracts::doc::node::ShaderRef,
+        params: &[f64],
+    ) -> Option<crate::ir::IrShader> {
+        let found = match r.plugin() {
+            Some(p) => self.cx.res.template_file(&format!("plugins/{p}.wgsl")).map(|x| (x.path, x.hash)),
+            None => self.cx.lib.shaders.get(r.as_str()).cloned(),
+        };
+        match found {
+            Some((path, hash)) => {
+                Some(crate::ir::IrShader { name: r.to_string(), path, hash, params: params.to_vec() })
+            }
+            None => {
+                let names: Vec<String> = self.cx.lib.shaders.keys().cloned().collect();
+                self.diags.push(
+                    d(Code::BadValue, at, format!("shader `{r}` is not in the library or the plugins folder"))
+                        .path(path)
+                        .did_you_mean(closest(r.name(), names.iter().map(String::as_str)))
+                        .alternatives(names),
+                );
+                None
+            }
+        }
+    }
+
+    /// Resolve a node's surface stack.
+    fn surface(&mut self, at: &NodeId, s: &cue_contracts::doc::node::Surface) -> crate::ir::IrSurface {
+        crate::ir::IrSurface {
+            spin: s.spin.unwrap_or(0.0),
+            deform: s.deform.map(|k| (k, s.deform_amount.unwrap_or(0.5))),
+            mask: s.mask.map(|kind| crate::ir::IrMask {
+                kind,
+                amount: s.mask_amount.unwrap_or(1.0),
+                angle: s.mask_angle.unwrap_or(0.0),
+                feather: s.mask_feather.unwrap_or(0.04),
+            }),
+            shader: s.shader.as_ref().and_then(|r| self.shader(at, "shader", r, &s.params)),
+        }
+    }
+
+    /// Resolve a text node's glyph layout.
+    fn glyphs(
+        &mut self,
+        at: &NodeId,
+        beat: &BeatId,
+        g: &cue_contracts::doc::node::Glyphs,
+    ) -> Option<crate::ir::IrGlyphs> {
+        use cue_contracts::doc::node::{GlyphFinish, GlyphPath, GlyphUnit};
+        let around = match &g.around {
+            Some(a) => Some(self.anchor(at, beat, a)?),
+            None => None,
+        };
+        let path = g.path.unwrap_or(GlyphPath::Line);
+        Some(crate::ir::IrGlyphs {
+            path,
+            around,
+            per: g.per.unwrap_or(if path == GlyphPath::Line { GlyphUnit::Block } else { GlyphUnit::Glyph }),
+            stagger: g.stagger.unwrap_or(0.035),
+            radius: g.radius,
+            sweep: g.sweep.unwrap_or(150.0),
+            finish: g.finish.unwrap_or(GlyphFinish::Ink),
+        })
     }
 
     /// Resolve a text role into a typed text payload (`E_ROLE_MISSING` when absent).
@@ -864,7 +966,16 @@ impl R<'_, '_> {
                         scale: kw.scale[0].clamp(1.0, 3.0),
                     })
                 });
-                font.map(|font| IrKind::Text { role: role.to_owned(), font, fallbacks, text, highlight, accent, kit })
+                font.map(|font| IrKind::Text {
+                    role: role.to_owned(),
+                    font,
+                    fallbacks,
+                    text,
+                    highlight,
+                    accent,
+                    kit,
+                    glyphs: None,
+                })
             }
             None => {
                 let names: Vec<String> = self.style().header.type_.roles.keys().map(ToString::to_string).collect();
@@ -976,6 +1087,7 @@ impl R<'_, '_> {
             tint,
             glow: p.glow,
             blur: p.blur,
+            surface: crate::ir::IrSurface::default(),
             motions,
             children: Vec::new(),
             hash: ContentHash::of(b""),
