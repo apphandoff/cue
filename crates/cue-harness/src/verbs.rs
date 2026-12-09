@@ -668,8 +668,10 @@ pub fn initial_scene(o: &Open, records: &[BeatRecord]) -> String {
     };
     let end = records.iter().map(|r| r.t.end).fold(0.0, f64::max);
     let mut doc = format!(
-        "cue version=1 canvas=\"{}\" fps={} template=\"{}@{}\"\n\ntimeline {{\n",
-        h.template.canvas, h.template.fps, h.template.id, h.template.version
+        "cue version=1 canvas=\"{}\" fps={} template=\"{}\"\n\ntimeline {{\n",
+        h.template.canvas,
+        h.template.fps,
+        if o.tpl.is_raw() { "@raw".to_owned() } else { format!("{}@{}", h.template.id, h.template.version) }
     );
     for (i, m) in o.space.toml.media.iter().enumerate() {
         doc.push_str(&format!(

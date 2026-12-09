@@ -679,6 +679,7 @@ dependencies = [
  "cue-media",
  "cue-res",
  "image",
+ "pollster",
  "rusqlite",
  "serde",
  "serde_json",

@@ -15,6 +15,7 @@
 
 pub mod space;
 pub mod spacedb;
+pub mod build;
 pub mod storyboard;
 pub mod templates;
 pub mod verbs;

@@ -8,7 +8,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use cue_contracts::ids::CallId;
-use cue_contracts::verbs::{CloneArgs, CloneResult, HistoryArgs, LookArgs, LookResult, StoryboardArgs};
+use cue_contracts::verbs::{
+    CloneArgs, CloneResult, HistoryArgs, LookArgs, LookResult, PlaceArgs, PlaceResult, RenderArgs, RenderResult, StoryboardArgs,
+    TuneArgs, TuneResult,
+};
 use cue_harness::templates::Templates;
 use cue_harness::verbs::Harness;
 use cue_res::{FrameStore, ResDb};
@@ -123,4 +126,70 @@ fn p5_space_verbs_on_the_real_clip() {
     hx.record(&o, None, "history", &env).unwrap();
     assert!(o.space.db.tx_result(&call(8)).unwrap().is_some());
     println!("P5_HARNESS ok: {} beats, storyboard approved, history undo/branch", records.len());
+
+    // ── place: a label in the free zone, then one pinned on the face ──────────────────────
+    let b5 = records[5].beat.clone();
+    let t = Instant::now();
+    let pa: PlaceArgs = args(serde_json::json!({ "beat": b5.as_str(), "component": "tape-label", "slots": { "text": "NEW RULE" } }));
+    let env = hx.place(&o, &mut engine, &call(20), &pa).unwrap();
+    assert!(env.ok && env.diff.as_deref().is_some_and(|d| d.contains("+    component")), "{env:?}");
+    let pr: PlaceResult = serde_json::from_value(env.check.unwrap()).unwrap();
+    let id = pr.ids[0].clone();
+    let keep = root().join("target/cue-harness-check");
+    std::fs::create_dir_all(&keep).unwrap();
+    std::fs::copy(hx.frames().path(&pr.check.frame), keep.join("place.webp")).unwrap();
+    assert_eq!(id.as_str(), format!("{}.tape-label", b5.as_str()));
+    assert!(!pr.check.collisions.iter().any(|c| c.with == "face"), "a zone:best label avoids the face: {:?}", pr.check.collisions);
+    assert!(pr.check.legibility >= 3.0, "display text ≥ 3:1, got {}", pr.check.legibility);
+    println!("P5_PLACE {id} in {:.2}s: collisions {:?}, legibility {:.2}:1", t.elapsed().as_secs_f64(), pr.check.collisions, pr.check.legibility);
+
+    let pf: PlaceArgs = args(serde_json::json!({ "beat": b5.as_str(), "component": "tape-label", "slots": { "text": "ON THE FACE" }, "at": { "anchor": "subject.face" } }));
+    let env = hx.place(&o, &mut engine, &call(21), &pf).unwrap();
+    let pr2: PlaceResult = serde_json::from_value(env.check.unwrap()).unwrap();
+    assert_eq!(pr2.ids[0].as_str(), format!("{}.tape-label.2", b5.as_str()));
+    assert!(pr2.check.collisions.iter().any(|c| c.with == "face"), "a label pinned to the face collides: {:?}", pr2.check.collisions);
+    println!("P5_PLACE_FACE {}: collisions {:?}", pr2.ids[0], pr2.check.collisions);
+
+    let bad: PlaceArgs = args(serde_json::json!({ "beat": b5.as_str(), "component": "tape-label", "slots": { "words": "x" } }));
+    let e = hx.place(&o, &mut engine, &call(22), &bad).unwrap_err();
+    assert_eq!((e.code.as_str(), e.path.as_deref()), ("E_ARGS", Some("/slots/words")), "{e:?}");
+
+    // ── tune: clamp an out-of-range dial, move the label, re-aim the camera, pace the cut ──
+    let before_bad = o.space.read("scene.kdl").unwrap().unwrap();
+    let tz: TuneArgs = args(serde_json::json!({ "target": id.as_str(), "dials": { "anchor": "zone:top" } }));
+    let e = hx.tune(&o, &mut engine, &call(28), &tz).unwrap_err();
+    assert_eq!(e.code.as_str(), "E_UNRESOLVED_ANCHOR", "{e:?}");
+    assert!(e.errors.iter().any(|d| !d.alternatives.is_empty()), "the refusal names the free zones: {e:?}");
+    assert_eq!(o.space.read("scene.kdl").unwrap().unwrap(), before_bad, "nothing written on failure");
+    let ta: TuneArgs = args(serde_json::json!({ "target": id.as_str(), "dials": { "tilt": 30, "anchor": "frame.center" } }));
+    let env = hx.tune(&o, &mut engine, &call(23), &ta).unwrap();
+    let tr: TuneResult = serde_json::from_value(env.check.unwrap()).unwrap();
+    assert!(tr.check.clamped.iter().any(|c| c.starts_with("tilt: 30 → 8")), "{:?}", tr.check.clamped);
+    let scene = o.space.read("scene.kdl").unwrap().unwrap();
+    let doc = cue_contracts::doc::scene::parse_scene(&scene).doc.unwrap();
+    let n = doc.nodes().find(|n| n.id == id).unwrap();
+    let cue_contracts::doc::node::NodeBody::Component { dials, .. } = &n.body else { panic!("{n:?}") };
+    assert_eq!(dials.get("tilt"), Some(&8.0), "{scene}");
+    assert_eq!(n.place.anchor.as_ref().map(|a| a.as_str()), Some("frame.center"));
+    let tc: TuneArgs = args(serde_json::json!({ "target": format!("camera:{}", b5.as_str()), "dials": { "amount": 0.06 } }));
+    let env = hx.tune(&o, &mut engine, &call(24), &tc).unwrap();
+    assert!(env.diff.as_deref().is_some_and(|d| d.contains("amount=0.06")), "{env:?}");
+    let tt: TuneArgs = args(serde_json::json!({ "target": "timeline", "dials": { "pacing": "snappy" } }));
+    hx.tune(&o, &mut engine, &call(25), &tt).unwrap();
+    assert!(o.space.read("scene.kdl").unwrap().unwrap().contains("pacing=\"snappy\""));
+    let tbad: TuneArgs = args(serde_json::json!({ "target": id.as_str(), "dials": { "x": 0.5 } }));
+    let e = hx.tune(&o, &mut engine, &call(26), &tbad).unwrap_err();
+    assert_eq!(e.path.as_deref(), Some("/dials/x"), "{e:?}");
+
+    // ── render{draft}: the whole reel through the shared export path ────────────────────
+    let t = Instant::now();
+    let ra: RenderArgs = args(serde_json::json!({ "mode": "draft" }));
+    let env = hx.render(&o, &mut engine, &call(27), &ra, &[]).unwrap();
+    let rr: RenderResult = serde_json::from_value(env.check.unwrap()).unwrap();
+    assert_eq!(rr.round, 1);
+    let mp4 = hx.render_path(&o, "draft-1.mp4");
+    let info = cue_media::ff::probe(&mp4).unwrap();
+    assert_eq!((info.width, info.height), (540, 960));
+    assert!(info.duration.as_secs_f64() > 20.0, "{:?}", info.duration);
+    println!("P5_RENDER draft {} ({:.1}s of video) in {:.1}s", rr.video, info.duration.as_secs_f64(), t.elapsed().as_secs_f64());
 }

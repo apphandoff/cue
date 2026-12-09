@@ -150,6 +150,15 @@ impl IndexTracks {
         Ok(IndexTracks { fps: fps.as_f64(), tracks, fingerprint })
     }
 
+    /// The tracked box of an anchor at source time `src_t` (normalised `[x, y, w, h]`, nearest
+    /// frame), or `None` when it was not seen there.
+    #[must_use]
+    pub fn rect(&self, anchor: &str, src_t: Ticks) -> Option<[f64; 4]> {
+        let v = self.tracks.get(anchor)?;
+        let i = ((src_t.as_secs_f64() * self.fps).round().max(0.0) as usize).min(v.len().saturating_sub(1));
+        v.get(i)?.map(|r| r.map(f64::from))
+    }
+
     /// The anchors tracked in this media, sorted.
     #[must_use]
     pub fn anchors(&self) -> Vec<&str> {
