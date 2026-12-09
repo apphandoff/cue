@@ -13,7 +13,7 @@ use cue_contracts::doc::node::{
 };
 use cue_contracts::doc::parts::PartSet;
 use cue_contracts::doc::scene::{SceneDoc, TemplatePin};
-use cue_contracts::doc::values::{Band, Drift, Ease, FillRef, LightRef, Side};
+use cue_contracts::doc::values::{Band, Drift, Ease, FillRef, LightRef, Shadow, Side};
 use cue_contracts::ids::{Anchor, BeatId, ContentHash, NodeId, ResRef};
 use cue_contracts::index::BeatRecord;
 use cue_contracts::kdlx::Cx;
@@ -60,6 +60,19 @@ impl Registry {
             }
             _ => Err(p.diagnostics),
         }
+    }
+
+    /// A registry holding the thirteen craft-kit primitives (01 §9, `library/components`).
+    #[must_use]
+    pub fn with_kit() -> Registry {
+        let mut r = Registry::default();
+        for p in crate::kit::PRIMITIVES {
+            if let Some(src) = crate::kit::manifest(p) {
+                // every manifest is validated by the kit's own tests
+                let _ = r.add(src);
+            }
+        }
+        r
     }
 }
 
@@ -124,6 +137,8 @@ struct R<'a, 'c> {
     diags: Diagnostics,
     /// Beat → camera authored by a component instance (used when the beat has none).
     instance_cameras: BTreeMap<BeatId, cue_contracts::doc::node::Camera>,
+    /// The layout of the kit primitive the last instance is backed by, for its node.
+    kit_out: Option<crate::kit::KitOut>,
 }
 
 fn d(code: Code, at: &NodeId, msg: impl Into<String>) -> Diagnostic {
@@ -565,29 +580,9 @@ impl R<'_, '_> {
                     None
                 }
             },
-            NodeBody::Text { role, slot, highlight } => match self.style().header.type_.roles.get_key_value(role) {
-                Some((_, spec)) => {
-                    let font = FontSpec::parse(spec).ok();
-                    let fallbacks = self.style().header.type_.fallbacks.get(role).cloned().unwrap_or_default();
-                    font.map(|font| IrKind::Text {
-                        role: role.to_string(),
-                        font,
-                        fallbacks,
-                        text: slot.clone(),
-                        highlight: highlight.clone(),
-                    })
-                }
-                None => {
-                    let names: Vec<String> = self.style().header.type_.roles.keys().map(ToString::to_string).collect();
-                    self.diags.push(
-                        d(Code::RoleMissing, at, format!("E_ROLE_MISSING({role})"))
-                            .path("role")
-                            .did_you_mean(closest(role.as_str(), names.iter().map(String::as_str)))
-                            .alternatives(names),
-                    );
-                    None
-                }
-            },
+            NodeBody::Text { role, slot, highlight } => {
+                self.text_kind(at, role.as_str(), slot.clone(), highlight.clone(), None)
+            }
             NodeBody::Shape { source, vector } => {
                 let stroke = vector.stroke.as_ref().and_then(|t| self.token(at, "stroke", t.as_str()));
                 let fill = vector.fill.as_ref().and_then(|t| self.token(at, "fill", t.as_str()));
@@ -595,19 +590,23 @@ impl R<'_, '_> {
                     ShapeSource::Generator { generator, dials } => Some(IrKind::Shape {
                         generator: Some((*generator, dials.clone())),
                         import: None,
+                        start: [0.0, 0.0],
                         segments: vec![],
                         stroke,
                         fill,
                         vector: vector.clone(),
+                        head: false,
                     }),
                     ShapeSource::Import { res } => match self.cx.res.vector(res) {
                         Some(r) => Some(IrKind::Shape {
                             generator: None,
                             import: Some(r),
+                            start: [0.0, 0.0],
                             segments: vec![],
                             stroke,
                             fill,
                             vector: vector.clone(),
+                            head: false,
                         }),
                         None => {
                             self.diags.push(d(Code::ResMissing, at, format!("{res} does not resolve")).path("import"));
@@ -617,10 +616,12 @@ impl R<'_, '_> {
                     ShapeSource::Segments { segments } => Some(IrKind::Shape {
                         generator: None,
                         import: None,
+                        start: [0.0, 0.0],
                         segments: segments.clone(),
                         stroke,
                         fill,
                         vector: vector.clone(),
+                        head: false,
                     }),
                 }
             }
@@ -808,6 +809,152 @@ impl R<'_, '_> {
             blur: n.style.blur.unwrap_or(0.0),
             motions,
             children,
+            hash: ContentHash::of(b""),
+        };
+        node.hash = node_hash(&node);
+        if let Some(out) = self.kit_out.take() {
+            let role = at.role().to_owned();
+            for p in out.pieces {
+                if let Some(c) = self.kit_piece(&node, &role, p) {
+                    node.children.push(c);
+                }
+            }
+            node.hash = node_hash(&node);
+        }
+        Some(node)
+    }
+
+    /// Resolve a text role into a typed text payload (`E_ROLE_MISSING` when absent).
+    fn text_kind(
+        &mut self,
+        at: &NodeId,
+        role: &str,
+        text: String,
+        highlight: Option<String>,
+        kit: Option<crate::ir::TextKit>,
+    ) -> Option<IrKind> {
+        let found = self
+            .style()
+            .header
+            .type_
+            .roles
+            .iter()
+            .find(|(k, _)| k.to_string() == role)
+            .map(|(k, s)| (k.clone(), s.clone()));
+        match found {
+            Some((key, spec)) => {
+                let font = FontSpec::parse(&spec).ok();
+                let fallbacks = self.style().header.type_.fallbacks.get(&key).cloned().unwrap_or_default();
+                font.map(|font| IrKind::Text { role: role.to_owned(), font, fallbacks, text, highlight, kit })
+            }
+            None => {
+                let names: Vec<String> = self.style().header.type_.roles.keys().map(ToString::to_string).collect();
+                self.diags.push(
+                    d(Code::RoleMissing, at, format!("E_ROLE_MISSING({role})"))
+                        .path("role")
+                        .did_you_mean(closest(role, names.iter().map(String::as_str)))
+                        .alternatives(names),
+                );
+                None
+            }
+        }
+    }
+
+    /// One laid-out kit piece as a child of its instance: the instance's anchor, span, speed
+    /// and material, with the piece's offset, motions and tokens.
+    fn kit_piece(&mut self, inst: &IrNode, role: &str, p: crate::kit::Piece) -> Option<IrNode> {
+        use crate::kit::{Body, Mo};
+        let beat = inst.beat.clone();
+        let id_s = match p.idx {
+            Some(i) => format!("{beat}.{role}-{}.{}", p.name, i + 1),
+            None => format!("{beat}.{role}-{}", p.name),
+        };
+        let id = NodeId::parse(&id_s).ok()?;
+        let at = inst.id.clone();
+        let kind = match p.body {
+            Body::Shape { start, segments, stroke, fill, vector, head } => IrKind::Shape {
+                generator: None,
+                import: None,
+                start,
+                segments,
+                stroke: stroke.and_then(|t| self.token(&at, "stroke", t)),
+                fill: fill.and_then(|t| self.token(&at, "fill", t)),
+                vector,
+                head,
+            },
+            Body::Text { role: r, text, kit } => self.text_kind(&at, r, text, None, kit)?,
+            Body::Image { res, shadow } => {
+                let Ok(rr) = ResRef::parse(&res) else {
+                    self.diags.push(d(Code::BadValue, &at, format!("{res:?} is not a resource (@res:…)")).path("slots"));
+                    return None;
+                };
+                let image = self.image(&at, &ImageRef::Res { res: rr })?;
+                let shadow = if shadow { Shadow::Auto } else { Shadow::None { reason: "flush in its frame".into() } };
+                IrKind::Prop { image, shadow }
+            }
+            Body::Draw(k) => IrKind::Kit(k),
+        };
+        let tint = match p.tint {
+            Some(t) => Some(self.token(&at, "tint", t)?),
+            None => None,
+        };
+        let speed = inst.speed;
+        let start = inst.span.start;
+        let t = |s: f64| start + Ticks::from_secs_f64(s * speed);
+        let dur = |s: f64| Ticks::from_secs_f64(s * speed);
+        let mut motions = Vec::new();
+        for m in p.motions {
+            motions.push(match m {
+                Mo::Anim { prop, from, to, curve, at: a, dur: d } => {
+                    IrMotion::Animate { prop, from, to, ease: IrEase::Curve(curve.to_owned()), start: t(a), dur: dur(d) }
+                }
+                Mo::Steady { prop, from, to, at: a, dur: d } => IrMotion::Animate {
+                    prop,
+                    from: Some(IrValue::Num(from)),
+                    to: IrValue::Num(to),
+                    ease: IrEase::ConstantSpeed,
+                    start: t(a),
+                    dur: dur(d),
+                },
+                Mo::Spring { prop, to, spring, at: a } => match self.cx.lib.springs.get(spring) {
+                    Some(s) => {
+                        IrMotion::Spring { prop, to: IrValue::Num(to), spring: *s, velocity: 0.0, start: t(a) }
+                    }
+                    None => {
+                        self.diags.push(d(Code::BadValue, &at, format!("spring `{spring}` is not in the library")));
+                        continue;
+                    }
+                },
+                Mo::Wiggle { prop, freq, amp, octaves } => {
+                    IrMotion::Wiggle { prop, freq, amp, octaves, seed: seed(&id_s, &format!("wiggle.{prop:?}")) }
+                }
+            });
+        }
+        let mut node = IrNode {
+            id,
+            beat,
+            kind,
+            z: inst.z + p.dz,
+            side: inst.side,
+            anchor: inst.anchor.clone(),
+            offset: [inst.offset[0] + p.offset[0], inst.offset[1] + p.offset[1]],
+            scale: inst.scale * p.scale,
+            rotation: inst.rotation + p.rotation,
+            tilt: inst.tilt,
+            opacity: inst.opacity * p.opacity,
+            size: p.size,
+            lag: inst.lag,
+            follow_rotation: inst.follow_rotation,
+            span: inst.span,
+            enter: None,
+            exit: None,
+            speed,
+            material: inst.material.clone(),
+            tint,
+            glow: p.glow,
+            blur: p.blur,
+            motions,
+            children: Vec::new(),
             hash: ContentHash::of(b""),
         };
         node.hash = node_hash(&node);
@@ -1090,6 +1237,25 @@ impl R<'_, '_> {
                 }
             }
         }
+        if let Some(prim) = crate::kit::primitive_of(use_, comp.from.as_ref().map(|f| f.as_str())) {
+            let res = self.cx.res;
+            let aspect = |r: &str| {
+                ResRef::parse(r)
+                    .ok()
+                    .and_then(|rr| res.image(&ImageRef::Res { res: rr }))
+                    .map(|x| f64::from(x.w) / f64::from(x.h.max(1)))
+            };
+            let kin = crate::kit::KitIn { node: at.as_str(), slots: &bound, nums: &nums, beat_secs, aspect: &aspect };
+            match crate::kit::expand(prim, &kin) {
+                Ok(mut o) => {
+                    if let Some(c) = o.camera.take() {
+                        self.instance_cameras.entry(beat.clone()).or_insert(c);
+                    }
+                    self.kit_out = Some(o);
+                }
+                Err(e) => self.diags.push(d(Code::BadValue, at, format!("{use_}: {e}")).path("slots")),
+            }
+        }
         Some(IrKind::Instance { component: use_.to_owned(), version: comp.version })
     }
 }
@@ -1203,7 +1369,7 @@ pub fn resolve(
     let fps = doc.header.fps;
     let cut = CutPlan::compile(cx.records, doc.timeline.cut.as_ref(), fps);
     let raw = matches!(doc.header.template, TemplatePin::Raw);
-    let mut r = R { cx, doc, cut, raw, fps, diags: Diagnostics::default(), instance_cameras: BTreeMap::new() };
+    let mut r = R { cx, doc, cut, raw, fps, diags: Diagnostics::default(), instance_cameras: BTreeMap::new(), kit_out: None };
 
     // template pin must match the style the space has
     if let TemplatePin::Template { id, version } = &doc.header.template {

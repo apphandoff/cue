@@ -12,6 +12,7 @@ pub mod analysis;
 pub mod compile;
 pub mod cut;
 pub mod ir;
+pub mod kit;
 pub mod library;
 pub mod patch;
 pub mod print;

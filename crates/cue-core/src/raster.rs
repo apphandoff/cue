@@ -23,7 +23,7 @@ pub struct Raster {
     pub rgba: Vec<u8>,
 }
 
-fn finish(ctx: &mut RenderContext, res: &mut Resources, w: u32, h: u32) -> Raster {
+pub(crate) fn finish(ctx: &mut RenderContext, res: &mut Resources, w: u32, h: u32) -> Raster {
     ctx.flush();
     let mut pm = Pixmap::new(w as u16, h as u16);
     ctx.render(&mut pm, res);

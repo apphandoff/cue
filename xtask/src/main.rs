@@ -495,8 +495,38 @@ fn accept(phase: &str) -> bool {
                 p3_test("p3_real_clip_export_from_real_beats", &["P3_EXPORT ", "P3_EXPORT_MATTE"])
             });
         }
+        "p4" => {
+            step("clippy -D warnings (cue-doc, cue-core)", &mut || {
+                let (ok, out) = run(cargo().args([
+                    "clippy",
+                    "-p",
+                    "cue-doc",
+                    "-p",
+                    "cue-core",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                ]));
+                let n = out.lines().filter(|l| l.starts_with("error")).count();
+                (ok, if ok { "clean".into() } else { format!("{n} errors") })
+            });
+            step("kit manifests + layouts (cue-doc lib)", &mut || {
+                let (ok, out) = run(cargo().args(["test", "-p", "cue-doc", "--lib"]));
+                (ok, summarize_tests(&out))
+            });
+            step("kit rasters, odometer, cursor (cue-core lib)", &mut || {
+                let (ok, out) = run(cargo().args(["test", "-p", "cue-core", "--lib"]));
+                (ok, summarize_tests(&out))
+            });
+            step("13 primitives, 5 rig verbs, 5 materials rendered deterministically", &mut || {
+                let (ok, out) = run(cargo().args(["test", "-p", "cue-core", "--test", "kit", "--", "--nocapture"]));
+                let found: Vec<&str> = out.lines().filter(|l| l.contains("P4_")).map(str::trim).collect();
+                (ok, if found.is_empty() { summarize_tests(&out) } else { found.join(" · ") })
+            });
+        }
         other => {
-            let known = ["p4", "p5", "p6", "p7", "p8"];
+            let known = ["p5", "p6", "p7", "p8"];
             let msg = if known.contains(&other) {
                 format!("phase {other} has no acceptance suite yet: its crates are not built (see STATE.md)")
             } else {

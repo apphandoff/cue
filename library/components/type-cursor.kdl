@@ -1,0 +1,13 @@
+component "type-cursor" version=1 {
+    slots {
+        text kind="text"
+        select kind="text" optional=#true
+        caption kind="text" optional=#true
+    }
+    dials {
+        size range="0.3..1" default=0.5
+        cps range="6..30" default=16
+    }
+    anchors "zone" "frame.center"
+    layer "caption" text role="caption" slot="slot.caption" zone="best" in="float"
+}

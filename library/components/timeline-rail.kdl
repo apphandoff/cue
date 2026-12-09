@@ -1,0 +1,13 @@
+component "timeline-rail" version=1 {
+    slots {
+        events kind="list<text>" min=2 max=8
+        cards kind="list<media>" per="events" optional=#true
+        caption kind="text" optional=#true
+    }
+    dials {
+        spacing range="0.2..0.5" default=0.3
+        lift range="0..0.1" default=0.05
+    }
+    anchors "frame.center" "zone"
+    layer "caption" text role="caption" slot="slot.caption" zone="best" in="float"
+}

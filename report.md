@@ -1,5 +1,5 @@
 # cue — progress report
-**As of:** 2026-12-09 · contracts 1.1.0 · P1–P3 closed, P4 in progress. `STATE.md` is the handoff file; this is the summary.
+**As of:** 2026-12-09 · contracts 1.1.0 · P1–P4 closed, P5 next. `STATE.md` is the handoff file; this is the summary.
 
 ## Phases
 | phase | result |
@@ -7,7 +7,7 @@
 | P1 contracts | closed — schemas, 11 verbs, Run FSM, CueEvent IPC, code catalogs frozen; `accept p1` PASS |
 | P2 engine | closed — cue-doc (KDL → typed IR, incremental compile ≤ 2.3 ms), cue-core (solver, shaping, wgpu 2.5D lit compositor, materials, DoF/motion blur, LUT, VRAM ladder, tile cache, colour emoji), cue-media (FFmpeg 8.1, D3D11VA decode, NVENC encode, LUFS mixer, preview stream); export 5.3× realtime |
 | P3 index | closed — cue-index: probe/proxy, ASR (Groq default), align, prosody, shots+motion, person geometry, eyes, beats; lazy RVM mattes; resumable `cue-indexd` worker |
-| P4 craft kit | in progress |
+| P4 craft kit | closed — 13 native kit primitives, 5 rig verbs, 5 material presets, deterministic vello_cpu rasters; `accept p4` PASS in 15 s |
 
 ## P3 in numbers (GTX 1050 Ti)
 - 60 s real clip indexed in **95 s** (393 s before lazy matting); 24 beats, 177 words.

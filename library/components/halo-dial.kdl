@@ -1,0 +1,14 @@
+component "halo-dial" version=1 {
+    slots {
+        caption kind="text" optional=#true
+    }
+    dials {
+        radius range="0.15..0.35" default=0.24
+        ticks range="12..72" default=36
+        spin range="0..1" default=0.5
+        glow range="0..1" default=0.7
+    }
+    anchors "subject.head" "subject.chest" "frame.center"
+    sides "behind"
+    layer "caption" text role="caption" slot="slot.caption" zone="best" in="float"
+}

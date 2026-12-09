@@ -13,7 +13,8 @@ use cue_contracts::doc::values::Side;
 use cue_contracts::ids::{ContentHash, MediaRef, ResRef};
 use cue_contracts::media::{BusKind, CpuFrame, FrameDesc, PixelFormat};
 use cue_contracts::time::Ticks;
-use cue_doc::ir::{Ir, IrBeat, IrKind, IrNode, Rgba};
+use cue_contracts::doc::node::{Axis, MaskEdge};
+use cue_doc::ir::{Ir, IrBeat, IrFill, IrKind, IrMotion, IrNode, KitDraw, Rgba, TextKit};
 use cue_doc::library::{Library, LightPreset};
 
 use crate::fonts::{FontLibrary, shape_line};
@@ -204,6 +205,8 @@ pub struct Engine {
     pub lib: std::sync::Arc<Library>,
     pub fonts: FontLibrary,
     rasters: HashMap<ContentHash, (ContentHash, u32, u32)>,
+    /// Where a kit raster's card sits around its node (centre, size in frame heights), by key.
+    placed: HashMap<ContentHash, ([f64; 2], [f64; 2])>,
     card_pipe: wgpu::RenderPipeline,
     glue_pipe: wgpu::RenderPipeline,
     nv12_pipe: wgpu::ComputePipeline,
@@ -573,6 +576,7 @@ impl Engine {
             lib: std::sync::Arc::new(lib),
             fonts,
             rasters: HashMap::new(),
+            placed: HashMap::new(),
             card_pipe,
             glue_pipe,
             nv12_pipe,
@@ -996,6 +1000,164 @@ impl Engine {
                 order: (n.z, n.id.to_string()),
             };
             match &n.kind {
+                IrKind::Text { font, fallbacks, text, kit: Some(tk), .. } => {
+                    let size = st.size.unwrap_or(0.045);
+                    let px = (size * f64::from(h)).max(4.0) as f32;
+                    let id = n.id.as_str();
+                    let lt = (t - n.span.start).as_secs_f64();
+                    let (key, raster) = match tk {
+                        TextKit::Odometer { from, turns } => {
+                            let mut shaped: HashMap<String, crate::fonts::ShapedLine> = HashMap::new();
+                            for c in ('0'..='9').chain(text.chars()) {
+                                let s = c.to_string();
+                                if !shaped.contains_key(&s)
+                                    && let Ok((l, warns)) = shape_line(&self.fonts, font, fallbacks, &s, px, id)
+                                {
+                                    warnings.extend(warns);
+                                    shaped.insert(s, l);
+                                }
+                            }
+                            let reveal = (st.reveal * 4096.0).round() / 4096.0;
+                            let key = ContentHash::of(
+                                format!("odometer|{text}|{from}|{turns}|{}|{px}|{reveal}", font.family).as_bytes(),
+                            );
+                            let r = move || crate::kit::odometer(text, from, reveal, *turns, &mut |c| shaped.get(c).cloned());
+                            (key, Box::new(r) as Box<dyn FnOnce() -> raster::Raster>)
+                        }
+                        TextKit::Cursor { select, typed } => {
+                            let (line, warns) = shape_line(&self.fonts, font, fallbacks, text, px, id)
+                                .map_err(|d| EngineError::Text(d.to_string()))?;
+                            warnings.extend(warns);
+                            let span = match select.as_deref().and_then(|w| text.find(w).map(|i| (i, w.len()))) {
+                                Some((i, l)) => {
+                                    let width = |s: &str| {
+                                        if s.is_empty() {
+                                            return Ok(0.0);
+                                        }
+                                        shape_line(&self.fonts, font, fallbacks, s, px, id).map(|(l, _)| f64::from(l.width))
+                                    };
+                                    let a = width(&text[..i]).map_err(|d| EngineError::Text(d.to_string()))?;
+                                    let b = width(&text[..i + l]).map_err(|d| EngineError::Text(d.to_string()))?;
+                                    Some((a, b))
+                                }
+                                None => None,
+                            };
+                            // the caret is solid while typing, then blinks at the OS rate (530 ms)
+                            let caret = st.reveal < 1.0 || ((lt - typed) / 0.53).floor() as i64 % 2 == 0;
+                            let p = ((lt - typed - 0.35) / 0.5).clamp(0.0, 1.0);
+                            let sel = ((p * p * (3.0 - 2.0 * p)) * 512.0).round() / 512.0;
+                            let reveal = (st.reveal * 4096.0).round() / 4096.0;
+                            let key = ContentHash::of(
+                                format!("cursor|{text}|{select:?}|{}|{px}|{reveal}|{caret}|{sel}", font.family)
+                                    .as_bytes(),
+                            );
+                            let r = move || crate::kit::cursor(&line, reveal, caret, span, sel);
+                            (key, Box::new(r) as Box<dyn FnOnce() -> raster::Raster>)
+                        }
+                    };
+                    let (hash, rw, rh) = self.raster_cached(key, raster);
+                    let k = 1.0 / f64::from(h);
+                    draws.push(CardDraw {
+                        tex: Tex::Cached(hash),
+                        size: [f64::from(rw) * k * st.scale, f64::from(rh) * k * st.scale],
+                        premult: true,
+                        tint: n.tint.or_else(|| palette("ink")),
+                        light: None,
+                        ..base
+                    });
+                }
+                IrKind::Shape { generator: None, import: None, start, segments, stroke, fill, vector, head }
+                    if !segments.is_empty() =>
+                {
+                    let fpx = f64::from(h);
+                    let key = ContentHash::of(
+                        format!(
+                            "path|{start:?}|{segments:?}|{vector:?}|{}|{}|{head}|{:.4}|{:.4}|{:.4}|{h}",
+                            fill.is_some(),
+                            stroke.is_some(),
+                            st.trim.0,
+                            st.trim.1,
+                            st.dash_offset
+                        )
+                        .as_bytes(),
+                    );
+                    let (has_fill, has_stroke) = (fill.is_some(), stroke.is_some() || fill.is_none());
+                    let (hash, c, s) = self.placed_cached(key, || {
+                        crate::kit::path_shape(
+                            *start,
+                            segments,
+                            vector,
+                            has_fill,
+                            has_stroke,
+                            st.trim,
+                            st.dash_offset,
+                            *head,
+                            fpx,
+                        )
+                    });
+                    draws.push(CardDraw {
+                        tex: Tex::Cached(hash),
+                        center: placed_center(&st, c, n.z),
+                        size: [s[0] * st.scale, s[1] * st.scale],
+                        premult: true,
+                        tint: stroke.or(*fill).or(n.tint),
+                        ..base
+                    });
+                }
+                IrKind::Kit(kd) => {
+                    let fpx = f64::from(h);
+                    let lt = (t - n.span.start).as_secs_f64();
+                    let shadow = matches!(kd, KitDraw::Tape { .. } | KitDraw::Moulding { .. });
+                    let (key, make): (String, Box<dyn FnOnce() -> crate::kit::Placed>) = match kd.clone() {
+                        KitDraw::Tape { w, h: th, seed } => {
+                            (format!("tape|{w}|{th}|{seed}|{h}"), Box::new(move || crate::kit::tape(w, th, seed, fpx)))
+                        }
+                        KitDraw::Moulding { w, h: mh, border, gold, seed } => (
+                            format!("moulding|{w}|{mh}|{border}|{gold}|{seed}|{h}"),
+                            Box::new(move || crate::kit::moulding(w, mh, border, gold, seed, fpx)),
+                        ),
+                        KitDraw::Sheen { w, h: sh } => {
+                            let r = (st.reveal * 1024.0).round() / 1024.0;
+                            (format!("sheen|{w}|{sh}|{r}|{h}"), Box::new(move || crate::kit::sheen(w, sh, r, fpx)))
+                        }
+                        KitDraw::Particles { kind, count, drift, w, h: ph, seed } => {
+                            // the air is drawn at half density: soft by nature, and redrawn every frame
+                            let q = (lt * 240.0).round() / 240.0;
+                            (
+                                format!("air|{kind:?}|{count}|{drift}|{w}|{ph}|{seed}|{q}|{h}"),
+                                Box::new(move || crate::kit::particles(kind, count, drift, w, ph, seed, q, fpx * 0.5)),
+                            )
+                        }
+                    };
+                    let (hash, c, s) = self.placed_cached(ContentHash::of(key.as_bytes()), make);
+                    let center = placed_center(&st, c, n.z);
+                    if shadow {
+                        // a contact shadow, like a prop's: offset down-right, softened (01 §5)
+                        draws.push(CardDraw {
+                            tex: Tex::Cached(hash.clone()),
+                            center: [center[0] + 0.006, center[1] - 0.01, n.z - 0.001],
+                            size: [s[0] * st.scale, s[1] * st.scale],
+                            shadow: true,
+                            blur: 0.25,
+                            premult: true,
+                            order: (n.z - 0.001, format!("{}~shadow", n.id)),
+                            material: None,
+                            tint: None,
+                            light: None,
+                            glow: 0.0,
+                            boil: 0.0,
+                            ..base.clone()
+                        });
+                    }
+                    draws.push(CardDraw {
+                        tex: Tex::Cached(hash),
+                        center,
+                        size: [s[0] * st.scale, s[1] * st.scale],
+                        premult: true,
+                        tint: n.tint.or_else(|| palette("ink")),
+                        ..base
+                    });
+                }
                 IrKind::Text { font, fallbacks, text, .. } => {
                     let size = st.size.unwrap_or(0.045);
                     let px = (size * f64::from(h)).max(4.0) as f32;
@@ -1098,11 +1260,50 @@ impl Engine {
                     let Some(f) = media.part_texture(set, texture) else {
                         return Err(EngineError::Asset(format!("{set}/{texture}")));
                     };
+                    // mask_fill and split_wipe repaint the part inside its own silhouette (01 §6)
+                    let mut f = f;
+                    for m in &n.motions {
+                        match m {
+                            IrMotion::MaskFill { gradient, edge, seed, .. } if st.mask_level > 0.0 => {
+                                let (g0, g1) = (fill_rgb(&gradient[0], ir), fill_rgb(&gradient[1], ir));
+                                let cloud = matches!(edge, MaskEdge::Cloud);
+                                f = mask_fill(&f, st.mask_level, g0, g1, cloud.then_some((*seed, t.as_secs_f64())));
+                            }
+                            IrMotion::SplitWipe { axis, at, a, b, .. } if st.split > 0.0 => {
+                                f = split_wipe(&f, *axis, *at, st.split, fill_rgb(a, ir), fill_rgb(b, ir));
+                            }
+                            _ => {}
+                        }
+                    }
                     let (hash, iw, ih) = self.cached(&f);
                     let s = st.size.unwrap_or(0.5) * st.scale;
+                    let size = [s * f64::from(iw) / f64::from(ih), s];
+                    // hinge about the pivot, snap toward the socket; both in part coordinates
+                    // (0..1, y down) turned into scene units with the card's own rotation
+                    let (sr, cr) = st.rotation.to_radians().sin_cos();
+                    let turn = |v: [f64; 2], s: f64, c: f64| [v[0] * c - v[1] * s, v[0] * s + v[1] * c];
+                    let mut center = base.center;
+                    if st.hinge_deg != 0.0 {
+                        let d = [(st.hinge_pivot[0] - 0.5) * size[0], (0.5 - st.hinge_pivot[1]) * size[1]];
+                        let v = turn(d, sr, cr);
+                        let (hs, hc) = st.hinge_deg.to_radians().sin_cos();
+                        let rv = turn(v, hs, hc);
+                        center[0] += v[0] - rv[0];
+                        center[1] += v[1] - rv[1];
+                    }
+                    if st.snap != 0.0 {
+                        let d = [
+                            (st.snap_to[0] - st.snap_from[0]) * size[0],
+                            -(st.snap_to[1] - st.snap_from[1]) * size[1],
+                        ];
+                        let v = turn(d, sr, cr);
+                        center[0] += v[0] * st.snap;
+                        center[1] += v[1] * st.snap;
+                    }
                     draws.push(CardDraw {
                         tex: Tex::Cached(hash),
-                        size: [s * f64::from(iw) / f64::from(ih), s],
+                        center,
+                        size,
                         order: (n.z + f64::from(*z_in_set) * 1e-4, n.id.to_string()),
                         ..base
                     });
@@ -1648,6 +1849,26 @@ impl Engine {
         Some(idx)
     }
 
+    /// A kit raster with its placement, memoised by content like every raster.
+    fn placed_cached(
+        &mut self,
+        key: ContentHash,
+        make: impl FnOnce() -> crate::kit::Placed,
+    ) -> (ContentHash, [f64; 2], [f64; 2]) {
+        if let Some(g) = self.placed.get(&key).copied()
+            && let Some(v) = self.rasters.get(&key)
+            && self.images.contains_key(&v.0)
+        {
+            let hash = v.0.clone();
+            self.image_used.insert(hash.clone(), self.clock);
+            return (hash, g.0, g.1);
+        }
+        let crate::kit::Placed { raster, center, size } = make();
+        self.placed.insert(key.clone(), (center, size));
+        let (hash, _, _) = self.raster_cached(key, move || raster);
+        (hash, center, size)
+    }
+
     /// Rasterise on the CPU (deterministic) once per content key; upload with its mip chain.
     fn raster_cached(&mut self, key: ContentHash, make: impl FnOnce() -> raster::Raster) -> (ContentHash, u32, u32) {
         // a raster whose texture the budget evicted is rasterised again (deterministic, so the
@@ -2120,6 +2341,80 @@ pub fn set_palette(ir: &Ir) {
     });
 }
 
+/// A kit card's centre: the node position plus the raster's offset, turned and scaled with the
+/// node (frame heights, y up).
+fn placed_center(st: &NodeState, c: [f64; 2], z: f64) -> [f64; 3] {
+    let (s, co) = st.rotation.to_radians().sin_cos();
+    let (x, y) = (c[0] * st.scale, c[1] * st.scale);
+    [st.pos[0] + x * co - y * s, st.pos[1] + x * s + y * co, z]
+}
+
+/// A rig fill as sRGB8: a palette colour, or a material's darkest remap token.
+fn fill_rgb(f: &IrFill, ir: &Ir) -> [u8; 3] {
+    let lin = match f {
+        IrFill::Colour(c) => *c,
+        IrFill::Material(_, m) => m
+            .remap
+            .last()
+            .and_then(|t| ir.palette.get(t.as_str()).copied())
+            .unwrap_or(Rgba([0.0, 0.0, 0.0, 1.0])),
+    };
+    let q = |v: f32| (srgb_encode(v) * 255.0).round() as u8;
+    [q(lin.0[0]), q(lin.0[1]), q(lin.0[2])]
+}
+
+/// `mask_fill`: the part's silhouette fills from the bottom up to `level` (0..1) with a
+/// vertical gradient `g0 → g1`; a cloud edge billows with seeded noise in time.
+fn mask_fill(f: &CpuFrame, level: f64, g0: [u8; 3], g1: [u8; 3], cloud: Option<(u64, f64)>) -> CpuFrame {
+    let (w, h) = (f.desc.w as usize, f.desc.h as usize);
+    let mut out = f.clone();
+    for x in 0..w {
+        let edge = cloud.map_or(0.0, |(seed, t)| {
+            0.035 * crate::noise::fbm1(seed, x as f64 / w as f64 * 6.0 + t * 0.6, 3)
+        });
+        let top = (level + edge).clamp(0.0, 1.0);
+        for y in 0..h {
+            let up = 1.0 - (y as f64 + 0.5) / h as f64;
+            if up > top {
+                continue;
+            }
+            let i = y * f.stride as usize + x * 4;
+            let k = if top > 0.0 { (up / top).clamp(0.0, 1.0) } else { 0.0 };
+            for c in 0..3 {
+                let g = f64::from(g0[c]) + (f64::from(g1[c]) - f64::from(g0[c])) * k;
+                out.data[i + c] = (g * 0.92 + f64::from(f.data[i + c]) * 0.08).round() as u8;
+            }
+        }
+    }
+    out
+}
+
+/// `split_wipe`: two fills meet at `at` across `axis`, each wiping in from its own edge as
+/// `p` goes 0 → 1, inside the part's silhouette.
+fn split_wipe(f: &CpuFrame, axis: Axis, at: f64, p: f64, a: [u8; 3], b: [u8; 3]) -> CpuFrame {
+    let (w, h) = (f.desc.w as usize, f.desc.h as usize);
+    let mut out = f.clone();
+    let p = p.clamp(0.0, 1.0);
+    for y in 0..h {
+        for x in 0..w {
+            let u = match axis {
+                Axis::X => (x as f64 + 0.5) / w as f64,
+                Axis::Y => (y as f64 + 0.5) / h as f64,
+            };
+            let col = if u < at * p {
+                a
+            } else if u > 1.0 - (1.0 - at) * p {
+                b
+            } else {
+                continue;
+            };
+            let i = y * f.stride as usize + x * 4;
+            out.data[i..i + 3].copy_from_slice(&col);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -2189,3 +2484,4 @@ mod tests {
         }
     }
 }
+

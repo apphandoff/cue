@@ -1,0 +1,12 @@
+component "particles-air" version=1 {
+    slots {
+        kind kind="text" default="dust"
+        caption kind="text" optional=#true
+    }
+    dials {
+        density range="0.1..1" default=0.6
+        drift range="0..1" default=0.4
+    }
+    anchors "frame.center"
+    layer "caption" text role="caption" slot="slot.caption" zone="best" in="float"
+}

@@ -1,0 +1,12 @@
+component "tape-label" version=1 {
+    slots {
+        text kind="text"
+        caption kind="text" optional=#true
+    }
+    dials {
+        size range="0.6..1.6" default=1.0
+        tilt range="-8..8" default=-3
+    }
+    anchors "zone" "frame.center" "subject.chest"
+    layer "caption" text role="caption" slot="slot.caption" zone="best" in="float"
+}

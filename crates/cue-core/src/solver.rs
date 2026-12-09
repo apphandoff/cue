@@ -402,7 +402,8 @@ impl Solver<'_> {
             }
             match &cam.rig {
                 Rig::Push { amount, .. } => c.dolly += amount * ease_v(b.camera.ease.as_ref()),
-                Rig::Pull { amount, .. } => c.dolly -= amount * ease_v(b.camera.ease.as_ref()),
+                // a pull starts pushed in and eases back to rest, so it never shows the frame edge
+                Rig::Pull { amount, .. } => c.dolly += amount * (1.0 - ease_v(b.camera.ease.as_ref())),
                 Rig::Truck { dir, amount, .. } => {
                     let v = amount * ease_v(b.camera.ease.as_ref());
                     match dir {

@@ -1,0 +1,16 @@
+component "orbit-ring" version=1 {
+    slots {
+        center kind="text" optional=#true
+        badges kind="list<text>" min=1 max=8
+        caption kind="text" optional=#true
+    }
+    dials {
+        rings range="1..4" default=2
+        radius range="0.12..0.3" default=0.2
+        spin range="0..1" default=0.5
+        pop range="0.05..0.4" default=0.12
+        dash range="0..1" default=1
+    }
+    anchors "zone" "frame.center"
+    layer "caption" text role="caption" slot="slot.caption" zone="best" in="float"
+}

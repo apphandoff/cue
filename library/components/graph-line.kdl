@@ -1,0 +1,16 @@
+component "graph-line" version=1 {
+    slots {
+        series kind="numbers"
+        label kind="text" optional=#true
+        caption kind="text" optional=#true
+    }
+    dials {
+        width range="2..14" default=7
+        pullout range="0..1" default=0.8
+        glow range="0..1" default=0.6
+        span-w range="0.3..0.5" default=0.44
+        span-h range="0.15..0.5" default=0.3
+    }
+    anchors "zone" "frame.center"
+    layer "caption" text role="caption" slot="slot.caption" zone="best" in="float"
+}

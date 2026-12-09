@@ -1,0 +1,15 @@
+component "matrix-2x2" version=1 {
+    slots {
+        cells kind="list<text>" min=4 max=4
+        x-axis kind="text" optional=#true
+        y-axis kind="text" optional=#true
+        meter kind="numbers" optional=#true
+        caption kind="text" optional=#true
+    }
+    dials {
+        size range="0.1..0.22" default=0.16
+        gap range="0.005..0.04" default=0.014
+    }
+    anchors "zone" "frame.center"
+    layer "caption" text role="caption" slot="slot.caption" zone="best" in="float"
+}

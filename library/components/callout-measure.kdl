@@ -1,0 +1,16 @@
+component "callout-measure" version=1 {
+    slots {
+        labels kind="list<text>" min=1 max=4
+        caption kind="text" optional=#true
+    }
+    dials {
+        w range="0.1..0.5" default=0.3
+        h range="0.1..0.6" default=0.36
+        offset range="0.02..0.1" default=0.035
+        sides range="1..4" default=2
+        ticks range="0..1" default=1
+        frame range="0..1" default=1
+    }
+    anchors "zone" "frame.center" "subject.head"
+    layer "caption" text role="caption" slot="slot.caption" zone="best" in="float"
+}

@@ -10,6 +10,7 @@
 pub mod compositor;
 pub mod fonts;
 pub mod gpu;
+pub mod kit;
 pub mod lut;
 pub mod matte;
 pub mod noise;

@@ -1,0 +1,14 @@
+component "odometer" version=1 {
+    slots {
+        number kind="text"
+        from kind="text" default="0"
+        caption kind="text" optional=#true
+    }
+    dials {
+        size range="0.3..1.2" default=0.7
+        turns range="0..3" default=1
+        duration range="0.6..3" default=1.4
+    }
+    anchors "zone" "frame.center"
+    layer "caption" text role="caption" slot="slot.caption" zone="best" in="float"
+}

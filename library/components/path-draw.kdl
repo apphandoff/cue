@@ -1,0 +1,16 @@
+component "path-draw" version=1 {
+    slots {
+        path kind="text" default="s-curve"
+        label kind="text" optional=#true
+        caption kind="text" optional=#true
+    }
+    dials {
+        width range="2..18" default=10
+        taper range="0..1" default=0.2
+        glow range="0..1" default=0.5
+        pullout range="0..1" default=0.7
+        size range="0.2..0.5" default=0.38
+    }
+    anchors "zone" "frame.center"
+    layer "caption" text role="caption" slot="slot.caption" zone="best" in="float"
+}

@@ -235,15 +235,28 @@ pub enum IrKind {
         fallbacks: Vec<String>,
         text: String,
         highlight: Option<String>,
+        /// Engine-native text behaviour of a kit primitive (odometer roll, typing cursor).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kit: Option<TextKit>,
     },
     Shape {
         generator: Option<(Generator, BTreeMap<String, f64>)>,
         import: Option<ResolvedRes>,
+        /// Where the segment path starts, frame heights from the node's position.
+        #[serde(default)]
+        start: [f64; 2],
+        /// Cubic segments `[c1x, c1y, c2x, c2y, x, y]` in frame heights (y up), starting at the
+        /// node's position: canvas segments and the kit's computed paths.
         segments: Vec<[f64; 6]>,
         stroke: Option<Rgba>,
         fill: Option<Rgba>,
         vector: VectorProps,
+        /// Draw a dot on the trimmed end (the head of a drawing path, 01 §9.2 `path-draw`).
+        #[serde(default)]
+        head: bool,
     },
+    /// An engine-native kit piece (01 §9): procedural, seeded, drawn by `vello_cpu`.
+    Kit(KitDraw),
     Group,
     Light {
         light: Light,
@@ -258,6 +271,39 @@ pub enum IrKind {
         component: String,
         version: u32,
     },
+}
+
+/// Engine-native text behaviour (01 §9.1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TextKit {
+    /// `odometer`: each digit rolls on its own cylinder from `from` to the text's number, driven
+    /// by the node's `reveal` (0..1); the lowest digit makes `turns` extra revolutions.
+    Odometer { from: String, turns: f64 },
+    /// `type-cursor`: per-glyph reveal with a blinking caret at the head; `typed` seconds after
+    /// the node starts, an OS-style selection drags across `select`, with handles.
+    Cursor { select: Option<String>, typed: f64 },
+}
+
+/// Air-band particle kinds (`particles-air`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AirKind {
+    Dust,
+    Smoke,
+    LightLeak,
+}
+
+/// Engine-native kit pieces. Sizes are frame heights; every random choice comes from `seed`
+/// (00 invariant 3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum KitDraw {
+    /// A strip of paper tape with torn, seeded ends (`tape-label`).
+    Tape { w: f64, h: f64, seed: u64 },
+    /// Picture-frame moulding around a `w`×`h` opening, bevel-lit (`frame-wrap`).
+    Moulding { w: f64, h: f64, border: f64, gold: bool, seed: u64 },
+    /// A glass sheen band sweeping across a `w`×`h` pane, positioned by the node's `reveal`.
+    Sheen { w: f64, h: f64 },
+    /// Seeded particles drifting through a `w`×`h` volume (`particles-air`).
+    Particles { kind: AirKind, count: u32, drift: f64, w: f64, h: f64, seed: u64 },
 }
 
 /// A resolved anchor (a zone resolves to the beat's free-zone rectangle).
