@@ -1,0 +1,13 @@
+[provider]
+id = "claude-code"
+kind = "acp"
+command = "claude-agent-acp"
+auth = ["claude-login"]
+roles = ["main"]
+vision = "image"
+models = ["default", "sonnet", "opus", "haiku"]
+install_hint = "https://www.npmjs.com/package/@zed-industries/claude-agent-acp"
+context_tokens = 200000
+
+[limits]
+retry = { max = 4, backoff_ms = [500, 2000, 8000, 30000] }

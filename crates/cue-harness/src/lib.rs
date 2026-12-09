@@ -35,3 +35,4 @@ pub enum HarnessError {
     #[error("template: {0}")]
     Template(String),
 }
+pub mod canvas;

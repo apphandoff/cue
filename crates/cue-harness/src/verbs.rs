@@ -217,8 +217,23 @@ impl Harness {
         src: &str,
         records: &[BeatRecord],
     ) -> Result<(Ir, Diagnostics, PatchOutcomes), Diagnostics> {
+        self.compile_with(o, src, records, &[])
+    }
+
+    /// [`Harness::compile_full`] with extra component sources registered on top of the space's
+    /// (a canvas draft under preview).
+    pub fn compile_with(
+        &self,
+        o: &Open,
+        src: &str,
+        records: &[BeatRecord],
+        extra: &[&str],
+    ) -> Result<(Ir, Diagnostics, PatchOutcomes), Diagnostics> {
         let diag = |code: Code, m: String| Diagnostics(vec![cue_contracts::codes::Diagnostic::new(code, m)]);
-        let reg = self.templates.registry(&o.tpl, Some(&o.space.root)).map_err(|e| diag(Code::NotEnabled, e.to_string()))?;
+        let mut reg = self.templates.registry(&o.tpl, Some(&o.space.root)).map_err(|e| diag(Code::NotEnabled, e.to_string()))?;
+        for c in extra {
+            reg.add(c)?;
+        }
         let layers = self.taste_layers(o).map_err(|e| diag(Code::BadValue, e.to_string()))?;
         let (src, outcomes) = if layers.iter().all(|l| l.patches.is_empty()) {
             (src.to_owned(), vec![])
@@ -299,27 +314,48 @@ impl Harness {
 
     /// `clone` (04 §3): validate the style, create the folder, connect the resources, compute
     /// the tool surface, return the body, archetypes, components and the beat header.
-    pub fn clone_space(&self, call: &CallId, a: &CloneArgs) -> Result<(String, Envelope), VerbError> {
+    ///
+    /// `adopt` names the session's draft space (see [`Harness::create_draft`]): a draft is
+    /// initialised in place, so the conversation that led to the clone stays in the space's
+    /// log. Without a draft to adopt, a new space folder is created.
+    pub fn clone_space(&self, call: &CallId, a: &CloneArgs, adopt: Option<&str>) -> Result<(String, Envelope), VerbError> {
         let tpl = self.templates.resolve(&a.template)?;
         let key = tpl.style.header.resources.key.clone();
         if let Some(dir) = &tpl.dir {
             cue_res::import::import_template(&self.res, &key, dir).map_err(|e| fail(Code::ResMissing, None, e.to_string()))?;
         }
         std::fs::create_dir_all(&self.spaces_root).map_err(|e| fail(Code::Internal, None, e.to_string()))?;
-        let id = space_id(&self.spaces_root, &a.name);
+        let draft = match adopt {
+            Some(d) => {
+                let s = Space::open(&self.spaces_root.join(d))?;
+                (s.db.meta("draft")?.as_deref() == Some("1")).then_some(s)
+            }
+            None => None,
+        };
+        let id = draft.as_ref().map_or_else(|| space_id(&self.spaces_root, &a.name), |s| s.toml.id.clone());
         let toml = SpaceToml {
             id: id.clone(),
             name: a.name.clone(),
             template: a.template.to_string(),
             version: tpl.style.header.template.version,
             resources_key: key,
-            mode: "auto".into(),
+            mode: draft.as_ref().map_or_else(|| "auto".into(), |s| s.toml.mode.clone()),
             media: a.media.iter().map(ToString::to_string).collect(),
         };
-        let space = Space::create(&self.spaces_root, toml, &tpl.src)?;
-        let o = self.open(&space.toml.id)?;
+        match draft {
+            Some(mut s) => {
+                s.write("style.cue", &tpl.src)?;
+                s.toml = toml;
+                s.save_toml()?;
+                s.db.set_meta("draft", "0")?;
+            }
+            None => {
+                Space::create(&self.spaces_root, toml, &tpl.src)?;
+            }
+        }
+        let o = self.open(&id)?;
         let reg = self.templates.registry(&o.tpl, Some(&o.space.root))?;
-        let comps = enabled(&o.tpl, &reg, &[]);
+        let comps = enabled(&o.tpl, &reg, &crate::canvas::space_enabled(&o));
         let components = comps
             .iter()
             .filter_map(|c| {
@@ -352,6 +388,26 @@ impl Harness {
         };
         let env = VerbResult::success(call.clone(), to_value(&res)?, None);
         Ok((id, env))
+    }
+
+    /// An empty draft space for a new session: its log holds the conversation until `clone`
+    /// adopts it (05 §2: the build loop starts with clone).
+    pub fn create_draft(&self, mode: &str) -> Result<String, HarnessError> {
+        std::fs::create_dir_all(&self.spaces_root).map_err(|e| HarnessError::Storage(e.to_string()))?;
+        let id = space_id(&self.spaces_root, "untitled");
+        let raw = self.templates.resolve(&cue_contracts::ids::TemplateRef::parse("@raw").map_err(|e| HarnessError::Storage(e.to_string()))?)?;
+        let toml = SpaceToml {
+            id: id.clone(),
+            name: "untitled".into(),
+            template: "@raw".into(),
+            version: raw.style.header.template.version,
+            resources_key: "global".into(),
+            mode: mode.into(),
+            media: vec![],
+        };
+        let s = Space::create(&self.spaces_root, toml, &raw.src)?;
+        s.db.set_meta("draft", "1")?;
+        Ok(id)
     }
 
     // ── find ─────────────────────────────────────────────────────────────────────────────

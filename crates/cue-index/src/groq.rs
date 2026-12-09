@@ -257,7 +257,8 @@ fn snippet(s: &str) -> String {
     s.chars().take(300).collect()
 }
 
-fn agent(timeout_s: u64) -> ureq::Agent {
+/// A ureq agent with a global timeout that hands non-2xx statuses back as replies.
+pub fn agent(timeout_s: u64) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(timeout_s)))
         .http_status_as_error(false)
@@ -265,7 +266,8 @@ fn agent(timeout_s: u64) -> ureq::Agent {
         .into()
 }
 
-fn transport(e: ureq::Error) -> GroqError {
+/// A transport failure as a pool error.
+pub fn transport(e: ureq::Error) -> GroqError {
     match e {
         ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::Timeout(_) | ureq::Error::Io(_) => {
             GroqError::Offline(e.to_string())
@@ -274,7 +276,8 @@ fn transport(e: ureq::Error) -> GroqError {
     }
 }
 
-fn reply(resp: ureq::http::Response<ureq::Body>) -> Result<Reply, GroqError> {
+/// Read one HTTP response into a [`Reply`].
+pub fn reply(resp: ureq::http::Response<ureq::Body>) -> Result<Reply, GroqError> {
     let status = resp.status().as_u16();
     let h = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).and_then(parse_reset);
     let retry_after_s = h("retry-after").or_else(|| match (h("x-ratelimit-reset-requests"), h("x-ratelimit-reset-tokens")) {

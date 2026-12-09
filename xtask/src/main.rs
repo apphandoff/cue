@@ -317,6 +317,26 @@ fn p3_test(name: &str, tags: &[&str]) -> (bool, String) {
     }
 }
 
+/// One test of a crate's integration suite, reported by its measurement lines (`tags`).
+fn tagged_test(pkg: &str, test: &str, name: &str, ignored: bool, tags: &[&str]) -> (bool, String) {
+    let mut c = cargo();
+    c.args(["test", "-p", pkg, "--test", test, name, "--", "--nocapture", "--exact"]);
+    if ignored {
+        c.arg("--ignored");
+    }
+    let (ok, out) = run(&mut c);
+    let found: Vec<String> = out.lines().filter(|l| tags.iter().any(|t| l.contains(t))).map(|l| l.trim().to_owned()).collect();
+    match (ok, found.is_empty()) {
+        (true, false) => (true, found.join(" · ")),
+        (true, true) => (false, format!("{name} passed without its {} line", tags.join("/"))),
+        (false, _) => {
+            let why = out.lines().find(|l| l.contains("panicked") || l.starts_with("error")).map(str::trim).unwrap_or("failed");
+            let next = out.lines().skip_while(|l| !l.contains("panicked")).nth(1).unwrap_or_default().trim();
+            (false, format!("{why} {next}"))
+        }
+    }
+}
+
 fn accept(phase: &str) -> bool {
     let started = Instant::now();
     let mut steps: Vec<Step> = Vec::new();
@@ -525,8 +545,32 @@ fn accept(phase: &str) -> bool {
                 (ok, if found.is_empty() { summarize_tests(&out) } else { found.join(" · ") })
             });
         }
+        "p5" => {
+            step("clippy -D warnings (cue-agents, cue-harness)", &mut || {
+                let (ok, out) = run(cargo().args(["clippy", "-p", "cue-agents", "-p", "cue-harness", "--all-targets", "--", "-D", "warnings"]));
+                let n = out.lines().filter(|l| l.starts_with("error")).count();
+                (ok, if ok { "clean".into() } else { format!("{n} errors") })
+            });
+            step("executor, projection, ACP/native wire, manifests (cue-agents lib)", &mut || {
+                let (ok, out) = run(cargo().args(["test", "-p", "cue-agents", "--lib"]));
+                (ok, summarize_tests(&out))
+            });
+            step("Run FSM restart + abort repair the log", &mut || tagged_test("cue-agents", "p5", "p5_restart_and_abort_repair_the_log", false, &["P5_FSM"]));
+            step("MCP server over stdio", &mut || tagged_test("cue-agents", "p5", "p5_mcp_server_speaks_the_11_verbs", false, &["P5_MCP"]));
+            step("space verbs on the real clip (clone…render, taste, lineage)", &mut || {
+                let (ok, out) = run(cargo().args(["test", "-p", "cue-harness", "--test", "verbs"]));
+                (ok, summarize_tests(&out))
+            });
+            step("canvas Half 1: meaning-triad from diagram-morph", &mut || {
+                tagged_test("cue-harness", "canvas", "p5_canvas_half1_builds_a_component_the_benchmark_way", false, &["P5_CANVAS"])
+            });
+            step("M3: Antigravity ACP drives clone→storyboard→place→render", &mut || {
+                tagged_test("cue-agents", "p5", "p5_m3_antigravity_clone_storyboard_place_render", true, &["P5_M3"])
+            });
+            step("Claude Code ACP adapter", &mut || tagged_test("cue-agents", "p5", "p5_claude_code_acp_adapter", true, &["P5_CLAUDE"]));
+        }
         other => {
-            let known = ["p5", "p6", "p7", "p8"];
+            let known = ["p6", "p7", "p8"];
             let msg = if known.contains(&other) {
                 format!("phase {other} has no acceptance suite yet: its crates are not built (see STATE.md)")
             } else {

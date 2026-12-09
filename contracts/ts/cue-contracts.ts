@@ -613,6 +613,11 @@ export type ComponentDoc = {
 	version: number,
 	origin: Origin,
 	from?: Name | null,
+	/**
+	 *  The component's default material (a style `[materials]` entry): what an instance without
+	 *  its own `material=` renders through, kit-drawn pieces included (05 §4 `canvas{material}`).
+	 */
+	material?: Name | null,
 	effect?: EffectMeta | null,
 	slots: SlotDecl[],
 	dials: DialDecl[],

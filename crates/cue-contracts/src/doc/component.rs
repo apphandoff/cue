@@ -183,6 +183,11 @@ pub struct ComponentDoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub from: Option<Name>,
+    /// The component's default material (a style `[materials]` entry): what an instance without
+    /// its own `material=` renders through, kit-drawn pieces included (05 §4 `canvas{material}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub material: Option<Name>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub effect: Option<EffectMeta>,
@@ -388,7 +393,8 @@ pub fn parse_component(src: &str) -> Parsed<ComponentDoc> {
         Some(Origin::Library)
     };
     let from = if r.has("from") { r.parsed(&mut cx, "from", Code::BadValue, Name::parse) } else { None };
-    r.finish(&mut cx, &["version", "origin", "from"]);
+    let material = if r.has("material") { r.parsed(&mut cx, "material", Code::BadValue, Name::parse) } else { None };
+    r.finish(&mut cx, &["version", "origin", "from", "material"]);
     let at = id.as_ref().map_or_else(|| "component".to_owned(), ToString::to_string);
     cx.canvas = matches!(origin, Some(Origin::Canvas));
 
@@ -634,6 +640,7 @@ pub fn parse_component(src: &str) -> Parsed<ComponentDoc> {
             version,
             origin,
             from,
+            material,
             effect,
             slots,
             dials,

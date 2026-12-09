@@ -74,6 +74,8 @@ impl SpaceDb {
         }
         let conn = Connection::open(path).map_err(e)?;
         conn.busy_timeout(std::time::Duration::from_secs(30)).map_err(e)?;
+        // the app, the run driver and an agent's MCP server share this file: readers never block the writer
+        conn.pragma_update(None, "journal_mode", "WAL").map_err(e)?;
         conn.execute_batch(SCHEMA).map_err(e)?;
         Ok(SpaceDb { conn: Mutex::new(conn) })
     }

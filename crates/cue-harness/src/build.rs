@@ -18,7 +18,7 @@ use cue_contracts::codes::{Code, Diagnostics};
 use cue_contracts::doc::component::{ComponentDoc, DialKind, SlotKind};
 use cue_contracts::doc::node::{Node, NodeBody, SlotValue};
 use cue_contracts::doc::scene::{Beat, SceneDoc, parse_scene};
-use cue_contracts::ids::{BeatId, CallId, FrameUri, JobId, MediaRef, NodeId, RunId};
+use cue_contracts::ids::{BeatId, CallId, FrameUri, JobId, MediaRef, NodeId};
 use cue_contracts::index::BeatRecord;
 use cue_contracts::time::Ticks;
 use cue_contracts::verbs::{
@@ -37,7 +37,7 @@ fn to_value<T: serde::Serialize>(v: &T) -> Result<serde_json::Value, VerbError> 
     serde_json::to_value(v).map_err(|e| fail(Code::Internal, None, e.to_string()))
 }
 
-fn doc_of(src: &str) -> Result<SceneDoc, VerbError> {
+pub(crate) fn doc_of(src: &str) -> Result<SceneDoc, VerbError> {
     let p = parse_scene(src);
     match p.doc {
         Some(d) if !p.diagnostics.has_errors() => Ok(d),
@@ -46,7 +46,7 @@ fn doc_of(src: &str) -> Result<SceneDoc, VerbError> {
 }
 
 /// Parse one node written in scene syntax, inside `beat`, against the document's header.
-fn parse_node_in(doc: &SceneDoc, beat: &BeatId, text: &str) -> Result<Node, VerbError> {
+pub(crate) fn parse_node_in(doc: &SceneDoc, beat: &BeatId, text: &str) -> Result<Node, VerbError> {
     let shell = SceneDoc { header: doc.header.clone(), timeline: doc.timeline.clone(), beats: vec![], floating: vec![] };
     let src = format!("{}\nbeat {} {{\n{text}\n}}\n", print_scene(&shell), q(beat.as_str()));
     let d = doc_of(&src)?;
@@ -314,7 +314,7 @@ impl Harness {
             return Err(fail(Code::BeatMissing, Some("/beat"), format!("{} is not a beat of this video", a.beat)));
         }
         let comp = self.component_doc(o, a.component.as_str())?;
-        let enabled = crate::templates::enabled(&o.tpl, &self.templates.registry(&o.tpl, Some(&o.space.root))?, &[]);
+        let enabled = crate::templates::enabled(&o.tpl, &self.templates.registry(&o.tpl, Some(&o.space.root))?, &crate::canvas::space_enabled(o));
         if !enabled.iter().any(|c| c == a.component.as_str()) {
             return Err(fail(Code::NotEnabled, Some("/component"), format!("{} is not enabled in {}", a.component, o.space.toml.template)));
         }
@@ -521,10 +521,10 @@ impl Harness {
 
     // ── index ────────────────────────────────────────────────────────────────────────────
 
-    /// `index` (02): non-blocking. Media is copied into the blob store, attached to the space,
-    /// and an index job is queued for `cue-indexd`; progress arrives as `index.progress` /
-    /// `index.ready` events. Already-indexed media (by content hash) returns a finished job.
-    pub fn index(&self, o: &mut Open, run: Option<&RunId>, call: &CallId, a: &IndexArgs) -> Result<Envelope, VerbError> {
+    /// `index` (02): non-blocking. The media is attached to the space; returns the envelope
+    /// (a job when something must be indexed) and the files the index worker must run on.
+    /// Already-indexed media (by content hash) needs no job.
+    pub fn index(&self, o: &mut Open, call: &CallId, a: &IndexArgs) -> Result<(Envelope, Vec<PathBuf>), VerbError> {
         let reader = cue_index::reader::StoreReader::new(self.index_root.clone(), Some(o.space.path("media")));
         let mut pending = Vec::new();
         for (i, m) in a.media.iter().enumerate() {
@@ -532,21 +532,17 @@ impl Harness {
             if !o.space.toml.media.iter().any(|x| x == m.as_str()) {
                 o.space.toml.media.push(m.to_string());
             }
-            let done = cue_contracts::traits::IndexReader::beats(&reader, m).is_ok();
-            if !done {
+            if cue_contracts::traits::IndexReader::beats(&reader, m).is_err() {
                 pending.push(path);
             }
         }
         o.space.save_toml()?;
         let job = JobId::parse(&format!("idx-{}", call.as_str())).map_err(|e| fail(Code::Internal, None, e.to_string()))?;
-        // the 60 s reel indexes in ~3 min on the reference machine (02 §9)
-        let eta_s = pending.iter().map(|p| cue_media::ff::probe(p).map(|i| i.duration.as_secs_f64() * 3.0).unwrap_or(180.0)).sum::<f64>();
-        let queue = o.space.path(".cue/index-queue.json");
-        let jobs: Vec<String> = pending.iter().map(|p| p.display().to_string()).collect();
-        crate::space::write_atomic(&queue, serde_json::to_string(&serde_json::json!({ "job": job.as_str(), "run": run.map(RunId::as_str), "media": jobs })).map_err(|e| fail(Code::Internal, None, e.to_string()))?.as_bytes())?;
+        // a 60 s reel indexes in about 3 min on the reference machine (02 §9)
+        let eta_s = pending.iter().map(|p| cue_media::ff::probe(p).map_or(180.0, |i| i.duration.as_secs_f64() * 3.0)).sum::<f64>();
         let mut env = VerbResult::success(call.clone(), to_value(&IndexResult { job: job.clone(), eta_s })?, None);
-        env.job = if pending.is_empty() { None } else { Some(job) };
-        Ok(env)
+        env.job = (!pending.is_empty()).then_some(job);
+        Ok((env, pending))
     }
 }
 

@@ -1,0 +1,13 @@
+[provider]
+id = "groq"
+kind = "native"
+endpoint = "https://api.groq.com/openai/v1"
+auth = ["api_key"]
+roles = ["main"]
+vision = "none"
+models = ["openai/gpt-oss-120b", "moonshotai/kimi-k2-instruct-0905", "qwen/qwen3-32b"]
+default_model = "openai/gpt-oss-120b"
+context_tokens = 131072
+
+[limits]
+retry = { max = 4, backoff_ms = [500, 2000, 8000, 30000] }

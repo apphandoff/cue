@@ -5,6 +5,19 @@ change set: bump `cue-contracts`'s version, regenerate this folder (`cargo xtask
 update the golden fixtures, update every dependent crate, re-run every affected acceptance suite,
 and record it here and in `STATE.md`.
 
+## 1.2.0 — amendment: component default material
+
+- `ComponentDoc.material: Option<Name>`, written `material="<[materials] entry>"` on the
+  `component` header. An instance without its own `material=` renders through it, and so do the
+  pieces a kit primitive draws for it (they inherit the instance's material).
+- Why: `canvas{material}` without a layer (05 §4, benchmark 0:16–0:21 `material:"flat-accent"`)
+  materials a fork of a kit primitive whose geometry the engine draws, so there is no layer to
+  carry it; 1.1.0 had no component-level field.
+- Affected: `contracts/schema/component.schema.json`, `ts/cue-contracts.ts`
+  (`ComponentDoc.material`), golden `component/valid/meaning-triad.kdl`; `cue-doc` resolve falls
+  back to the component's material. Suites re-run: `accept p1`, `contracts --check`,
+  `cue-contracts` + `cue-doc` lib tests, P5 canvas acceptance.
+
 ## 1.1.0 — amendment: relative placement offset
 
 - `Placement.offset: Option<[f64; 2]>`, written `offset="+dx,+dy"` on visual nodes. It is

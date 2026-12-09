@@ -610,8 +610,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "cue-agents"
+version = "1.2.0"
+dependencies = [
+ "async-trait",
+ "cue-contracts",
+ "cue-core",
+ "cue-doc",
+ "cue-harness",
+ "cue-index",
+ "cue-res",
+ "pollster",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "ureq",
+]
+
+[[package]]
 name = "cue-contracts"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "async-trait",
  "kdl",
@@ -630,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "cue-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -655,7 +676,7 @@ dependencies = [
 
 [[package]]
 name = "cue-doc"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "cue-contracts",
  "kdl",
@@ -670,7 +691,7 @@ dependencies = [
 
 [[package]]
 name = "cue-harness"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "cue-contracts",
  "cue-core",
@@ -679,6 +700,7 @@ dependencies = [
  "cue-media",
  "cue-res",
  "image",
+ "kdl",
  "pollster",
  "rusqlite",
  "serde",
@@ -691,7 +713,7 @@ dependencies = [
 
 [[package]]
 name = "cue-index"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -716,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "cue-media"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "blake3",
  "cue-contracts",
@@ -731,7 +753,7 @@ dependencies = [
 
 [[package]]
 name = "cue-res"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "cue-contracts",
  "cue-doc",
@@ -3756,7 +3778,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "clap",
  "cue-contracts",

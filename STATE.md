@@ -4,11 +4,11 @@ updated: 2026-12-09 · by: Claude (Opus 5.5) · commit: see `git log -1`
 ## phase board
 | phase | status | acceptance | last result |
 |---|---|---|---|
-| P1 contracts | **closed** | `cargo xtask accept p1` | PASS 5/5 (2026-12-09) |
+| P1 contracts | **closed** | `cargo xtask accept p1` | PASS 5/5 (2026-12-09, re-run at 1.2.0) |
 | P2 engine core | **closed** | `cargo xtask accept p2` | all gates green at `00489c5`: export 5.3× realtime (D3D11VA + pipelined NVENC), tile cache, 10-min VRAM soak; real-clip export gate now proven by P3 (below). Not re-run: soak conflicts with the fast-feedback law. |
 | P3 index | **closed** | `cargo xtask accept p3` (per-test, see below) | clippy -D warnings clean · `cargo test -p cue-index --lib` 26/26 in 0.3 s · integration tests green individually (numbers below) |
 | P4 craft kit | **closed** | `cargo xtask accept p4` | PASS 4/4 in 15.2 s (2026-12-09) |
-| P5 agents + harness + res | not started | `cargo xtask accept p5` | — |
+| P5 agents + harness + res | **closed** | `cargo xtask accept p5` | PASS 8/8 in 373 s (2026-12-09) |
 | P6–P8 | not started | — | — |
 
 ## P3 results (GTX 1050 Ti, local fallback path because no Groq key on this machine)
@@ -24,6 +24,27 @@ updated: 2026-12-09 · by: Claude (Opus 5.5) · commit: see `git log -1`
 - Deviations: path-draw/graph-line "camera follows head" rides the content (scale+offset), not a Follow rig; callout-measure sizes from dials, not the target silhouette; `Rig::Pull` now starts pushed in and eases to rest (never shows the frame edge); enum-like choices are text slots (dials are numeric).
 - Frames: `target/cue-frames/kit/`.
 
+## P5 results (2026-12-09)
+- **M3 proof:** Gemini via `agy acp` drove cue's MCP server through clone → look ×6 → storyboard ×2 → place → tune → render in one ACP turn (121 s). Run closed `exported` with 0 open findings. The agent read `place`'s safe-area collision from the check payload and fixed it with `tune`. Re-exporting the same document gives 1674/1674 identical decoded frames (container bytes differ; NVENC/mux).
+- **Claude Code adapter** (`claude-agent-acp`): clone → look through the same MCP path in 34 s; it repaired two typed `E_ARGS` errors itself.
+- **FSM:** restart parks interrupted runs as `failed(app_closed)`, answers dangling tool_use as aborted, closes half-streamed messages, and is idempotent. Abort settles to idle. The log hash chain verifies.
+- **MCP:** stdio JSON-RPC exposing 11 tools, 4 resources and notifications (jobs, findings). Every call goes through the Executor: validated, budgeted, spilled, logged, idempotent per call id. No shell or fs.
+- **canvas Half 1:** the spec benchmark (`meaning-triad` from `diagram-morph`) took 14 calls, with a GPU preview, save and place. Freehand (13 segments), linear curve, a light typo (did_you_mean) and `art` are all refused, and refused ops write nothing. Kit pieces render through the component's material.
+- crates: `cue-agents` (exec, project, events, mcp, acp, native, providers, runs, paths; bins `cue-mcp`, `cue-run`), `cue-harness` (+canvas), `providers/*.toml` (antigravity, claude-code, codex, deepseek, groq).
+- **Findings:**
+  - agy never answers `session/new` when cwd holds a multi-GB `target/`, so sessions run in the space folder.
+  - agy names MCP tools in `rawInput {ServerName, ToolName}`; only those structured fields are trusted for auto-approval.
+  - `space.sqlite` now runs in WAL mode, because the driver and the agent's `cue-mcp` write to it concurrently.
+- **Open:**
+  - Native loop is verified by unit tests only: **BLOCKED, no GROQ/DEEPSEEK key**.
+  - Native loop is non-streaming: one delta per completion.
+  - Canvas `art`/`parts`/`trace` answer `E_NOT_ENABLED` until the v1.0 ImageGen adapter and segmenter exist.
+  - Verb deadlines are measured, not enforced (long verbs are jobs).
+  - The diagram-morph preview on b09 overflows the right frame edge: kit zone fitting.
+  - The HTTP MCP transport (Developer Mode) is not built.
+- Contracts amended to **1.2.0**: `ComponentDoc.material` (see `contracts/CHANGELOG.md`).
+- Live run: `CUE_HOME=… CUE_INDEX_DIR=target/cue-index-fixtures/p3-index target/debug/cue-run --provider antigravity --approve-gates --media <clip> "<goal>"`. `CUE_ACP_TRACE=<file>` records the agent's wire.
+
 ## cue-index architecture decisions (2026-12-09)
 - **ASR default = Groq** (`whisper-large-v3-turbo`, word+segment timestamps, multi-key pool: `GROQ_API_KEYS` / `GROQ_API_KEY` / `~/.cue/groq-keys`; round-robin, 429 cools a key from `retry-after`/`x-ratelimit-reset-*`, 401/403 retires it, bounded wait `CUE_GROQ_MAX_WAIT_S`=300). Groq word times pass through align (`align_source=groq`). No key/offline → stage Deferred.
 - Local ONNX Whisper + wav2vec2 only with `CUE_ASR=local` (models `required=false` in models.lock.toml).
@@ -34,11 +55,14 @@ updated: 2026-12-09 · by: Claude (Opus 5.5) · commit: see `git log -1`
 ## crates
 | crate | state | fast check |
 |---|---|---|
-| cue-contracts | frozen 1.1.0 | `cargo test -p cue-contracts` |
+| cue-contracts | frozen 1.2.0 | `cargo test -p cue-contracts` |
 | cue-doc | compiler front end, IR, printer, patches, kit layouts | `cargo test -p cue-doc` |
 | cue-core | solver, fonts, wgpu lit compositor, vello_cpu shapes + kit rasters, rig verbs, VRAM ladder, tile cache | `cargo test -p cue-core` |
 | cue-media | FFmpeg 8.1, HW enc/dec, mixer, export, preview stream | `cargo test -p cue-media` |
 | cue-index | 8 stages, Groq pool, lazy matte, IndexLocator/Tracks, `cue-indexd` | `cargo test -p cue-index --lib` |
+| cue-res | Resource DB (sqlite-vec + FTS5), embeddings, find, frame store | `cargo test -p cue-res --lib` |
+| cue-harness | space verbs, taste layers, lineage, canvas | `cargo test -p cue-harness --test canvas` (20 s), `--test verbs` (60 s) |
+| cue-agents | Run FSM driver, MCP server, ACP host, native loop, events | `cargo test -p cue-agents --lib --test p5` (1 s) |
 
 ## environment
 - `source "$LOCALAPPDATA/cue-toolchain/env.sh"` before cargo (MSVC link, Win SDK NuGet, FFmpeg 8.1 LGPL, libclang).
@@ -49,4 +73,4 @@ updated: 2026-12-09 · by: Claude (Opus 5.5) · commit: see `git log -1`
 Small targeted per-crate checks in the foreground (`cargo clippy -p <crate>`, `cargo test -p <crate> --lib`). Never chain slow multi-crate accept runs in one background call; never re-run closed phases.
 
 ## next entry point
-P5 agents + harness + res: read `mega-spec/03`, `04`, `05` in full, then `crates/cue-agents` (Run FSM driver, log vs wire, tool executor, compaction, MCP server with 11 verbs, ACP host, native HTTP loop), `crates/cue-res` (style.cue, resource DB), `crates/cue-harness` (clone, storyboard, place, tune, taste). Gate: clone → storyboard → place → render end-to-end through MCP with ACP.
+P6 per `mega-spec/11`: read its phase section and `mega-spec/10` (interface). Before that, with keys: run the native loop live (`cue-run --provider groq`) and fix the b09 diagram-morph edge overflow in `cue-doc/src/kit.rs` zone fitting.

@@ -25,6 +25,17 @@
         }
       ]
     },
+    "material": {
+      "description": "The component's default material (a style `[materials]` entry): what an instance without\nits own `material=` renders through, kit-drawn pieces included (05 §4 `canvas{material}`).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Name"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "effect": {
       "anyOf": [
         {

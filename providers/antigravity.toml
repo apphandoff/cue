@@ -1,0 +1,17 @@
+[provider]
+id = "antigravity"
+kind = "acp"
+command = "agy"
+args = ["acp"]
+auth = ["oauth-personal", "oauth-business", "gemini-api-key", "agent-platform"]
+roles = ["main", "eyes", "image"]
+vision = "video"
+models = ["gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low"]
+default_eyes_model = "gemini-4-hydrogen-low"
+default_eyes_effort = "low"
+install_hint = "https://antigravity.google/docs/cli"
+context_tokens = 1048576
+
+[limits]
+eyes_concurrency = 3
+retry = { max = 4, backoff_ms = [500, 2000, 8000, 30000] }

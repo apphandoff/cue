@@ -271,6 +271,11 @@ mod dxgi {
         event: Option<(HANDLE, u32)>,
     }
 
+    // SAFETY: DXGI adapters are free-threaded COM objects, and the budget event is a kernel
+    // handle valid in every thread of the process. A Reader is owned and used by one thread at a
+    // time (it is moved with its Engine to a render worker, never shared), so sending it is sound.
+    unsafe impl Send for Reader {}
+
     impl std::fmt::Debug for Reader {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.debug_struct("dxgi::Reader").field("notify", &self.event.is_some()).finish_non_exhaustive()

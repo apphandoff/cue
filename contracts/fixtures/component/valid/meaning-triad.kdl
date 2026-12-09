@@ -1,4 +1,4 @@
-component "meaning-triad" version=1 origin="canvas" from="diagram-morph" {
+component "meaning-triad" version=1 origin="canvas" from="diagram-morph" material="flat" {
     slots {
         points kind="list<text>" min=3 max=3
     }

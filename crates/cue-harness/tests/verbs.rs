@@ -52,7 +52,7 @@ fn p5_space_verbs_on_the_real_clip() {
     // clone: raw space, scene compiled from the index
     let t = Instant::now();
     let a: CloneArgs = args(serde_json::json!({ "template": "@raw", "name": "Train like Mike", "media": [media.as_str()] }));
-    let (id, env) = hx.clone_space(&call(1), &a).unwrap();
+    let (id, env) = hx.clone_space(&call(1), &a, None).unwrap();
     assert!(env.is_well_formed() && env.ok, "{env:?}");
     let cr: CloneResult = serde_json::from_value(env.check.clone().unwrap()).unwrap();
     let header = cr.beats_header.clone().unwrap();

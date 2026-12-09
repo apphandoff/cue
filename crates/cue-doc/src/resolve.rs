@@ -460,7 +460,14 @@ impl R<'_, '_> {
         }
 
         // style
-        let material = match &n.style.material {
+        // an instance without its own material takes its component's (kit pieces inherit it)
+        let comp_material = match &n.body {
+            NodeBody::Component { use_, .. } => {
+                self.cx.registry.components.get(use_.as_str()).and_then(|(c, _)| c.material.clone())
+            }
+            _ => None,
+        };
+        let material = match n.style.material.as_ref().or(comp_material.as_ref()) {
             Some(m) => self.material(at, m.as_str()),
             None => None,
         };
