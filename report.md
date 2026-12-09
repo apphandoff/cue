@@ -1,5 +1,5 @@
 # cue — progress report
-**As of:** 2026-12-09 · contracts 1.2.0 · P1–P5 closed. `STATE.md` is the handoff file; this is the summary.
+**As of:** 2026-12-09 · contracts 1.3.0 · P1–P5 closed · P6 M4 met. `STATE.md` is the handoff file; this is the summary.
 
 ## Phases
 | phase | result |
@@ -9,6 +9,14 @@
 | P3 index | closed — cue-index: probe/proxy, ASR (Groq default), align, prosody, shots+motion, person geometry, eyes, beats; lazy RVM mattes; resumable `cue-indexd` worker |
 | P4 craft kit | closed — 13 native kit primitives, 5 rig verbs, 5 material presets, deterministic vello_cpu rasters; `accept p4` PASS in 15 s |
 | P5 agents | closed — Gemini (agy ACP) built clone→storyboard→place→render on the real clip through cue's MCP server in 121 s; same document re-exports frame-identical; Claude Code adapter verified; canvas Half 1 builds the spec benchmark in 14 calls |
+
+## P6 so far: the first @template:arthur reel
+- Gemini (agy ACP) built a full arthur reel from the raw clip in one turn: 45 verbs, an effect on all 24 beats (6 effect kinds), exported with 0 findings, and it fixed its own two refusals.
+- arthur now exists:
+  - the style, a warm gallery grade, paper and wall textures, and 7 hand-drawn ink illustrations;
+  - 8 effects: 6 in the shared library, plus illustration-arthur and painting-cutaway.
+- The engine now wraps and fits captions, sets key words in the accent serif, and draws imported line art on.
+- **Needs you:** painting-cutaway, arthur's signature, has no paintings yet. Downloading public-domain paintings waits for your OK.
 
 ## P3 in numbers (GTX 1050 Ti)
 - 60 s real clip indexed in **95 s** (393 s before lazy matting); 24 beats, 177 words.
