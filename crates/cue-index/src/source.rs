@@ -164,17 +164,21 @@ impl Locator for IndexLocator {
 pub struct IndexTracks {
     fps: f64,
     tracks: HashMap<String, Vec<Option<[f32; 4]>>>,
+    /// The picture inside any letterbox bars, normalised `[x, y, w, h]`.
+    content: [f64; 4],
     fingerprint: ContentHash,
 }
 
 impl IndexTracks {
-    /// Every stage-6 anchor and every `prop.*` track of the media.
+    /// Every stage-6 anchor, every `source.text.*` and `prop.*` track of the media, and its
+    /// letterbox content box.
     pub fn load(index_dir: &Path) -> Result<IndexTracks, IndexError> {
         let st = Store::open(index_dir)?;
         let (info, fps) = proxy_info(&st)?;
         let n = crate::stages::shots::frame_count(&info, fps);
         let mut names: Vec<String> = ANCHORS.iter().map(|a| (*a).to_owned()).collect();
-        names.extend(st.anchors()?.into_iter().filter(|a| a.starts_with("prop.")));
+        names.extend(st.anchors()?.into_iter().filter(|a| a.starts_with("prop.") || a.starts_with("source.text.")));
+        let content: [f64; 4] = st.meta_json("content_box")?.unwrap_or([0.0, 0.0, 1.0, 1.0]);
         let mut tracks = HashMap::new();
         let mut h = sha2::Sha256::new();
         use sha2::Digest;
@@ -194,9 +198,12 @@ impl IndexTracks {
             h.update(a.as_bytes());
             tracks.insert(a, v);
         }
+        for x in content {
+            h.update(x.to_le_bytes());
+        }
         let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
         let fingerprint = ContentHash::parse(&hex).map_err(|e| IndexError::Storage(e.to_string()))?;
-        Ok(IndexTracks { fps: fps.as_f64(), tracks, fingerprint })
+        Ok(IndexTracks { fps: fps.as_f64(), tracks, content, fingerprint })
     }
 
     /// The tracked box of an anchor at source time `src_t` (normalised `[x, y, w, h]`, nearest
@@ -242,6 +249,9 @@ impl Tracks for IndexTracks {
 
     fn rect(&self, anchor: &str, src_t: Ticks) -> Option<[f64; 4]> {
         IndexTracks::rect(self, anchor, src_t)
+    }
+    fn content(&self) -> [f64; 4] {
+        self.content
     }
     fn fingerprint(&self) -> ContentHash {
         self.fingerprint.clone()

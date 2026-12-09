@@ -92,7 +92,11 @@ updated: 2026-12-09 · by: Claude (Opus 5.5) · commit: see `git log -1`
 
 ## v1 base primitives (v1-goal.md §2, contracts 1.4.0)
 - 2.1 glyph engine (`cue-core/glyphs.rs`: line/orbit/arc/spine/frame/silhouette/plane, word/glyph units, eased stagger; finishes neon/chrome/puffy/extrude/selection/pill) · 2.2 `view` sub-viewports + surface masks · 2.3 WGSL substrate (`cue-core/plugin.rs`: naga validate + line:col diags + 64×64 dry run, frame/layer stages, matte + depth + audio energy; 21 core shaders in `library/shaders/`) · 2.4 mesh deform bend/curl/wave/bulge · ink-bleed/smear transitions — all smoke-rendered on `ref/clip (1).mp4` (`target/release/cue-smoke`, sheets in `target/v1-smoke/out/`).
-- Gates: `cargo check --workspace` + `cargo clippy --workspace -- -D warnings` clean · `contracts --check` 52 match · `cargo test -p cue-core --lib` 30/30. Next: 2.5 motion lock (headlock, OCR exclusion, transients), 2.6 craft runner, then critic, hands, /reverse, app.
+- Gates: `cargo check --workspace` + `cargo clippy --workspace -- -D warnings` clean · `contracts --check` 52 match · `cargo test -p cue-core --lib` 30/30. 2.5 below.
+
+## v1 motion lock (§2.5, contracts 1.5.0)
+- `Rig::Headlock` (plate pan + eye-line levelling, push owned by the plate, bounded by the picture) · source furniture in stage 6 v5 (`cue-index/furniture.rs`: PP-OCRv5 det → `source.text.<n>`, letterbox `content_box` the plate covers, depth `subject.body` + 6 bands) · stage 8 v2 free zones avoid body/text/bars, zone text wraps + fits · audio transients (`BeatRecord.hits`, `b07.hit|hit(n)|drop`, `BusKind::Transient` → `audio_energy()`); smoke-verified on both clips (`out/sheet-furniture.png`).
+- Gates: workspace clippy `-D warnings` clean · `contracts --check` 52 match · lib tests cue-contracts 25, cue-core 31, cue-index 30, cue-doc 7 green. Next: 2.4 fan/cascade/parallax hands, 2.6 craft runner, critic, hands, /reverse, app.
 
 ## working law
 Small targeted per-crate checks in the foreground (`cargo clippy -p <crate>`, `cargo test -p <crate> --lib`). Never chain slow multi-crate accept runs in one background call; never re-run closed phases.

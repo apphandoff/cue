@@ -246,6 +246,8 @@ pub struct BusEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, specta::Type)]
 #[serde(rename_all = "kebab-case")]
 pub enum BusKind {
+    /// An audio transient of the source (v1 §2.5): shaders ring on it (`audio_energy()`).
+    Transient,
     CaptionIn,
     CaptionOut,
     SceneEnter,

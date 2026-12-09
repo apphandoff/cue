@@ -132,6 +132,9 @@ pub fn events(beats: &[IrBeat], nodes: &[IrNode], transitions: &[IrTransition]) 
     let mut out = Vec::new();
     for b in beats {
         push(&mut out, b.span.start, &b.id, None, BusKind::SceneEnter);
+        for (t, _) in &b.hits {
+            push(&mut out, *t, &b.id, None, BusKind::Transient);
+        }
     }
     for t in transitions {
         out.push(BusEvent { t: t.at, beat: t.to.clone(), node: Some(t.id.clone()), kind: BusKind::Transition });

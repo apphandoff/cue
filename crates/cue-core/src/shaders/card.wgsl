@@ -24,6 +24,7 @@ struct Card {
     back: vec4<f32>,             // back-face rgb (linear), enabled
     screen: vec4<f32>,           // footage zoom, roll (rad), mesh card (0/1), 0
     lrect: vec4<f32>,            // card-local uv of the drawn quad's corners (u0, v0, u1, v1)
+    plate: vec4<f32>,            // source plate pan x, y (scene units), frame aspect, 0
 };
 
 @group(0) @binding(0) var<uniform> card: Card;
@@ -111,9 +112,12 @@ fn matte_at(pos: vec2<f32>) -> f32 {
         return 0.0;
     }
     let ndc = vec2(pos.x / card.misc.x * 2.0 - 1.0, 1.0 - pos.y / card.misc.y * 2.0);
+    // the footage transform undone: scene units, unrolled, un-panned, back to frame uv
+    let asp = max(card.plate.z, 1e-3);
+    let s = vec2(ndc.x * asp, ndc.y) / (2.0 * max(card.screen.x, 1e-3));
     let r = -card.screen.y;
-    let p = vec2(ndc.x * cos(r) - ndc.y * sin(r), ndc.x * sin(r) + ndc.y * cos(r)) / (2.0 * max(card.screen.x, 1e-3));
-    let uv = vec2(p.x + 0.5, 0.5 - p.y);
+    let q = vec2(s.x * cos(r) - s.y * sin(r), s.x * sin(r) + s.y * cos(r)) + card.plate.xy;
+    let uv = vec2(q.x / asp + 0.5, 0.5 - q.y);
     if (any(uv < vec2(0.0)) || any(uv > vec2(1.0))) {
         return 0.0;
     }

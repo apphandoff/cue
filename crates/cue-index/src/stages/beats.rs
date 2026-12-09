@@ -20,8 +20,9 @@ use async_trait::async_trait;
 use cue_contracts::ids::{Anchor, BeatId, WordId};
 use cue_contracts::index::{
     BeatRecord, BeatsHeader, Breath as BreathRec, Busy, Energy, EyesRec, EyesSource, Framing, FreeZone, Headroom,
-    Level, Peak, SecSpan, StageId, SubjectRec, TrackSample, WordRec,
+    Level, Peak, SecSpan, StageId, SubjectRec, TrackSample, Transient, WordRec,
 };
+use cue_contracts::media::CpuFrame;
 use cue_contracts::traits::{IndexError, IndexStage, ProgressSink, StageContext};
 use cue_media::ff;
 
@@ -340,6 +341,73 @@ fn stress(words: &[Word], units: &[Unit], pros: &[ProsodyFrame]) -> Vec<Option<(
         .collect()
 }
 
+/// The audio transients of a media from its 10 ms prosody frames (v1 §2.5): peaks of the
+/// spectral flux (log-magnitude, half-wave rectified) over an adaptive threshold (the local
+/// median over ±0.25 s plus 1.5 × the media's flux deviation), local maxima within ±50 ms,
+/// 80 ms apart at least, and audible (10 dB over the room). Strength is relative to the
+/// media's own 95th-percentile peak. A drop is a strong onset (≥ 0.6) after a held pause
+/// (≥ 0.25 s quiet) or after a build (the RMS rising ≥ 4 dB over the preceding 0.6 s).
+#[must_use]
+pub fn transients(pros: &[ProsodyFrame]) -> Vec<Transient> {
+    let n = pros.len();
+    if n < 20 {
+        return Vec::new();
+    }
+    let flux: Vec<f32> = pros.iter().map(|p| p.flux).collect();
+    let quiet_floor = {
+        let mut v: Vec<f32> = pros.iter().map(|p| db(p.rms)).collect();
+        v.sort_by(f32::total_cmp);
+        v[v.len() / 10]
+    };
+    let med_all = median(flux.clone()).unwrap_or(0.0);
+    let dev = median(flux.iter().map(|f| (f - med_all).abs()).collect()).unwrap_or(0.0).max(1e-4);
+    let mut cands: Vec<(usize, f32)> = Vec::new();
+    for t in 1..n - 1 {
+        let (a, b) = (t.saturating_sub(25), (t + 26).min(n));
+        let local = median(flux[a..b].to_vec()).unwrap_or(0.0);
+        let thr = local + 1.5 * dev * 1.4826;
+        let (w0, w1) = (t.saturating_sub(5), (t + 6).min(n));
+        let is_max = flux[w0..w1].iter().all(|f| *f <= flux[t]);
+        if flux[t] > thr && is_max && db(pros[t].rms.max(pros[(t + 2).min(n - 1)].rms)) > quiet_floor + 10.0 {
+            // within 80 ms of the last one: the stronger of the two stands
+            match cands.last_mut() {
+                Some(last) if t - last.0 < 8 => {
+                    if flux[t] > flux[last.0] {
+                        *last = (t, flux[t] - local);
+                    }
+                }
+                _ => cands.push((t, flux[t] - local)),
+            }
+        }
+    }
+    let mut peaks: Vec<f32> = cands.iter().map(|c| c.1).collect();
+    peaks.sort_by(f32::total_cmp);
+    let p95 = peaks.get((peaks.len() * 95 / 100).min(peaks.len().saturating_sub(1))).copied().unwrap_or(1.0).max(1e-4);
+    cands
+        .into_iter()
+        .map(|(t, v)| {
+            let strength = f64::from((v / p95).clamp(0.0, 1.0));
+            let quiet_before = (t.saturating_sub(25)..t).all(|i| db(pros[i].rms) < quiet_floor + 8.0) && t >= 25;
+            let build = t >= 60 && {
+                let e0 = (t - 60..t - 40).map(|i| db(pros[i].rms)).sum::<f32>() / 20.0;
+                let e1 = (t - 20..t).map(|i| db(pros[i].rms)).sum::<f32>() / 20.0;
+                e1 - e0 >= 4.0
+            };
+            Transient { at: t as f64 / 100.0, strength, drop: strength >= 0.6 && (quiet_before || build) }
+        })
+        .collect()
+}
+
+/// The transients of `[a, b)`: the strongest six, in time order.
+#[must_use]
+pub fn hits_in(all: &[Transient], a: f64, b: f64) -> Vec<Transient> {
+    let mut v: Vec<Transient> = all.iter().filter(|h| h.at >= a && h.at < b).cloned().collect();
+    v.sort_by(|x, y| y.strength.total_cmp(&x.strength));
+    v.truncate(6);
+    v.sort_by(|x, y| x.at.total_cmp(&y.at));
+    v
+}
+
 /// The energy shape of `[a, b)` from the 10 ms RMS.
 fn energy(pros: &[ProsodyFrame], a: f64, b: f64) -> Energy {
     let (i0, i1) = ((a * 100.0) as usize, ((b * 100.0) as usize).min(pros.len()));
@@ -460,6 +528,142 @@ fn framing(face_h: f64) -> Framing {
     }
 }
 
+/// The free zones of frames `f0..=f1` (02 §6): the grid minus the platform UI bands, the body
+/// (the silhouette and depth-body anchors, never the lazily computed matte, so a beat record
+/// never depends on which mattes exist), the hands and the face with air, the source's own text (`source.text.*`,
+/// v1 §2.5) and its letterbox bars; then the three largest rectangles, each with the contrast
+/// of `still` under it. Also returns the hand boxes seen (for the gesture check).
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn free_zones(
+    tracks: &BTreeMap<String, Vec<Option<TrackSample>>>,
+    content: [f64; 4],
+    f0: usize,
+    f1: usize,
+    pw: usize,
+    ph: usize,
+    still: &CpuFrame,
+) -> (Vec<FreeZone>, Vec<[f32; 4]>) {
+    let (gw, gh) = if ph >= pw { (GRID_SHORT, GRID_LONG) } else { (GRID_LONG, GRID_SHORT) };
+    let sample: Vec<usize> = (f0..=f1).step_by(3).collect();
+    let mut free = vec![true; gw * gh];
+    let ui = |x: usize, y: usize| {
+        let (fx, fy) = ((x as f64 + 0.5) / gw as f64, (y as f64 + 0.5) / gh as f64);
+        fy < 0.12 || fy > 0.80 || fx > 0.88
+    };
+    // outside the picture: the letterbox bars
+    let bar = |x: usize, y: usize| {
+        let (fx, fy) = ((x as f64 + 0.5) / gw as f64, (y as f64 + 0.5) / gh as f64);
+        fx < content[0] || fy < content[1] || fx > content[0] + content[2] || fy > content[1] + content[3]
+    };
+    for y in 0..gh {
+        for x in 0..gw {
+            if ui(x, y) || bar(x, y) {
+                free[y * gw + x] = false;
+            }
+        }
+    }
+    let mark = |free: &mut Vec<bool>, r: [f32; 4], grow_x: f64, grow_y: f64| {
+        let x0 = f64::from(r[0]) - grow_x;
+        let y0 = f64::from(r[1]) - grow_y;
+        let x1 = f64::from(r[0] + r[2]) + grow_x;
+        let y1 = f64::from(r[1] + r[3]) + grow_y;
+        for y in 0..gh {
+            for x in 0..gw {
+                let (cx0, cy0) = (x as f64 / gw as f64, y as f64 / gh as f64);
+                let (cx1, cy1) = ((x + 1) as f64 / gw as f64, (y + 1) as f64 / gh as f64);
+                if cx1 > x0 && cx0 < x1 && cy1 > y0 && cy0 < y1 {
+                    free[y * gw + x] = false;
+                }
+            }
+        }
+    };
+    let get = |a: &str, f: usize| tracks.get(a).and_then(|v| v.get(f)).and_then(Option::as_ref).filter(|s| s.conf >= 0.5);
+    let text: Vec<&String> = tracks.keys().filter(|a| a.starts_with("source.text.")).collect();
+    let mut hand_boxes: Vec<[f32; 4]> = Vec::new();
+    for f in &sample {
+        let bands = (1..=super::person::BODY_BANDS).map(|k| format!("subject.body.b{k}"));
+        for body in std::iter::once("subject.silhouette".to_owned()).chain(bands) {
+            if let Some(s) = get(&body, *f) {
+                mark(&mut free, s.rect, 0.0, 0.0);
+            }
+        }
+        for hand in ["subject.hand.l", "subject.hand.r"] {
+            if let Some(s) = get(hand, *f) {
+                mark(&mut free, s.rect, 0.08 * ph as f64 / pw as f64, 0.08);
+                hand_boxes.push(s.rect);
+            }
+        }
+        if let Some(s) = get("subject.face", *f) {
+            mark(&mut free, s.rect, f64::from(s.rect[2]) * 0.125, f64::from(s.rect[3]) * 0.125);
+        }
+        // burned-in text, with a margin of a third of its height
+        for a in &text {
+            if let Some(Some(s)) = tracks.get(*a).and_then(|v| v.get(*f)) {
+                let m = f64::from(s.rect[3]) / 3.0;
+                mark(&mut free, s.rect, m * ph as f64 / pw as f64, m);
+            }
+        }
+    }
+    let mut zones = Vec::new();
+    let mut grid = free.clone();
+    for _ in 0..3 {
+        let Some((x, y, w, h)) = largest_rect(&grid, gw, gh) else { break };
+        let area = (w * h) as f64 / (gw * gh) as f64 * 100.0;
+        if area < 2.0 {
+            break;
+        }
+        for yy in y..y + h {
+            for xx in x..x + w {
+                grid[yy * gw + xx] = false;
+            }
+        }
+        let rect = [x as f64 / gw as f64, y as f64 / gh as f64, w as f64 / gw as f64, h as f64 / gh as f64];
+        let (sw, sh) = (still.desc.w as usize, still.desc.h as usize);
+        let (px0, py0) = ((rect[0] * sw as f64) as usize, (rect[1] * sh as f64) as usize);
+        let (px1, py1) = (((rect[0] + rect[2]) * sw as f64) as usize, ((rect[1] + rect[3]) * sh as f64) as usize);
+        let (mut lum, mut n) = (0.0f64, 0usize);
+        for py in (py0..py1.min(sh)).step_by(2) {
+            for px in (px0..px1.min(sw)).step_by(2) {
+                let [r, g, bl] = vision::rgb_at(still, px, py);
+                lum += f64::from(0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(bl));
+                n += 1;
+            }
+        }
+        let y_bg = if n > 0 { lum / n as f64 } else { 0.5 };
+        zones.push(FreeZone {
+            name: zone_name(rect),
+            area_pct: area,
+            rect,
+            contrast_light: 1.05 / (y_bg + 0.05),
+            contrast_dark: (y_bg + 0.05) / 0.05,
+        });
+    }
+    (zones, hand_boxes)
+}
+
+/// Every track of a media by frame, keyed by anchor.
+pub type TrackMap = BTreeMap<String, Vec<Option<TrackSample>>>;
+
+/// Every track of a media by frame, as stage 8 reads them: the stage-6 anchors, the source's
+/// text and the `prop.*` tracks; and its content box.
+///
+/// # Errors
+/// The store does not read.
+pub fn all_tracks(
+    st: &Store,
+    frames: usize,
+) -> Result<(TrackMap, [f64; 4]), IndexError> {
+    let mut tracks = BTreeMap::new();
+    let extra = st.anchors()?.into_iter().filter(|a| a.starts_with("prop.") || a.starts_with("source.text."));
+    for a in ANCHORS.iter().map(|a| (*a).to_owned()).chain(extra) {
+        let m = track_map(st, &a, frames)?;
+        tracks.insert(a, m);
+    }
+    let content = st.meta_json("content_box")?.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+    Ok((tracks, content))
+}
+
 /// Track samples of an anchor by frame.
 fn track_map(st: &Store, anchor: &str, n: usize) -> Result<Vec<Option<TrackSample>>, IndexError> {
     let mut v = vec![None; n];
@@ -485,6 +689,8 @@ struct Inputs {
     eyes: HashMap<String, (String, String)>,
     /// Stage-6 anchors plus the eyes layer's `prop.*` tracks.
     tracks: BTreeMap<String, Vec<Option<TrackSample>>>,
+    /// The picture inside the letterbox bars (stage 6).
+    content: [f64; 4],
     fps: f64,
     frames: usize,
     pw: usize,
@@ -503,8 +709,8 @@ impl BeatBuild {
     ) -> Result<(Vec<BeatRecord>, Vec<ZoneRow>), IndexError> {
         let fr = |t: f64| ((t * inp.fps).floor().max(0.0) as usize).min(inp.frames.saturating_sub(1));
         let stress = stress(&inp.words, &inp.units, &inp.pros);
+        let all_hits = transients(&inp.pros);
         let mut reader = ff::VideoReader::open(&st.file(PROXY)).map_err(|e| IndexError::Media(e.to_string()))?;
-        let (gw, gh) = if inp.ph >= inp.pw { (GRID_SHORT, GRID_LONG) } else { (GRID_LONG, GRID_SHORT) };
         let mut beats = Vec::with_capacity(segs.len());
         let mut zones_out = Vec::new();
         for (k, sg) in segs.iter().enumerate() {
@@ -599,96 +805,11 @@ impl BeatBuild {
                 None
             };
             // ── free zones ──
-            let sample: Vec<usize> = (f0..=f1).step_by(3).collect();
-            let mut free = vec![true; gw * gh];
-            let ui = |x: usize, y: usize| {
-                let (fx, fy) = ((x as f64 + 0.5) / gw as f64, (y as f64 + 0.5) / gh as f64);
-                fy < 0.12 || fy > 0.80 || fx > 0.88
-            };
-            for y in 0..gh {
-                for x in 0..gw {
-                    if ui(x, y) {
-                        free[y * gw + x] = false;
-                    }
-                }
-            }
-            let mark = |free: &mut Vec<bool>, r: [f32; 4], grow_x: f64, grow_y: f64| {
-                let x0 = f64::from(r[0]) - grow_x;
-                let y0 = f64::from(r[1]) - grow_y;
-                let x1 = f64::from(r[0] + r[2]) + grow_x;
-                let y1 = f64::from(r[1] + r[3]) + grow_y;
-                for y in 0..gh {
-                    for x in 0..gw {
-                        let (cx0, cy0) = (x as f64 / gw as f64, y as f64 / gh as f64);
-                        let (cx1, cy1) = ((x + 1) as f64 / gw as f64, (y + 1) as f64 / gh as f64);
-                        if cx1 > x0 && cx0 < x1 && cy1 > y0 && cy0 < y1 {
-                            free[y * gw + x] = false;
-                        }
-                    }
-                }
-            };
-            let mut hand_boxes: Vec<[f32; 4]> = Vec::new();
-            for f in &sample {
-                // the body: the silhouette anchor (pose landmarks and head, grown), never the
-                // lazily computed matte, so a beat record never depends on which mattes exist
-                if let Some(Some(s)) = inp.tracks["subject.silhouette"].get(*f)
-                    && s.conf >= 0.5
-                {
-                    mark(&mut free, s.rect, 0.0, 0.0);
-                }
-                for hand in ["subject.hand.l", "subject.hand.r"] {
-                    if let Some(Some(s)) = inp.tracks[hand].get(*f)
-                        && s.conf >= 0.5
-                    {
-                        mark(&mut free, s.rect, 0.08 * inp.ph as f64 / inp.pw as f64, 0.08);
-                        hand_boxes.push(s.rect);
-                    }
-                }
-                if let Some(Some(s)) = face.get(*f)
-                    && s.conf >= 0.5
-                {
-                    mark(&mut free, s.rect, f64::from(s.rect[2]) * 0.125, f64::from(s.rect[3]) * 0.125);
-                }
-            }
             // the beat's middle frame, for the background contrast under each zone
             let still = reader
                 .frame_at(cue_contracts::time::Ticks::from_secs_f64(mid))
                 .map_err(|e| IndexError::Media(e.to_string()))?;
-            let mut zones = Vec::new();
-            let mut grid = free.clone();
-            for _ in 0..3 {
-                let Some((x, y, w, h)) = largest_rect(&grid, gw, gh) else { break };
-                let area = (w * h) as f64 / (gw * gh) as f64 * 100.0;
-                if area < 2.0 {
-                    break;
-                }
-                for yy in y..y + h {
-                    for xx in x..x + w {
-                        grid[yy * gw + xx] = false;
-                    }
-                }
-                let rect = [x as f64 / gw as f64, y as f64 / gh as f64, w as f64 / gw as f64, h as f64 / gh as f64];
-                let (sw, sh) = (still.desc.w as usize, still.desc.h as usize);
-                let (px0, py0) = ((rect[0] * sw as f64) as usize, (rect[1] * sh as f64) as usize);
-                let (px1, py1) =
-                    (((rect[0] + rect[2]) * sw as f64) as usize, ((rect[1] + rect[3]) * sh as f64) as usize);
-                let (mut lum, mut n) = (0.0f64, 0usize);
-                for py in (py0..py1.min(sh)).step_by(2) {
-                    for px in (px0..px1.min(sw)).step_by(2) {
-                        let [r, g, bl] = vision::rgb_at(&still, px, py);
-                        lum += f64::from(0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(bl));
-                        n += 1;
-                    }
-                }
-                let y_bg = if n > 0 { lum / n as f64 } else { 0.5 };
-                zones.push(FreeZone {
-                    name: zone_name(rect),
-                    area_pct: area,
-                    rect,
-                    contrast_light: 1.05 / (y_bg + 0.05),
-                    contrast_dark: (y_bg + 0.05) / 0.05,
-                });
-            }
+            let (zones, hand_boxes) = free_zones(&inp.tracks, inp.content, f0, f1, inp.pw, inp.ph, &still);
             // ── busy, headroom ──
             let sh = inp.shots.get(shot);
             let bg = sh.map_or(0.5, |s| s.bg_busy);
@@ -740,7 +861,7 @@ impl BeatBuild {
                         hx1 > z.rect[0] && hx0 < z.rect[0] + z.rect[2] && hy1 > z.rect[1] && hy0 < z.rect[1] + z.rect[3]
                     })
                     .count();
-                if crossing * 5 > sample.len() {
+                if crossing * 5 > (f0..=f1).step_by(3).count() {
                     parts.push((-0.1, format!("hands cross {}", z.name)));
                 }
             }
@@ -798,6 +919,7 @@ impl BeatBuild {
                 eyes,
                 matte_unstable,
                 anchors,
+                hits: hits_in(&all_hits, a, b),
             });
             progress.progress(StageId::BeatBuild, 10.0 + 85.0 * (k + 1) as f64 / segs.len().max(1) as f64);
             check(progress)?;
@@ -824,11 +946,7 @@ impl IndexStage for BeatBuild {
         let mut st = store(ctx)?;
         let (info, fps) = proxy_info(&st)?;
         let frames = frame_count(&info, fps);
-        let mut tracks = BTreeMap::new();
-        for a in ANCHORS.iter().map(|a| (*a).to_owned()).chain(st.anchors()?.into_iter().filter(|a| a.starts_with("prop."))) {
-            let m = track_map(&st, &a, frames)?;
-            tracks.insert(a, m);
-        }
+        let (tracks, content) = all_tracks(&st, frames)?;
         let inp = Inputs {
             words: st.words()?,
             units: st.units()?,
@@ -838,6 +956,7 @@ impl IndexStage for BeatBuild {
             motion: st.motion()?,
             eyes: st.eyes()?.into_iter().map(|(b, s, t, _)| (b, (s, t))).collect(),
             tracks,
+            content,
             fps: fps.as_f64(),
             frames,
             pw: info.width as usize,
@@ -920,6 +1039,21 @@ mod tests {
         assert_eq!(largest_rect(&g, gw, gh), Some((2, 1, 4, 3)));
         assert_eq!(zone_name([0.6, 0.1, 0.3, 0.2]), "top-right");
         assert_eq!(zone_name([0.05, 0.7, 0.9, 0.15]), "lower-third");
+    }
+
+    #[test]
+    fn a_clap_after_a_pause_is_a_drop() {
+        let quiet = ProsodyFrame { f0: 0.0, rms: 0.0005, flux: 0.01, voiced: false };
+        let talk = |k: usize| ProsodyFrame { f0: 120.0, rms: 0.05, flux: 0.02 + 0.005 * (k % 3) as f32, voiced: true };
+        let mut p: Vec<ProsodyFrame> = (0..100).map(talk).collect();
+        p.extend(std::iter::repeat_n(quiet, 40));
+        p.push(ProsodyFrame { f0: 0.0, rms: 0.3, flux: 0.9, voiced: false });
+        p.extend((0..60).map(talk));
+        let h = transients(&p);
+        let clap = h.iter().find(|t| (t.at - 1.40).abs() < 0.015).expect("the clap");
+        assert!(clap.drop && clap.strength > 0.9, "{h:?}");
+        assert!(h.iter().all(|t| t.at < 1.0 || (t.at - 1.40).abs() < 0.015 || t.at > 1.45), "{h:?}");
+        assert_eq!(hits_in(&h, 1.3, 1.5).len(), 1);
     }
 
     #[test]

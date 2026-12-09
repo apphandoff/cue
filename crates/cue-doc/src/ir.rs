@@ -471,6 +471,9 @@ pub struct IrBeat {
     pub src: Span,
     pub archetype: Option<String>,
     pub camera: IrCamera,
+    /// The beat's audio transients in output time, with their strength (v1 §2.5).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hits: Vec<(Ticks, f32)>,
 }
 
 /// The whole IR.

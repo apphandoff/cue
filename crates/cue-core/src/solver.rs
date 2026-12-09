@@ -22,6 +22,11 @@ pub trait Tracks {
     fn rect(&self, _anchor: &str, _src_t: Ticks) -> Option<[f64; 4]> {
         None
     }
+    /// The picture inside the source's letterbox bars, normalised `[x, y, w, h]`: the engine
+    /// fills the frame with it and never reframes past it (v1 §2.5).
+    fn content(&self) -> [f64; 4] {
+        [0.0, 0.0, 1.0, 1.0]
+    }
 }
 
 /// No tracking data: anchors fall back to their zone or the frame centre.
@@ -164,7 +169,9 @@ impl Solver<'_> {
     fn anchor_pos(&self, n: &IrNode, t: Ticks, beat: Option<&IrBeat>, tracks: &dyn Tracks) -> [f64; 2] {
         let Some(a) = &n.anchor else { return [0.0, 0.0] };
         if let Some(z) = a.zone {
-            return to_scene([z[0] + z[2] / 2.0, z[1] + z[3] / 2.0], self.aspect);
+            // a free zone is measured on the source: it sits where the plate at rest puts it
+            // (inside a letterbox's cover), and holds still while a rig reframes
+            return plate_point(self.rest_plate(tracks), to_scene([z[0] + z[2] / 2.0, z[1] + z[3] / 2.0], self.aspect));
         }
         let name = a.name.as_str();
         if name == "frame.center" {
@@ -172,7 +179,91 @@ impl Solver<'_> {
         }
         // lag: the follower reads the track `lag` seconds late (a critically damped follow)
         let src_t = beat.map_or(t, |b| b.src.start + (t - b.span.start)) - Ticks::from_secs_f64(n.lag);
-        tracks.at(name, src_t).map_or([0.0, 0.0], |uv| to_scene(uv, self.aspect))
+        let p = tracks.at(name, src_t).map_or([0.0, 0.0], |uv| to_scene(uv, self.aspect));
+        // a reframed shot carries what was tracked on it
+        match beat {
+            Some(b) => plate_point(self.plate(b, t, tracks), p),
+            None => plate_point(self.rest_plate(tracks), p),
+        }
+    }
+
+    /// The plate at rest: the source's content box (inside any letterbox bars) centred and
+    /// scaled to cover the frame.
+    #[must_use]
+    pub fn rest_plate(&self, tracks: &dyn Tracks) -> [f64; 4] {
+        let [cx, cy, cw, ch] = tracks.content();
+        let (cw, ch) = (cw.clamp(0.2, 1.0), ch.clamp(0.2, 1.0));
+        let c = to_scene([cx + cw / 2.0, cy + ch / 2.0], self.aspect);
+        [c[0], c[1], 0.0, (1.0 / cw).max(1.0 / ch)]
+    }
+
+    /// How a beat's camera reframes the source plate at `t`: pan x, pan y (scene units, the
+    /// plate point that lands on the frame centre), roll (degrees) and scale. At rest the
+    /// content box covers the frame; a follow or a headlock pans and turns inside it.
+    #[must_use]
+    pub fn plate(&self, b: &IrBeat, t: Ticks, tracks: &dyn Tracks) -> [f64; 4] {
+        let rest = self.rest_plate(tracks);
+        let [ox, oy, _, scale] = rest;
+        let Some(cam) = &b.camera.authored else { return rest };
+        let src = |t: Ticks| b.src.start + (t - b.span.start);
+        let at = |a: &str, st: Ticks| tracks.at(a, st).map(|uv| to_scene(uv, self.aspect));
+        let (dolly, [px, py], roll) = match &cam.rig {
+            Rig::Follow { anchor, lag, stiffness } => {
+                // an operator keeping the anchor framed: late, and only part of the way
+                let Some(a) = at(anchor.as_str(), src(t) - Ticks::from_secs_f64(*lag)) else { return rest };
+                let k = (stiffness / 240.0).clamp(0.2, 0.9);
+                (FOLLOW_PUSH, [ox + (a[0] - ox) * k, oy + (a[1] - oy) * k], 0.0)
+            }
+            Rig::Headlock { anchor, amount } => {
+                let (Some(a), Some(a0)) = (at(anchor.as_str(), src(t)), at(anchor.as_str(), b.src.start)) else {
+                    return rest;
+                };
+                // level: the eye line's turn since the beat began, undone
+                let eye_angle = |st: Ticks| {
+                    let (l, r) = (at("subject.eye.l", st)?, at("subject.eye.r", st)?);
+                    Some((r[1] - l[1]).atan2(r[0] - l[0]).to_degrees())
+                };
+                let roll = match (eye_angle(src(t)), eye_angle(b.src.start)) {
+                    (Some(e), Some(e0)) => -((e - e0 + 540.0).rem_euclid(360.0) - 180.0).clamp(-HEADLOCK_ROLL, HEADLOCK_ROLL),
+                    _ => 0.0,
+                };
+                // the plate point under the frame centre that puts the anchor back where it
+                // sat at rest when the beat began
+                let (s, c) = (-roll).to_radians().sin_cos();
+                let d0 = [a0[0] - ox, a0[1] - oy];
+                let r0 = [d0[0] * c - d0[1] * s, d0[0] * s + d0[1] * c];
+                (*amount, [a[0] - r0[0], a[1] - r0[1]], roll)
+            }
+            _ => return rest,
+        };
+        // never past the picture (no frame edge, no letterbox bar may show): the turned
+        // frame's bounding box, in plate units, must sit inside the content box; the roll
+        // takes its share first (capped to what fits) and the pan gets the rest
+        let m = scale / (1.0 - dolly).max(0.2);
+        // the push is the plate's: it magnifies the footage and its tracks only
+        let [_, _, cw, ch] = tracks.content();
+        let (hx, hy) = (cw.clamp(0.2, 1.0) * self.aspect / 2.0, ch.clamp(0.2, 1.0) / 2.0);
+        let bound = |r: f64| {
+            let (s, c) = r.abs().to_radians().sin_cos();
+            ((self.aspect / 2.0 * c + 0.5 * s) / m, (self.aspect / 2.0 * s + 0.5 * c) / m)
+        };
+        let fits = |r: f64| {
+            let (bx, by) = bound(r);
+            bx <= hx * 0.985 && by <= hy * 0.985
+        };
+        let mut roll = roll;
+        for _ in 0..12 {
+            if fits(roll) {
+                break;
+            }
+            roll *= 0.7;
+        }
+        if !fits(roll) {
+            roll = 0.0;
+        }
+        let (bx, by) = bound(roll);
+        let (mx, my) = ((hx - bx).max(0.0), (hy - by).max(0.0));
+        [ox + (px - ox).clamp(-mx, mx), oy + (py - oy).clamp(-my, my), roll, m]
     }
 
     /// Evaluate a node at output time `t`.
@@ -368,6 +459,24 @@ pub struct CameraState {
     pub aperture: f64,
     /// Angular speed in degrees/s (motion-modulated aberration, motion blur).
     pub angular_speed: f64,
+    /// The source plate's reframe (follow, headlock): pan x, pan y (scene units) and roll
+    /// (degrees). It moves the footage, the subject and their matte and depth, and every
+    /// tracked anchor with them, never the screen-fixed graphics.
+    pub plate: [f64; 4],
+}
+
+/// The push a follow rig takes for its crop room.
+const FOLLOW_PUSH: f64 = 0.08;
+/// The most a headlock levels the head, degrees.
+const HEADLOCK_ROLL: f64 = 8.0;
+
+/// Where a point on the source plate lands after the plate's reframe (`plate` = pan x, pan y,
+/// roll degrees, scale).
+#[must_use]
+pub fn plate_point(plate: [f64; 4], p: [f64; 2]) -> [f64; 2] {
+    let (s, c) = plate[2].to_radians().sin_cos();
+    let (x, y) = (p[0] - plate[0], p[1] - plate[1]);
+    [(x * c - y * s) * plate[3], (x * s + y * c) * plate[3]]
 }
 
 impl Default for CameraState {
@@ -383,6 +492,7 @@ impl Default for CameraState {
             focus_z: None,
             aperture: 0.0,
             angular_speed: 0.0,
+            plate: [0.0, 0.0, 0.0, 1.0],
         }
     }
 }
@@ -391,9 +501,16 @@ impl Solver<'_> {
     /// Evaluate a beat's camera at `t`, including mandatory ambient drift (01 §4), with its
     /// angular speed from a symmetric difference over ±1/120 s (motion-modulated optics).
     #[must_use]
-    pub fn camera(&self, b: &IrBeat, t: Ticks, z_of: &dyn Fn(&str) -> Option<f64>) -> CameraState {
+    pub fn camera(
+        &self,
+        b: &IrBeat,
+        t: Ticks,
+        z_of: &dyn Fn(&str) -> Option<f64>,
+        tracks: &dyn Tracks,
+    ) -> CameraState {
         const DT: i64 = 2000; // 1/120 s in ticks
         let mut c = self.camera_at(b, t, z_of);
+        c.plate = self.plate(b, t, tracks);
         let a = self.camera_at(b, Ticks(t.0 - DT), z_of);
         let z = self.camera_at(b, Ticks(t.0 + DT), z_of);
         let d = [z.rx - a.rx, z.ry - a.ry, z.rz - a.rz];
@@ -463,9 +580,10 @@ impl Solver<'_> {
                     }
                 }
                 Rig::Topdown { .. } => c.rx = -90.0,
-                Rig::Follow { anchor, .. } => {
-                    let _ = anchor; // follow targets are applied by the scene stage with the tracks
-                }
+                // the reframe is the plate's alone (`Solver::plate`, from the tracks), its push
+                // included: the footage and what is tracked on it move, the screen-fixed
+                // graphics never do
+                Rig::Follow { .. } | Rig::Headlock { .. } => {}
             }
         }
         if let Drift::Breath = b.camera.drift {
@@ -481,6 +599,14 @@ impl Solver<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plate_point_round_trips_pan_and_roll() {
+        let p = plate_point([0.1, -0.05, 90.0, 2.0], [0.3, 0.2]);
+        // pan first, then a quarter turn counter-clockwise, then the scale
+        assert!((p[0] + 0.5).abs() < 1e-12 && (p[1] - 0.4).abs() < 1e-12, "{p:?}");
+        assert_eq!(plate_point([0.0, 0.0, 0.0, 1.0], [0.4, -0.1]), [0.4, -0.1]);
+    }
 
     #[test]
     fn parallax_ratios_match_the_spec() {

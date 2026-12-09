@@ -1687,7 +1687,9 @@ pub fn resolve(
                     }
                     _ => None,
                 };
-                if let cue_contracts::doc::node::Rig::Follow { anchor, .. } = &c.rig {
+                if let cue_contracts::doc::node::Rig::Follow { anchor, .. }
+                | cue_contracts::doc::node::Rig::Headlock { anchor, .. } = &c.rig
+                {
                     let _ = r.anchor(id, &seg.beat, anchor);
                 }
                 if let cue_contracts::doc::node::Rig::Rack { from, to } = &c.rig {
@@ -1709,6 +1711,7 @@ pub fn resolve(
             src: Span { start: seg.src_start, end: seg.src_end },
             archetype: docb.and_then(|b| b.archetype.as_ref().map(ToString::to_string)),
             camera: IrCamera { authored: cam, ease, drift, span, seed: seed(seg.beat.as_str(), "camera.drift") },
+            hits: r.cut.hits(&seg.beat),
         });
     }
     let _ = doc_beats;

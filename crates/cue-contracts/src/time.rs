@@ -235,6 +235,12 @@ pub enum BeatPoint {
         n: u32,
         at: WordPoint,
     },
+    /// An audio transient of the beat (v1 §2.5): `b07.hit` is the strongest, `b07.hit(n)` the
+    /// n-th in time (1-based, `n` = 0 is the strongest).
+    Hit { n: u32 },
+    /// The beat's drop: its strongest onset after a build or out of a pause, else its
+    /// strongest transient.
+    Drop,
 }
 
 /// A signed offset.
@@ -304,6 +310,16 @@ impl TimeRef {
             None | Some("start") => BeatPoint::Start,
             Some("end") => BeatPoint::End,
             Some("peak") => BeatPoint::Peak,
+            Some("hit") => BeatPoint::Hit { n: 0 },
+            Some("drop") => BeatPoint::Drop,
+            Some(w) if w.starts_with("hit(") && w.ends_with(')') => {
+                let n: u32 =
+                    w[4..w.len() - 1].parse().map_err(|_| TimeError::new(s, "hit(n) takes a positive integer"))?;
+                if n == 0 {
+                    return Err(TimeError::new(s, "hits are counted from 1 (`hit` alone is the strongest)"));
+                }
+                BeatPoint::Hit { n }
+            }
             Some(w) if w.starts_with("word(") && w.ends_with(')') => {
                 let n: u32 =
                     w[5..w.len() - 1].parse().map_err(|_| TimeError::new(s, "word(n) takes a positive integer"))?;
@@ -321,7 +337,10 @@ impl TimeRef {
                 BeatPoint::Word { n, at }
             }
             Some(_) => {
-                return Err(TimeError::new(s, "a beat point is start, end, peak or word(n)[.stress|.start|.end]"));
+                return Err(TimeError::new(
+                    s,
+                    "a beat point is start, end, peak, hit, hit(n), drop or word(n)[.stress|.start|.end]",
+                ));
             }
         };
         if segs.next().is_some() {
@@ -374,6 +393,10 @@ pub trait BeatClock {
     fn beat_end(&self, beat: &BeatId) -> Option<Ticks>;
     fn beat_peak(&self, beat: &BeatId) -> Option<Ticks>;
     fn word(&self, beat: &BeatId, n: u32, at: WordPoint) -> Option<Ticks>;
+    /// An audio transient of the beat (`n` = 0: the strongest; else the n-th in time).
+    fn hit(&self, beat: &BeatId, n: u32) -> Option<Ticks>;
+    /// The beat's drop.
+    fn beat_drop(&self, beat: &BeatId) -> Option<Ticks>;
 }
 
 impl BeatTime {
@@ -384,6 +407,8 @@ impl BeatTime {
             BeatPoint::End => clock.beat_end(&self.beat)?,
             BeatPoint::Peak => clock.beat_peak(&self.beat)?,
             BeatPoint::Word { n, at } => clock.word(&self.beat, n, at)?,
+            BeatPoint::Hit { n } => clock.hit(&self.beat, n)?,
+            BeatPoint::Drop => clock.beat_drop(&self.beat)?,
         };
         Some(self.offsets.iter().fold(base, |t, o| {
             let d = o.dur.ticks(fps);

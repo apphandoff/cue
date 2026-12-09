@@ -5,6 +5,26 @@ change set: bump `cue-contracts`'s version, regenerate this folder (`cargo xtask
 update the golden fixtures, update every dependent crate, re-run every affected acceptance suite,
 and record it here and in `STATE.md`.
 
+## 1.5.0 — amendment: motion lock (headlock, source furniture, audio transients)
+
+- `Rig::Headlock` (`camera rig="headlock" anchor= amount=`): the plate pans and levels so the
+  anchor (default `subject.head`) holds where it sat when the beat began; the push is the
+  plate's, so screen-fixed graphics never move with it.
+- `BeatRecord.hits: [Transient {at, strength, drop}]`: the beat's audio onsets (spectral-flux
+  peaks over an adaptive threshold), a drop being a strong onset after a build or a held pause.
+  The compact form gains `hits "3.60!"`.
+- `BeatPoint` gains `hit` (the strongest), `hit(n)` (the n-th in time) and `drop`
+  (`at="b07.hit"`); `BeatClock` gains `hit` and `beat_drop`.
+- `BusKind::Transient`: each source transient is on the event bus; shaders ring on it
+  (`audio_energy()`).
+- Index (not a schema): stage 6 writes `source.text.<n>` tracks (burned-in text, PP-OCRv5
+  detector), the `content_box` meta (the picture inside letterbox bars) and `subject.body`
+  (+ six bands) from depth; stage 8's free zones keep clear of all three.
+- Why: v1 §2.5 — overlays must never land on the source's own text, never reveal a letterbox
+  bar, and snap hits to the audio frame.
+- Affected: `index.rs`, `time.rs`, `media.rs`, `doc/node.rs`, generated `schema/` and `ts/`.
+  Suites re-run: fast per-crate checks and real-pixel smoke renders on both clips.
+
 ## 1.4.0 — amendment: the v1 visual substrate (surface stack, views, glyph paths, shader fx)
 
 - `NodeKind::View` (`view "<id>" of="<anchor>" zoom= radius= border= border-width=`): a live,

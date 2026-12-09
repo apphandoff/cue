@@ -147,6 +147,7 @@ pub fn beat(
         eyes: None,
         matte_unstable: vec![],
         anchors: anchors.iter().map(|a| Anchor::parse(a).unwrap()).collect(),
+        hits: vec![],
     }
 }
 

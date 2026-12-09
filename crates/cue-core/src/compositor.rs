@@ -133,7 +133,7 @@ const USTRIDE: u64 = 512;
 struct CardU {
     clip: [[f32; 4]; 4],
     world: [[f32; 4]; 4],
-    v: [[f32; 4]; 20],
+    v: [[f32; 4]; 21],
 }
 
 /// One vertex of a deformed card (`vs_mesh`): clip position, card-local uv, world position with
@@ -1158,9 +1158,13 @@ impl Engine {
         let solver = Solver { lib: &lib, aspect };
         let beat: Option<&IrBeat> = ir.beats.iter().find(|b| b.span.contains(t)).or(ir.beats.last());
         let z_of = |id: &str| ir.walk().into_iter().find(|n| n.id.as_str() == id).map(|n| n.z);
-        let cam = beat.map_or_else(CameraState::default, |b| solver.camera(b, t, &z_of));
-        let cam_open = beat.map_or_else(CameraState::default, |b| solver.camera(b, Ticks(t.0 - tpf / 4), &z_of));
-        let cam_close = beat.map_or_else(CameraState::default, |b| solver.camera(b, Ticks(t.0 + tpf / 4), &z_of));
+        let cam = beat.map_or_else(CameraState::default, |b| solver.camera(b, t, &z_of, tracks));
+        let cam_open =
+            beat.map_or_else(CameraState::default, |b| solver.camera(b, Ticks(t.0 - tpf / 4), &z_of, tracks));
+        let cam_close =
+            beat.map_or_else(CameraState::default, |b| solver.camera(b, Ticks(t.0 + tpf / 4), &z_of, tracks));
+        // the source plate's roll: the camera's own plus a headlock's levelling
+        let plate_roll = cam.rz + cam.plate[2];
         let mut warnings = Vec::new();
 
         // ── collect cards ────────────────────────────────────────────────────────────────
@@ -1174,7 +1178,8 @@ impl Engine {
         let has_plate = beat_nodes.iter().any(|n| matches!(n.kind, IrKind::Plate { .. }) && n.span.contains(t));
         let has_matte = beat_nodes.iter().any(|n| matches!(n.kind, IrKind::Matte { .. }));
         let behind = beat_nodes.iter().any(|n| n.side == Some(Side::Behind) && n.span.contains(t));
-        let zoom = 1.0 / (1.0 - cam.dolly).max(0.2);
+        // the footage's magnification: the camera's push times the plate's cover of the frame
+        let zoom = cam.plate[3] / (1.0 - cam.dolly).max(0.2);
         let palette = |n: &str| ir.palette.get(n).copied();
         let source = ir.audio.iter().find(|a| a.id.is_none()).map(|a| a.media.clone());
         let src_t = beat.map_or(t, |b| b.src.start + (t - b.span.start));
@@ -1184,12 +1189,15 @@ impl Engine {
         let beat_progress = beat.map_or(0.0, |b| {
             ((t.0 - b.span.start.0) as f64 / (b.span.end.0 - b.span.start.0).max(1) as f64).clamp(0.0, 1.0)
         }) as f32;
-        // audio energy: every hit rings and decays (a 0.22 s release)
+        // audio energy: every hit and every transient of the source's audio rings and decays
+        // (a 0.22 s release), a transient as loud as it was
+        let ring = |at: Ticks| (-(t.0 - at.0) as f64 / tpf as f64 / (0.22 * ir.fps.as_f64())).exp();
         let energy = ir
             .events
             .iter()
             .filter(|e| matches!(e.kind, BusKind::Hit) && e.t.0 <= t.0)
-            .map(|e| (-(t.0 - e.t.0) as f64 / tpf as f64 / (0.22 * ir.fps.as_f64())).exp())
+            .map(|e| ring(e.t))
+            .chain(ir.beats.iter().flat_map(|b| &b.hits).filter(|h| h.0.0 <= t.0).map(|h| ring(h.0) * f64::from(h.1)))
             .fold(0.0, f64::max) as f32;
 
         // footage: the base frame unless a plate replaces the background
@@ -1200,7 +1208,7 @@ impl Engine {
         if let (Some(m), false) = (&source, has_plate)
             && let Some(i) = self.footage_temp(media, m, src_t, &mut temps, &mut seen, &mut conv, &mut fbufs)
         {
-            draws.push(footage_card(Tex::Temp(i), zoom, cam.rz, None, f64::NEG_INFINITY));
+            draws.push(footage_card(Tex::Temp(i), zoom, plate_roll, None, f64::NEG_INFINITY));
         }
         // the matted subject: explicit matte nodes, or implicit when text sits behind
         let mut subject_needed = behind && !has_matte;
@@ -1237,7 +1245,7 @@ impl Engine {
                 let mat = n.material.as_ref().map(|x| x.1.clone());
                 let foot = self.footage_temp(media, m, src_t, &mut temps, &mut seen, &mut conv, &mut fbufs);
                 if let Some((c, mi)) = foot.and_then(|fi| {
-                    self.subject(media, m, src_t, fi, zoom, cam.rz, mat, n.z, &mut temps, &mut conv, &mut fbufs)
+                    self.subject(media, m, src_t, fi, zoom, plate_roll, mat, n.z, &mut temps, &mut conv, &mut fbufs)
                 }) {
                     draws.push(c);
                     frame_matte = Some(mi);
@@ -1249,7 +1257,7 @@ impl Engine {
             && let Some(m) = &source
             && let Some(fi) = self.footage_temp(media, m, src_t, &mut temps, &mut seen, &mut conv, &mut fbufs)
             && let Some((c, mi)) =
-                self.subject(media, m, src_t, fi, zoom, cam.rz, None, 0.0, &mut temps, &mut conv, &mut fbufs)
+                self.subject(media, m, src_t, fi, zoom, plate_roll, None, 0.0, &mut temps, &mut conv, &mut fbufs)
         {
             draws.push(c);
             frame_matte = Some(mi);
@@ -1259,7 +1267,7 @@ impl Engine {
             && let Some(m) = &source
             && let Some(fi) = self.footage_temp(media, m, src_t, &mut temps, &mut seen, &mut conv, &mut fbufs)
             && let Some((_, mi)) =
-                self.subject(media, m, src_t, fi, zoom, cam.rz, None, 0.0, &mut temps, &mut conv, &mut fbufs)
+                self.subject(media, m, src_t, fi, zoom, plate_roll, None, 0.0, &mut temps, &mut conv, &mut fbufs)
         {
             frame_matte = Some(mi);
         }
@@ -1571,14 +1579,16 @@ impl Engine {
                     }
                     let width = f64::from(line.width) * k;
                     let line_h = f64::from(rh) * k;
+                    let on_plate = |p: [f64; 2]| crate::solver::plate_point(cam.plate, p);
                     let scene_rect = |r: [f64; 4]| {
-                        let c = crate::solver::to_scene([r[0] + r[2] / 2.0, r[1] + r[3] / 2.0], aspect);
+                        let c = on_plate(crate::solver::to_scene([r[0] + r[2] / 2.0, r[1] + r[3] / 2.0], aspect));
                         [c[0], c[1], r[2] * aspect, r[3]]
                     };
                     let around = g.around.as_ref().and_then(|a| a.zone.or_else(|| tracks.rect(a.name.as_str(), src_t))).map(scene_rect);
                     let shoulders = match (tracks.at("subject.shoulder.l", src_t), tracks.at("subject.shoulder.r", src_t)) {
                         (Some(a), Some(b)) => {
-                            let (a, b) = (crate::solver::to_scene(a, aspect), crate::solver::to_scene(b, aspect));
+                            let (a, b) =
+                                (on_plate(crate::solver::to_scene(a, aspect)), on_plate(crate::solver::to_scene(b, aspect)));
                             Some(if a[0] <= b[0] { (a, b) } else { (b, a) })
                         }
                         _ => None,
@@ -1746,7 +1756,15 @@ impl Engine {
                     // never jump while an in/out preset animates the scale (07 §3 clamping)
                     let rest = n.scale.max(0.05);
                     let safe_w = aspect * SAFE_W;
-                    let max_w = (safe_w / rest * f64::from(h)) as f32;
+                    // a block set in a free zone wraps to the zone and shrinks to fit it (its
+                    // longest word, its lines), never below 70 % of its size: the zone is the
+                    // space the index found clear of the body and the source's own text
+                    let zone = n.anchor.as_ref().and_then(|a| a.zone).map(|z| {
+                        let s = solver.rest_plate(tracks)[3];
+                        [(z[2] * aspect * s).min(safe_w), z[3] * s]
+                    });
+                    let wrap_w = zone.map_or(safe_w, |z| z[0]);
+                    let max_w = (wrap_w / rest * f64::from(h)) as f32;
                     let max_lines = if matches!(n.side, Some(Side::Behind)) { 2 } else { 3 };
                     let acc = accent.as_ref().map(|a| tb::Accent {
                         font: &a.font,
@@ -1774,7 +1792,11 @@ impl Engine {
                         fallbacks,
                         accent.as_ref().map(|a| (&a.font, a.scale))
                     );
-                    let k = 1.0 / f64::from(h);
+                    let fit = zone.map_or(1.0, |z| {
+                        let (bw, bh) = (f64::from(block.w) / f64::from(h) * rest, f64::from(block.h) / f64::from(h) * rest);
+                        (z[0] / bw.max(1e-6)).min(z[1] / bh.max(1e-6)).clamp(0.7, 1.0)
+                    });
+                    let k = fit / f64::from(h);
                     let mut card = |part: Part, layer: raster::TextLayer, tag: &str| {
                         let ck = ContentHash::of(format!("{key}|{tag}").as_bytes());
                         let b = &block;
@@ -2133,6 +2155,7 @@ impl Engine {
                 footage: [1.0, 0.0, 0.0, 0.0],
                 layer: [1.0, fx.compiled.pad, input, if fx.compiled.own_amount { 1.0 } else { 0.0 }],
                 rect: [u0 as f32, v0 as f32, u1 as f32, v1 as f32],
+                plate: [0.0, 0.0, 1.0, 0.0],
                 params: fx.params,
             };
             let lt = self.pool.lease(
@@ -2263,12 +2286,13 @@ impl Engine {
                     res: [w as f32, h as f32, p.amount, p.region],
                     footage: [
                         zoom as f32,
-                        cam.rz.to_radians() as f32,
+                        plate_roll.to_radians() as f32,
                         if frame_matte.is_some() { 1.0 } else { 0.0 },
                         if frame_depth.is_some() { 1.0 } else { 0.0 },
                     ],
                     layer: [0.0, 0.0, 2.0, if p.compiled.own_amount { 1.0 } else { 0.0 }],
                     rect: [0.0, 0.0, 1.0, 1.0],
+                    plate: [cam.plate[0] as f32, cam.plate[1] as f32, aspect as f32, 0.0],
                     params: p.params,
                 };
                 let off = slot * USTRIDE;
@@ -3035,11 +3059,13 @@ fn project(
     for (i, c) in corners.iter().enumerate() {
         let c = [c[0] * (1.0 + 2.0 * grow[0]), c[1] * (1.0 + 2.0 * grow[1])];
         if let Some((zoom, roll)) = d.screen {
-            // footage fills the frame (a push on a talking head is a zoom into the footage)
+            // footage fills the frame (a push on a talking head is a zoom into the footage),
+            // reframed by the plate's pan and turned by its roll, in scene units so the turn
+            // stays rigid on any aspect
             let (s, co) = roll.to_radians().sin_cos();
-            let x = c[0] * 2.0 * zoom;
-            let y = c[1] * 2.0 * zoom;
-            let (nx, ny) = (x * co - y * s, x * s + y * co);
+            let (sx, sy) = (c[0] * aspect - cam.plate[0], c[1] - cam.plate[1]);
+            let (rx, ry) = (sx * co - sy * s, sx * s + sy * co);
+            let (nx, ny) = (rx * 2.0 * zoom / aspect, ry * 2.0 * zoom);
             clip[i] = [nx as f32, ny as f32, 0.5, 1.0];
             world[i] = [(c[0] * aspect) as f32, c[1] as f32, d.center[2] as f32, 1.0];
             px[i] = [(nx + 1.0) * 0.5 * f64::from(w), (1.0 - ny) * 0.5 * f64::from(h)];
@@ -3245,7 +3271,7 @@ fn card_uniform(d: &CardDraw, cam: &CameraState, aspect: f64, w: u32, h: u32, ha
         [0.0; 2]
     };
     let (clip, world, _, _) = project(d, cam, aspect, w, h, grow)?;
-    let mut v = [[0.0f32; 4]; 20];
+    let mut v = [[0.0f32; 4]; 21];
     let [tu0, tv0, tu1, tv1] = d.surf.uv.unwrap_or([0.0, 0.0, 1.0, 1.0]);
     v[0] = [
         (tu0 - grow[0] * (tu1 - tu0)) as f32,
@@ -3319,8 +3345,14 @@ fn card_uniform(d: &CardDraw, cam: &CameraState, aspect: f64, w: u32, h: u32, ha
     ];
     v[16] = d.surf.border.map_or([0.0; 4], |c| [c[0], c[1], c[2], 1.0]);
     v[17] = d.surf.back.map_or([0.0; 4], |c| [c[0], c[1], c[2], 1.0]);
-    let zoom = 1.0 / (1.0 - cam.dolly).max(0.2);
-    v[18] = [zoom as f32, cam.rz.to_radians() as f32, if d.surf.deform.is_some() { 1.0 } else { 0.0 }, 0.0];
+    let zoom = cam.plate[3] / (1.0 - cam.dolly).max(0.2);
+    v[18] = [
+        zoom as f32,
+        (cam.rz + cam.plate[2]).to_radians() as f32,
+        if d.surf.deform.is_some() { 1.0 } else { 0.0 },
+        0.0,
+    ];
+    v[20] = [cam.plate[0] as f32, cam.plate[1] as f32, aspect as f32, 0.0];
     v[19] = [-grow[0] as f32, -grow[1] as f32, (1.0 + grow[0]) as f32, (1.0 + grow[1]) as f32];
     Some(CardU { clip, world, v })
 }

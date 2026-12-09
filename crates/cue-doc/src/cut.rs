@@ -157,4 +157,30 @@ impl BeatClock for CutPlan {
         };
         Some(seg.map(secs(src)))
     }
+    fn hit(&self, beat: &BeatId, n: u32) -> Option<Ticks> {
+        let seg = self.seg(beat)?;
+        let hits = &self.beats.get(beat)?.hits;
+        let h = match n {
+            0 => hits.iter().max_by(|a, b| a.strength.total_cmp(&b.strength))?,
+            n => hits.get(usize::try_from(n).ok()? - 1)?,
+        };
+        Some(seg.map(secs(h.at)))
+    }
+    fn beat_drop(&self, beat: &BeatId) -> Option<Ticks> {
+        let seg = self.seg(beat)?;
+        let hits = &self.beats.get(beat)?.hits;
+        let best = |drops: bool| {
+            hits.iter().filter(|h| h.drop || !drops).max_by(|a, b| a.strength.total_cmp(&b.strength))
+        };
+        Some(seg.map(secs(best(true).or_else(|| best(false))?.at)))
+    }
+}
+
+impl CutPlan {
+    /// A beat's audio transients in output time, with their strength (the shaders' audio).
+    #[must_use]
+    pub fn hits(&self, beat: &BeatId) -> Vec<(Ticks, f32)> {
+        let (Some(seg), Some(r)) = (self.seg(beat), self.beats.get(beat)) else { return Vec::new() };
+        r.hits.iter().map(|h| (seg.map(secs(h.at)), h.strength as f32)).collect()
+    }
 }

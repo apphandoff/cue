@@ -176,7 +176,17 @@ export type BeatPoint = { point: "start" } | { point: "end" } |
 /**  The beat's emphasis peak (02 §4 `peak`). */
 { point: "peak" } | 
 /**  The n-th spoken word of the beat (1-based). */
-{ point: "word"; n: number; at: WordPoint };
+{ point: "word"; n: number; at: WordPoint } | 
+/**
+ *  An audio transient of the beat (v1 §2.5): `b07.hit` is the strongest, `b07.hit(n)` the
+ *  n-th in time (1-based, `n` = 0 is the strongest).
+ */
+{ point: "hit"; n: number } | 
+/**
+ *  The beat's drop: its strongest onset after a build or out of a pause, else its
+ *  strongest transient.
+ */
+{ point: "drop" };
 
 /**  One compact beat record. */
 export type BeatRecord = {
@@ -198,6 +208,8 @@ export type BeatRecord = {
 	matte_unstable?: SecSpan[],
 	/**  Anchors tracked with enough confidence to be offered. */
 	anchors?: Anchor[],
+	/**  The beat's audio transients, in time order (`b07.hit`, `b07.hit(n)`, `b07.drop`). */
+	hits?: Transient[],
 };
 
 /**  `"all"` or a list of beats. */
@@ -242,7 +254,9 @@ export type BusEvent = {
 };
 
 /**  Bus event kinds. v1.5 sfx subscribes here with no foundation change. */
-export type BusKind = "caption-in" | "caption-out" | "scene-enter" | "transition" | "hit" | "state-change" | "rig.open" | "rig.snap" | "rig.fill" | "rig.split";
+export type BusKind = 
+/**  An audio transient of the source (v1 §2.5): shaders ring on it (`audio_energy()`). */
+"transient" | "caption-in" | "caption-out" | "scene-enter" | "transition" | "hit" | "state-change" | "rig.open" | "rig.snap" | "rig.fill" | "rig.split";
 
 /**  How busy the frame is. */
 export type Busy = {
@@ -1939,7 +1953,13 @@ export type Retry = {
 };
 
 /**  Camera rigs (01 §4). Users and models never keyframe camera fields raw. */
-export type Rig = { rig: "push"; amount: number | null; ease: Ease } | { rig: "pull"; amount: number | null; ease: Ease } | { rig: "truck"; dir: Dir; amount: number | null; ease: Ease } | { rig: "orbit"; target: string; deg: number | null; ease: Ease } | { rig: "tilt-settle"; deg: number | null; spring: Name } | { rig: "rack"; from: NodeId; to: NodeId } | { rig: "whip"; dir: Dir } | { rig: "topdown"; height: number | null } | { rig: "follow"; anchor: Anchor; lag: number | null; stiffness: number | null };
+export type Rig = { rig: "push"; amount: number | null; ease: Ease } | { rig: "pull"; amount: number | null; ease: Ease } | { rig: "truck"; dir: Dir; amount: number | null; ease: Ease } | { rig: "orbit"; target: string; deg: number | null; ease: Ease } | { rig: "tilt-settle"; deg: number | null; spring: Name } | { rig: "rack"; from: NodeId; to: NodeId } | { rig: "whip"; dir: Dir } | { rig: "topdown"; height: number | null } | { rig: "follow"; anchor: Anchor; lag: number | null; stiffness: number | null } | 
+/**
+ *  The shot reframed round a tracked anchor (v1 §2.5): the footage pans and rolls so the
+ *  anchor (default `subject.head`) holds where it was when the beat began, level with it,
+ *  pushed in by `amount` for the crop room. Graphics on tracked anchors stay glued to it.
+ */
+{ rig: "headlock"; anchor: Anchor; amount: number | null };
 
 /**  `{ part } & RigVerb`. */
 export type RigSpec = {
@@ -2470,6 +2490,19 @@ export type ToolDef = {
 };
 
 export type TraceMode = "ink" | "outline";
+
+/**
+ *  An audio transient in a beat (v1 §2.5): an onset in the source's audio (a plosive, a clap, a
+ *  kick) that hits, punches and smears snap to, at its exact audio frame.
+ */
+export type Transient = {
+	/**  Source seconds. */
+	at: number | null,
+	/**  0..1, relative to the media's own loudest onsets. */
+	strength: number | null,
+	/**  A drop: a strong onset after a build or out of a held pause. */
+	drop?: boolean,
+};
 
 /**  A transition between two beats. */
 export type Transition = {

@@ -94,6 +94,13 @@
       "items": {
         "$ref": "#/$defs/Anchor"
       }
+    },
+    "hits": {
+      "description": "The beat's audio transients, in time order (`b07.hit`, `b07.hit(n)`, `b07.drop`).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Transient"
+      }
     }
   },
   "required": [
@@ -391,6 +398,30 @@
     "Anchor": {
       "description": "A tracked anchor name from the index (02 §6) or a free zone (`zone:best`).",
       "type": "string"
+    },
+    "Transient": {
+      "description": "An audio transient in a beat (v1 §2.5): an onset in the source's audio (a plosive, a clap, a\nkick) that hits, punches and smears snap to, at its exact audio frame.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "Source seconds.",
+          "type": "number",
+          "format": "double"
+        },
+        "strength": {
+          "description": "0..1, relative to the media's own loudest onsets.",
+          "type": "number",
+          "format": "double"
+        },
+        "drop": {
+          "description": "A drop: a strong onset after a build or out of a held pause.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "at",
+        "strength"
+      ]
     }
   }
 }

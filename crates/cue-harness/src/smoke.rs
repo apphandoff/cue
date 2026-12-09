@@ -6,14 +6,16 @@
 //! Muted or untranscribed clips have no beats from the index, so the beats are synthetic: a
 //! fixed grid of `beat_s`-second beats with placeholder words and a stress on every second
 //! word (the audio-transient stand-in), carrying the anchors the index actually tracked in
-//! each beat's window. Everything else (footage, mattes, tracks) is the index's own.
+//! each beat's window and the free zones stage 8 would find there (clear of the body, the
+//! source's own text and its letterbox). Everything else (footage, mattes, tracks) is the
+//! index's own.
 
 use std::path::{Path, PathBuf};
 
 use cue_contracts::cfg::style::{StyleCue, parse_style};
 use cue_contracts::ids::{Anchor, BeatId, ContentHash, MediaRef, WordId};
 use cue_contracts::index::{
-    BeatRecord, Breath, Busy, Energy, Framing, FreeZone, Headroom, Level, Peak, SecSpan, SubjectRec, WordRec,
+    BeatRecord, Breath, Busy, Energy, Framing, Headroom, Level, Peak, SecSpan, SubjectRec, Transient, WordRec,
 };
 use cue_contracts::time::Ticks;
 use cue_core::compositor::Engine;
@@ -114,7 +116,7 @@ impl Smoke {
                 registry.add(&src).map_err(|d| herr(format!("{}: {d:?}", f.display())))?;
             }
         }
-        let records = synthetic_beats(&tracks, duration, beat_s);
+        let records = synthetic_beats(&dir, &tracks, duration, beat_s)?;
         let engine = Engine::new(library).map_err(herr)?;
         Ok(Smoke {
             engine,
@@ -206,15 +208,30 @@ fn clock(s: f64) -> String {
     format!("{:02}:{:02}:{:02}.{:03}", ms / 3_600_000, (ms / 60_000) % 60, (ms / 1000) % 60, ms % 1000)
 }
 
-/// A fixed grid of beats over the clip, each carrying the anchors tracked in its window.
-#[must_use]
-pub fn synthetic_beats(tracks: &IndexTracks, duration: f64, beat_s: f64) -> Vec<BeatRecord> {
+/// A fixed grid of beats over the clip, each carrying the anchors tracked in its window and
+/// its free zones.
+///
+/// # Errors
+/// The index store or its proxy does not read.
+pub fn synthetic_beats(
+    index_dir: &Path,
+    tracks: &IndexTracks,
+    duration: f64,
+    beat_s: f64,
+) -> Result<Vec<BeatRecord>, HarnessError> {
+    let st = cue_index::store::Store::open(index_dir).map_err(herr)?;
+    let (info, fps) = cue_index::stages::shots::proxy_info(&st).map_err(herr)?;
+    let frames = cue_index::stages::shots::frame_count(&info, fps);
+    let (all, content) = cue_index::stages::beats::all_tracks(&st, frames).map_err(herr)?;
+    let mut reader =
+        cue_media::ff::VideoReader::open(&st.file(cue_index::stages::probe::PROXY)).map_err(herr)?;
+    let fr = |t: f64| ((t * fps.as_f64()).floor().max(0.0) as usize).min(frames.saturating_sub(1));
     let mut out = Vec::new();
     let n = ((duration - 0.1) / beat_s).floor().max(1.0) as usize;
     let mut wid = 1u32;
     for i in 0..n {
         let start = i as f64 * beat_s + 0.05;
-        let words: Option<Vec<WordRec>> = (0..4)
+        let words: Option<Vec<WordRec>> = (0u32..4)
             .map(|k| {
                 let ws = start + f64::from(k) * (beat_s - 0.1) / 4.0;
                 let we = ws + (beat_s - 0.1) / 4.0 - 0.04;
@@ -245,6 +262,24 @@ pub fn synthetic_beats(tracks: &IndexTracks, duration: f64, beat_s: f64) -> Vec<
             .filter_map(|a| Anchor::parse(a).ok())
             .collect();
         let end = words.last().map_or(start + beat_s, |w| w.t.end);
+        // muted clips have no onsets: each stressed word stands in, the first of a hit beat as
+        // its drop
+        let hits: Vec<Transient> = words
+            .iter()
+            .filter_map(|w| w.stress_at)
+            .enumerate()
+            .map(|(j, at)| Transient { at, strength: 0.8, drop: j == 0 && i % 2 == 1 })
+            .collect();
+        let still = reader.frame_at(mid).map_err(herr)?;
+        let (free, _) = cue_index::stages::beats::free_zones(
+            &all,
+            content,
+            fr(start),
+            fr(end),
+            info.width as usize,
+            info.height as usize,
+            &still,
+        );
         let Ok(beat) = BeatId::parse(&format!("b{:02}", i + 1)) else { continue };
         out.push(BeatRecord {
             beat,
@@ -257,28 +292,14 @@ pub fn synthetic_beats(tracks: &IndexTracks, duration: f64, beat_s: f64) -> Vec<
             energy: if i % 2 == 0 { Energy::Rise } else { Energy::Hit },
             breath: Breath { after: false, dramatic: false },
             subject: Some(SubjectRec { framing: Framing::MCU, face_h: 0.2, pos: "center".into(), moving: "still".into() }),
-            free: vec![
-                FreeZone {
-                    name: "top".into(),
-                    area_pct: 18.0,
-                    rect: [0.08, 0.05, 0.84, 0.2],
-                    contrast_light: 4.5,
-                    contrast_dark: 4.5,
-                },
-                FreeZone {
-                    name: "lower-third".into(),
-                    area_pct: 16.0,
-                    rect: [0.08, 0.7, 0.84, 0.18],
-                    contrast_light: 4.5,
-                    contrast_dark: 4.5,
-                },
-            ],
+            free,
             busy: Busy { bg: Level::Medium, motion: Level::Low, contrast_at_free: Level::Medium },
             headroom: Headroom { value: 0.7, reasons: "synthetic smoke beat".into() },
             eyes: None,
             matte_unstable: vec![],
             anchors,
+            hits,
         });
     }
-    out
+    Ok(out)
 }

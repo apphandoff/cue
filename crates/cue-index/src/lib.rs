@@ -26,6 +26,7 @@
 pub mod dsp;
 pub mod eyes;
 pub mod framestore;
+pub mod furniture;
 pub mod groq;
 pub mod job;
 pub mod matte;

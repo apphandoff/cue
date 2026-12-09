@@ -193,6 +193,10 @@ pub enum Rig {
     Whip { dir: Dir },
     Topdown { height: f64 },
     Follow { anchor: Anchor, lag: f64, stiffness: f64 },
+    /// The shot reframed round a tracked anchor (v1 §2.5): the footage pans and rolls so the
+    /// anchor (default `subject.head`) holds where it was when the beat began, level with it,
+    /// pushed in by `amount` for the crop room. Graphics on tracked anchors stay glued to it.
+    Headlock { anchor: Anchor, amount: f64 },
 }
 
 /// A screen direction.
@@ -2365,8 +2369,17 @@ fn parse_camera(cx: &mut Cx<'_>, r: &mut NodeReader<'_>, at: &str, pos: (u32, u3
             }
             anchor.map(|anchor| Rig::Follow { anchor, lag, stiffness })
         }
+        "headlock" => {
+            let anchor = if r.has("anchor") {
+                r.parsed(cx, "anchor", Code::BadValue, Anchor::parse)?
+            } else {
+                Anchor::parse("subject.head").ok()?
+            };
+            let amount = r.num_in(cx, "amount", 0.04, 0.5).unwrap_or(0.14);
+            Some(Rig::Headlock { anchor, amount })
+        }
         other => {
-            let rigs = ["push", "pull", "truck", "orbit", "tilt-settle", "rack", "whip", "topdown", "follow"];
+            let rigs = ["push", "pull", "truck", "orbit", "tilt-settle", "rack", "whip", "topdown", "follow", "headlock"];
             cx.emit(
                 Diagnostic::new(Code::BadValue, format!("rig {other:?} does not exist"))
                     .at(at.to_owned())
@@ -2416,6 +2429,7 @@ fn parse_camera(cx: &mut Cx<'_>, r: &mut NodeReader<'_>, at: &str, pos: (u32, u3
         "whip" => &["dir"],
         "topdown" => &["height"],
         "follow" => &["anchor", "lag", "stiffness"],
+        "headlock" => &["anchor", "amount"],
         _ => &[],
     };
     for k in ["amount", "curve", "spring", "dir", "target", "deg", "from", "to", "height", "anchor", "lag", "stiffness"]

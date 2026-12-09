@@ -531,6 +531,38 @@
             "n",
             "at"
           ]
+        },
+        {
+          "description": "An audio transient of the beat (v1 §2.5): `b07.hit` is the strongest, `b07.hit(n)` the\nn-th in time (1-based, `n` = 0 is the strongest).",
+          "type": "object",
+          "properties": {
+            "point": {
+              "type": "string",
+              "const": "hit"
+            },
+            "n": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "point",
+            "n"
+          ]
+        },
+        {
+          "description": "The beat's drop: its strongest onset after a build or out of a pause, else its\nstrongest transient.",
+          "type": "object",
+          "properties": {
+            "point": {
+              "type": "string",
+              "const": "drop"
+            }
+          },
+          "required": [
+            "point"
+          ]
         }
       ]
     },

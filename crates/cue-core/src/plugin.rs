@@ -51,6 +51,8 @@ pub struct CueU {
     pub layer: [f32; 4],
     /// the layer's source uv rect
     pub rect: [f32; 4],
+    /// the source plate's pan x, y (scene units) and the frame aspect
+    pub plate: [f32; 4],
     pub params: [[f32; 4]; 4],
 }
 
@@ -62,6 +64,7 @@ struct Cue {
     footage: vec4<f32>,
     layer: vec4<f32>,
     rect: vec4<f32>,
+    plate: vec4<f32>,
     params: array<vec4<f32>, 4>,
 };
 @group(0) @binding(0) var<uniform> cue: Cue;
@@ -100,9 +103,11 @@ fn layer(uv: vec2<f32>) -> vec4<f32> {
 }
 fn footage_uv(uv: vec2<f32>) -> vec2<f32> {
     let ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let asp = max(cue.plate.z, 1e-3);
+    let s = vec2(ndc.x * asp, ndc.y) / (2.0 * max(cue.footage.x, 1e-3));
     let r = -cue.footage.y;
-    let q = vec2(ndc.x * cos(r) - ndc.y * sin(r), ndc.x * sin(r) + ndc.y * cos(r)) / (2.0 * max(cue.footage.x, 1e-3));
-    return vec2(q.x + 0.5, 0.5 - q.y);
+    let q = vec2(s.x * cos(r) - s.y * sin(r), s.x * sin(r) + s.y * cos(r)) + cue.plate.xy;
+    return vec2(q.x / asp + 0.5, 0.5 - q.y);
 }
 fn matte(uv: vec2<f32>) -> f32 {
     if (cue.footage.z < 0.5) { return 0.0; }
@@ -479,6 +484,7 @@ impl Plugins {
             footage: [1.0, 0.0, 1.0, 1.0],
             layer: [0.0, 0.0, 2.0, 0.0],
             rect: [0.0, 0.0, 1.0, 1.0],
+            plate: [0.0, 0.0, 1.0, 0.0],
             params: [[0.5; 4]; 4],
         };
         let ub = device.create_buffer(&wgpu::BufferDescriptor {

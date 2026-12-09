@@ -64,6 +64,11 @@ pub fn beat_time(t: &BeatTime) -> String {
         BeatPoint::Start => {}
         BeatPoint::End => s.push_str(".end"),
         BeatPoint::Peak => s.push_str(".peak"),
+        BeatPoint::Hit { n: 0 } => s.push_str(".hit"),
+        BeatPoint::Hit { n } => {
+            let _ = write!(s, ".hit({n})");
+        }
+        BeatPoint::Drop => s.push_str(".drop"),
         BeatPoint::Word { n, at } => {
             let _ = write!(s, ".word({n})");
             match at {
@@ -284,6 +289,11 @@ fn camera(c: &Camera, p: &mut Vec<String>) {
             p.push(format!("lag={}", num(*lag)));
             p.push(format!("stiffness={}", num(*stiffness)));
             "follow"
+        }
+        Rig::Headlock { anchor, amount } => {
+            p.push(format!("anchor={}", q(anchor.as_str())));
+            p.push(format!("amount={}", num(*amount)));
+            "headlock"
         }
     };
     p.insert(0, format!("rig={}", q(rig)));

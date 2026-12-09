@@ -49,6 +49,20 @@ pub struct Peak {
     pub strength: f64,
 }
 
+/// An audio transient in a beat (v1 §2.5): an onset in the source's audio (a plosive, a clap, a
+/// kick) that hits, punches and smears snap to, at its exact audio frame.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, specta::Type)]
+pub struct Transient {
+    /// Source seconds.
+    pub at: f64,
+    /// 0..1, relative to the media's own loudest onsets.
+    pub strength: f64,
+    /// A drop: a strong onset after a build or out of a held pause.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub drop: bool,
+}
+
 /// Energy shape over a beat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, specta::Type)]
 pub enum Energy {
@@ -212,6 +226,10 @@ pub struct BeatRecord {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[specta(optional)]
     pub anchors: Vec<Anchor>,
+    /// The beat's audio transients, in time order (`b07.hit`, `b07.hit(n)`, `b07.drop`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub hits: Vec<Transient>,
 }
 
 impl BeatRecord {
@@ -250,6 +268,11 @@ impl BeatRecord {
             let _ = writeln!(s, "  peak word=\"{text}\" at=\"{:.2}\" strength={:.2}", p.at, p.strength);
         }
         let _ = writeln!(s, "  energy \"{}\"", self.energy.as_str());
+        if !self.hits.is_empty() {
+            let at: Vec<String> =
+                self.hits.iter().map(|h| format!("{:.2}{}", h.at, if h.drop { "!" } else { "" })).collect();
+            let _ = writeln!(s, "  hits \"{}\"", at.join(" "));
+        }
         if self.breath.after {
             let _ = writeln!(s, "  breath after=true dramatic={}", self.breath.dramatic);
         }
@@ -437,10 +460,12 @@ mod tests {
             eyes: Some(EyesRec { source: EyesSource::Provider, text: "leans in at ATTENTION".into() }),
             matte_unstable: vec![],
             anchors: vec![],
+            hits: vec![Transient { at: 3.6, strength: 0.9, drop: true }],
         };
         let c = r.compact();
         assert!(c.contains("words \"the PROBLEM is · ATTENTION\""), "{c}");
         assert!(c.contains("stress=\"PROBLEM:+7st ATTENTION:+11st\""), "{c}");
+        assert!(c.contains("hits \"3.60!\""), "{c}");
         assert!(c.split_whitespace().count() < 80);
     }
 }

@@ -27,9 +27,11 @@ pub const fn stage_version(s: StageId) -> u32 {
         StageId::ShotsMotion => 1,
         // 3: faces on a 640 × 640 letterbox; edge-band motion refinement in the stabiliser
         // 4: no matte (lazy, per chunk: crate::matte); pose crops follow the face and the last pose
-        StageId::PersonGeometry => 4,
+        // 5: source furniture (burned-in text tracks, the letterbox content box)
+        StageId::PersonGeometry => 5,
         StageId::Eyes => 1,
-        StageId::BeatBuild => 1,
+        // 2: free zones keep clear of the source's own text and its letterbox bars
+        StageId::BeatBuild => 2,
     }
 }
 

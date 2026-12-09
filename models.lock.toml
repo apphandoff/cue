@@ -117,6 +117,19 @@ urls     = ["https://huggingface.co/opencv/pose_estimation_mediapipe/resolve/8cd
             "https://hf-mirror.com/opencv/pose_estimation_mediapipe/resolve/8cd55743af63a8578effaf144a68cb58f6450fe9/pose_estimation_mediapipe_2023mar.onnx"]
 license  = "Apache-2.0"
 
+# source furniture (v1 §2.5): burned-in captions, logos and UI on the source, excluded from
+# free zones and placement; the same detector backs the Asset Gate's baked-text check (06)
+[[model]]
+id       = "text-det-ppocr"
+version  = "5.0.0"
+stage    = "index.6"
+required = true
+bytes    = 4826518
+sha256   = "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d"
+urls     = ["https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/resolve/e6f4fa85f00e168c862bc462aebca69eef9b3d3d/inference.onnx",
+            "https://hf-mirror.com/PaddlePaddle/PP-OCRv5_mobile_det_onnx/resolve/e6f4fa85f00e168c862bc462aebca69eef9b3d3d/inference.onnx"]
+license  = "Apache-2.0"
+
 # ── Resource DB (04 §4): text embeddings (bge-small class) + image embeddings (SigLIP class) ─
 [[model]]
 id       = "res-text-bge-small"

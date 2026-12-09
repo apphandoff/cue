@@ -11,7 +11,11 @@
 //! one-euro filter, reset at cuts, and stored with its confidence.
 //!
 //! **Depth.** Depth-Anything-v2-small (relative inverse depth) at about 2 Hz, stored 16-bit with
-//! its per-frame range.
+//! its per-frame range; the region of it connected to the face at the face's depth is
+//! `subject.body` ([`body_from_depth`]).
+//!
+//! **Source furniture** ([`crate::furniture`]): burned-in text as `source.text.<n>` tracks and
+//! the letterbox content box (`content_box` meta), sampled with the depth.
 
 use async_trait::async_trait;
 use cue_contracts::index::{StageId, TrackSample};
@@ -26,7 +30,7 @@ use crate::models::ModelStore;
 use crate::onnx::{self, Ep, inf};
 use crate::store::Store;
 
-pub const MODELS: &[&str] = &["depth-anything-v2-small", "face-yunet", "pose-mediapipe"];
+pub const MODELS: &[&str] = &["depth-anything-v2-small", "face-yunet", "pose-mediapipe", "text-det-ppocr"];
 pub const DEPTH: &str = "depth.plane";
 /// Depth samples per second.
 const DEPTH_HZ: f64 = 2.0;
@@ -46,8 +50,114 @@ pub const ANCHORS: &[&str] = &[
     "subject.shoulder.l",
     "subject.shoulder.r",
     "subject.silhouette",
+    "subject.body",
+    "subject.body.b1",
+    "subject.body.b2",
+    "subject.body.b3",
+    "subject.body.b4",
+    "subject.body.b5",
+    "subject.body.b6",
     "frame.center",
 ];
+
+/// The horizontal bands `subject.body` is also stored in (`subject.body.b1` at the top).
+pub const BODY_BANDS: usize = 6;
+
+/// A body: its whole box and its extent per band.
+pub type Body = ([f32; 4], [Option<[f32; 4]>; BODY_BANDS]);
+
+/// The subject's body from a depth map (normalised inverse depth, `dw × dh`, 1 = near): the
+/// region connected to the face whose depth is within 0.15 of the face's own, inside the
+/// picture (`content`: letterbox bars read as nearest of all), as a normalised box. Pose landmarks lose a turned body (a profile hides the far shoulder); depth does not,
+/// so these boxes are what the free zones keep clear of (they take in what the subject holds or
+/// leans on too, which an overlay must not cover either). Returns the whole box and the
+/// region's extent in [`BODY_BANDS`] horizontal bands (a body is not a box: the air beside the
+/// head stays free).
+#[must_use]
+pub fn body_from_depth(
+    dn: &[f32],
+    dw: usize,
+    dh: usize,
+    face: [f32; 4],
+    content: [f32; 4],
+) -> Option<Body> {
+    if dn.len() != dw * dh || dw == 0 || dh == 0 {
+        return None;
+    }
+    let cell = |x: f32, y: f32| {
+        ((x * dw as f32) as usize).min(dw - 1) + ((y * dh as f32) as usize).min(dh - 1) * dw
+    };
+    let mut inside: Vec<f32> = Vec::new();
+    for k in 0..25 {
+        let (fx, fy) = (face[0] + face[2] * (0.1 + 0.2 * (k % 5) as f32), face[1] + face[3] * (0.1 + 0.2 * (k / 5) as f32));
+        inside.push(dn[cell(fx, fy)]);
+    }
+    inside.sort_by(f32::total_cmp);
+    let reference = inside[inside.len() / 2];
+    let (cx0, cy0) = ((content[0] * dw as f32) as usize, (content[1] * dh as f32) as usize);
+    let (cx1, cy1) = (((content[0] + content[2]) * dw as f32) as usize, ((content[1] + content[3]) * dh as f32) as usize);
+    let near = |i: usize| {
+        let (x, y) = (i % dw, i / dw);
+        x >= cx0 && x < cx1 && y >= cy0 && y < cy1 && dn[i] >= reference - 0.15
+    };
+    let seed = cell(face[0] + face[2] / 2.0, face[1] + face[3] / 2.0);
+    if !near(seed) {
+        return None;
+    }
+    let mut seen = vec![false; dw * dh];
+    let mut stack = vec![seed];
+    let mut rows: Vec<(usize, usize)> = vec![(usize::MAX, 0); dh];
+    seen[seed] = true;
+    let (mut x0, mut y0, mut x1, mut y1) = (dw, dh, 0, 0);
+    while let Some(i) = stack.pop() {
+        let (x, y) = (i % dw, i / dw);
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        rows[y] = (rows[y].0.min(x), rows[y].1.max(x));
+        let mut go = |j: usize| {
+            if !seen[j] && near(j) {
+                seen[j] = true;
+                stack.push(j);
+            }
+        };
+        if x > 0 {
+            go(i - 1);
+        }
+        if x + 1 < dw {
+            go(i + 1);
+        }
+        if y > 0 {
+            go(i - dw);
+        }
+        if y + 1 < dh {
+            go(i + dw);
+        }
+    }
+    let r = [x0 as f32 / dw as f32, y0 as f32 / dh as f32, (x1 + 1 - x0) as f32 / dw as f32, (y1 + 1 - y0) as f32 / dh as f32];
+    // a region that floods the whole frame is a flat depth map, not a body
+    if r[2] * r[3] >= 0.92 {
+        return None;
+    }
+    let mut bands = [None; BODY_BANDS];
+    let span = y1 + 1 - y0;
+    for (k, band) in bands.iter_mut().enumerate() {
+        let (a, b) = (y0 + span * k / BODY_BANDS, y0 + span * (k + 1) / BODY_BANDS);
+        let (mut l, mut rr) = (usize::MAX, 0);
+        for row in &rows[a..b.max(a + 1).min(dh)] {
+            if row.0 != usize::MAX {
+                (l, rr) = (l.min(row.0), rr.max(row.1));
+            }
+        }
+        if l != usize::MAX {
+            *band = Some([
+                l as f32 / dw as f32,
+                a as f32 / dh as f32,
+                (rr + 1 - l) as f32 / dw as f32,
+                (b - a) as f32 / dh as f32,
+            ]);
+        }
+    }
+    Some((r, bands))
+}
 
 /// Input normalisation: `(v·scale − mean) / std` per output channel.
 #[derive(Debug, Clone, Copy)]
@@ -360,6 +470,10 @@ impl IndexStage for PersonGeometry {
         let (mut depth, gpu) = onnx::session(&path("depth-anything-v2-small")?, Ep::Gpu)?;
         let (yunet, _) = onnx::session(&path("face-yunet")?, Ep::Gpu)?;
         let (pose, _) = onnx::session(&path("pose-mediapipe")?, Ep::Gpu)?;
+        let (text, _) = onnx::session(&path("text-det-ppocr")?, Ep::Gpu)?;
+        let mut text = crate::furniture::TextDet::new(text);
+        let mut text_samples: Vec<(usize, Vec<crate::furniture::TextBox>)> = Vec::new();
+        let mut bar_samples: Vec<[usize; 4]> = Vec::new();
         let mut yunet = YuNet { s: yunet, pw, ph };
         let mut pose = Pose { s: pose };
         // depth input: ~518 px on the long side, multiples of 14
@@ -371,6 +485,10 @@ impl IndexStage for PersonGeometry {
         };
         let mut depth_w = PlaneWriter::create(&st.file(DEPTH), dw as u32, dh as u32, 16)?;
         let mut depth_ranges: Vec<(u32, f32, f32)> = Vec::new();
+        // this depth sample's map (normalised) until the face is known; the body box it gives,
+        // held until the next sample
+        let mut depth_now: Option<Vec<f32>> = None;
+        let mut body_box: Option<Body> = None;
         let mut tracks: Vec<Track> = ANCHORS.iter().map(|_| Track::new()).collect();
         let mut fit = ff::Fit::default();
         let ti = |name: &str| ANCHORS.iter().position(|a| *a == name).unwrap_or(0);
@@ -380,6 +498,7 @@ impl IndexStage for PersonGeometry {
         for_each_frame(&st, progress, |i, frame| {
             if cuts.contains(&i) {
                 follow = None;
+                body_box = None;
                 tracks.iter_mut().for_each(Track::reset);
             }
             let rgba = fit.rgba(frame, pw as u32, ph as u32).map_err(|e| IndexError::Media(e.to_string()))?;
@@ -402,6 +521,7 @@ impl IndexStage for PersonGeometry {
                     let hi = d.iter().copied().fold(f32::MIN, f32::max);
                     let span = (hi - lo).max(1e-6);
                     let q: Vec<u16> = d.iter().map(|v| (((v - lo) / span) * 65535.0).round() as u16).collect();
+                    depth_now = Some(d.iter().map(|v| (v - lo) / span).collect());
                     depth_w.push_u16(i as u32, &q)?;
                     depth_ranges.push((i as u32, lo, hi));
                 }
@@ -461,6 +581,22 @@ impl IndexStage for PersonGeometry {
                 let (x1, y1) = ((r[0] + r[2] + gx).min(pw as f32), (r[1] + r[3] + gy).min(ph as f32));
                 ([x0, y0, x1 - x0, y1 - y0], c)
             });
+            // ── source furniture (text off the subject's head) ──
+            if i % depth_every == 0 {
+                let boxes = text.detect(&img)?;
+                text_samples.push((i, crate::furniture::off_head(boxes, head.map(|(r, _)| norm(r)))));
+                bar_samples.push(crate::furniture::bars(&img));
+            }
+            if let Some(dn) = depth_now.take() {
+                let b = crate::furniture::bars(&img);
+                let content = crate::furniture::content_box(&[b], pw, ph).map(|v| v as f32);
+                body_box = face.and_then(|f| body_from_depth(&dn, dw, dh, norm(f.rect), content));
+            }
+            tracks[ti("subject.body")].push(i, body_box.map(|(r, _)| (r, 0.9)), dt);
+            for k in 0..BODY_BANDS {
+                let band = body_box.and_then(|(_, b)| b[k]);
+                tracks[ti(&format!("subject.body.b{}", k + 1))].push(i, band.map(|r| (r, 0.9)), dt);
+            }
             tracks[ti("frame.center")].push(i, Some(([0.25, 0.25, 0.5, 0.5], 1.0)), dt);
             tracks[ti("subject.silhouette")].push(i, sil.map(|(r, c)| (norm(r), c)), dt);
             tracks[ti("subject.face")].push(i, face.map(|f| (norm(f.rect), f.score)), dt);
@@ -515,11 +651,21 @@ impl IndexStage for PersonGeometry {
         check(progress)?;
         depth_w.finish()?;
         drop(depth);
+        drop(text);
         let ranges = serde_json::to_string(&depth_ranges).map_err(|e| IndexError::Storage(e.to_string()))?;
+        let text_tracks = crate::furniture::link(&text_samples, depth_every, n);
+        let content = serde_json::to_string(&crate::furniture::content_box(&bar_samples, pw, ph))
+            .map_err(|e| IndexError::Storage(e.to_string()))?;
         st.commit_stage(StageId::PersonGeometry, |tx| {
             for (a, t) in ANCHORS.iter().zip(&tracks) {
                 Store::put_tracks(tx, a, &t.samples)?;
             }
+            tx.execute("DELETE FROM tracks WHERE anchor LIKE 'source.text.%'", [])
+                .map_err(|e| IndexError::Storage(e.to_string()))?;
+            for (a, t) in &text_tracks {
+                Store::put_tracks(tx, a, t)?;
+            }
+            Store::set_meta(tx, "content_box", &content)?;
             Store::set_meta(tx, "depth_ranges", &ranges)?;
             Store::set_meta(tx, "person_gpu", if gpu { "directml" } else { "cpu" })
         })
