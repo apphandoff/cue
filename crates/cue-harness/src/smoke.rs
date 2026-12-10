@@ -126,14 +126,22 @@ impl Smoke {
         let mut style = p.doc.ok_or_else(|| herr("raw.style.cue does not parse"))?;
         style.header.template.canvas = format!("{}x{}", canvas[0], canvas[1]);
         let mut registry = Registry::with_kit();
-        for d in [library.join("components"), library.join("effects")] {
+        for d in [library.join("components"), library.join("effects"), plugins.join("effects")] {
             let Ok(rd) = std::fs::read_dir(&d) else { continue };
-            let mut files: Vec<PathBuf> =
-                rd.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "kdl")).collect();
+            let mut files: Vec<PathBuf> = rd
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .map(|p| if p.is_dir() { p.join("manifest.kdl") } else { p })
+                .filter(|p| p.is_file())
+                .filter(|p| p.extension().is_some_and(|x| x == "kdl"))
+                .collect();
             files.sort();
             for f in files {
                 let src = std::fs::read_to_string(&f).map_err(herr)?;
-                registry.add(&src).map_err(|d| herr(format!("{}: {d:?}", f.display())))?;
+                let id = registry.add(&src).map_err(|d| herr(format!("{}: {d:?}", f.display())))?;
+                if f.ends_with("manifest.kdl") {
+                    registry.web_dirs.insert(id.to_string(), f.parent().unwrap_or(&d).to_owned());
+                }
             }
         }
         let records = synthetic_beats(&dir, &tracks, duration, beat_s)?;
@@ -153,10 +161,49 @@ impl Smoke {
         })
     }
 
+    /// Compile the same semantic place operations as the interactive harness on a fixed grid.
+    pub fn place_all(&self, calls: &[cue_contracts::verbs::PlaceArgs]) -> Result<(String, Ir), String> {
+        let mut src = self.header();
+        for r in &self.records {
+            src.push_str(&format!(
+                r#"beat "{}" archetype="raw" {{ }}
+"#,
+                r.beat
+            ));
+        }
+        let mut doc = crate::build::doc_of(&src).map_err(|e| format!("{e:?}"))?;
+        for call in calls {
+            let (c, _) = self
+                .registry
+                .components
+                .get(call.component.as_str())
+                .ok_or_else(|| format!("unknown {}", call.component))?;
+            let (_, node) = crate::build::placement(&doc, c, call).map_err(|e| format!("{e:?}"))?;
+            cue_doc::patch::insert_node(&mut doc, node).map_err(|e| e.to_string())?;
+        }
+        let src = cue_doc::print::print_scene(&doc);
+        let ctx = Ctx {
+            lib: &self.lib,
+            style: &self.style,
+            records: &self.records,
+            res: &self.res,
+            registry: &self.registry,
+        };
+        let ir = DocCompiler::new().compile_src(&src, &ctx, 0).map_err(|d| format!("{d:?}"))?.ir;
+        Ok((src, ir))
+    }
+
+    /// Export through the native decode ring, shared compositor, audio mixer and encoder.
+    pub fn export(&mut self, ir: &Ir, path: &Path) -> Result<(), String> {
+        cue_media::export::export(ir, &mut self.engine, &self.locator, &self.tracks, path, None, &Default::default())
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
     /// The scene header and timeline every smoke body is compiled under.
     #[must_use]
     pub fn header(&self) -> String {
-        let end = self.duration - 0.05;
+        let end = self.duration;
         format!(
             "cue version=1 canvas=\"{}x{}\" fps=30 template=\"@raw\"\n\ntimeline {{\n    source \"clip\" media=\"{}\" in=\"00:00:00.000\" out=\"{}\"\n    cut grid=\"words\" pacing=\"natural\"\n}}\n\n",
             self.canvas[0],
@@ -242,6 +289,13 @@ impl Smoke {
         Ok(paths)
     }
 
+    /// Mount a validated web manifest and its local entry point for proof rendering.
+    pub fn mount_web(&mut self, src: &str, dir: &Path) -> Result<(), String> {
+        let id = self.registry.add(src).map_err(|d| format!("{d:?}"))?;
+        self.registry.web_dirs.insert(id, dir.to_owned());
+        Ok(())
+    }
+
     /// Register one more component or effect (the Toolsmith's `create_effect`): it is
     /// validated by the same registry the library's own effects load through.
     ///
@@ -300,14 +354,14 @@ pub fn synthetic_beats(
         cue_media::ff::VideoReader::open(&st.file(cue_index::stages::probe::PROXY)).map_err(herr)?;
     let fr = |t: f64| ((t * fps.as_f64()).floor().max(0.0) as usize).min(frames.saturating_sub(1));
     let mut out = Vec::new();
-    let n = ((duration - 0.1) / beat_s).floor().max(1.0) as usize;
+    let n = (duration / beat_s + 1e-6).floor().max(1.0) as usize;
     let mut wid = 1u32;
     for i in 0..n {
-        let start = i as f64 * beat_s + 0.05;
+        let start = i as f64 * beat_s + 0.025;
         let words: Option<Vec<WordRec>> = (0u32..4)
             .map(|k| {
-                let ws = start + f64::from(k) * (beat_s - 0.1) / 4.0;
-                let we = ws + (beat_s - 0.1) / 4.0 - 0.04;
+                let ws = start + f64::from(k) * (beat_s - 0.05) / 4.0;
+                let we = ws + (beat_s - 0.05) / 4.0;
                 let stressed = k % 2 == 1;
                 let w = WordRec {
                     id: WordId::parse(&format!("w{wid:04}")).ok()?,
@@ -360,7 +414,7 @@ pub fn synthetic_beats(
             shot: "s01".into(),
             speaker: None,
             words,
-            pause_before_ms: 40,
+            pause_before_ms: 0,
             peak,
             energy: if i % 2 == 0 { Energy::Rise } else { Energy::Hit },
             breath: Breath { after: false, dramatic: false },

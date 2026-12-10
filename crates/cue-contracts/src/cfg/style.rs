@@ -181,6 +181,10 @@ pub struct Optics {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub halation: Option<f64>,
+    /// Strength of light scattered from the plates behind a subject, from 0 to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub light_wrap: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub aberration: Option<Aberration>,
@@ -651,6 +655,7 @@ pub fn check_header(h: &StyleHeader) -> Diagnostics {
             d.push(schema(format!("{v} is in 0..1"), at));
         }
     };
+    unit(h.optics.light_wrap, "[optics].light_wrap", &mut d);
     unit(h.optics.halation, "[optics].halation", &mut d);
     unit(h.optics.vignette, "[optics].vignette", &mut d);
     unit(h.optics.gate_weave, "[optics].gate_weave", &mut d);

@@ -251,16 +251,37 @@ struct Track {
     f: [OneEuro; 4],
     last: Option<[f32; 4]>,
     samples: Vec<TrackSample>,
+    streak: u32,
 }
 
 impl Track {
     fn new() -> Track {
-        Track { f: [OneEuro { x: None, dx: 0.0 }; 4], last: None, samples: Vec::new() }
+        Track { f: [OneEuro { x: None, dx: 0.0 }; 4], last: None, streak: 0, samples: Vec::new() }
     }
 
     fn reset(&mut self) {
         self.f = [OneEuro { x: None, dx: 0.0 }; 4];
         self.last = None;
+        self.streak = 0;
+    }
+
+    /// Require four consecutive detections to acquire a hand. Keep the one-euro
+    /// filter live through marginal detections but never publish a missing observation.
+    fn hand(&mut self, i: usize, obs: Option<([f32; 4], f32)>, dt: f32) {
+        let threshold = if self.streak >= 4 { 0.44 } else { 0.60 };
+        if let Some((r, c)) = obs.filter(|(_, c)| *c >= threshold) {
+            self.streak += 1;
+            let smoothed = self.last.map_or(r, |last| std::array::from_fn(|j| last[j] * 0.35 + r[j] * 0.65));
+            self.push(i, Some((smoothed, c.max(0.5))), dt);
+            if self.streak < 4
+                && let Some(s) = self.samples.last_mut()
+            {
+                s.conf = 0.0;
+            }
+        } else {
+            self.reset();
+            self.samples.push(TrackSample { frame: i as u32, rect: [0.; 4], conf: 0. });
+        }
     }
 
     /// Record frame `i`: a confident observation updates the filter; otherwise the last value
@@ -634,8 +655,8 @@ impl IndexStage for PersonGeometry {
             let lmb = |ids: &[usize], min: f32| lm.as_ref().and_then(|p| bbox(p, ids, min)).map(|(r, c)| (norm(r), c));
             tracks[ti("subject.shoulder.l")].push(i, lmb(&[11], small), dt);
             tracks[ti("subject.shoulder.r")].push(i, lmb(&[12], small), dt);
-            tracks[ti("subject.hand.l")].push(i, lmb(&[15, 17, 19, 21], 1.5 * small), dt);
-            tracks[ti("subject.hand.r")].push(i, lmb(&[16, 18, 20, 22], 1.5 * small), dt);
+            tracks[ti("subject.hand.l")].hand(i, lmb(&[15, 17, 19, 21], 1.5 * small), dt);
+            tracks[ti("subject.hand.r")].hand(i, lmb(&[16, 18, 20, 22], 1.5 * small), dt);
             tracks[ti("subject.torso")].push(i, lmb(&[11, 12, 23, 24], small), dt);
             tracks[ti("subject.chest")].push(
                 i,

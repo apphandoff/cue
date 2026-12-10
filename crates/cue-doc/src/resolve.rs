@@ -46,6 +46,7 @@ pub trait Resources {
 /// re-instantiated from source with slots and dials bound).
 #[derive(Debug, Clone, Default)]
 pub struct Registry {
+    pub web_dirs: BTreeMap<String, std::path::PathBuf>,
     pub components: BTreeMap<String, (ComponentDoc, String)>,
 }
 
@@ -269,7 +270,19 @@ impl R<'_, '_> {
         let Some(rec) = self.cut.record(beat) else { return Some(IrAnchor { name: a.clone(), zone: None }) };
         if let Some(z) = s.strip_prefix("zone:") {
             let zone = if z == "best" {
-                rec.free.iter().max_by(|x, y| x.area_pct.total_cmp(&y.area_pct))
+                let score = |f: &cue_contracts::index::FreeZone| {
+                    let center_y = f.rect[1] + f.rect[3] * 0.5;
+                    let portrait = self
+                        .style()
+                        .header
+                        .template
+                        .canvas
+                        .split_once('x')
+                        .and_then(|(w, h)| Some(w.parse::<u32>().ok()? < h.parse::<u32>().ok()?))
+                        .unwrap_or(false);
+                    f.area_pct * if portrait { 1.0 + (0.8 - center_y).max(0.) * 0.6 } else { 1.0 }
+                };
+                rec.free.iter().max_by(|x, y| score(x).total_cmp(&score(y)))
             } else {
                 rec.free.iter().find(|f| f.name == z)
             };
@@ -445,7 +458,16 @@ impl R<'_, '_> {
             (None, None, None) => Band::Front.range().0,
         };
         // the matte must be stable wherever text sits behind it (01 §15)
-        if n.place.side == Some(Side::Behind)
+        let web_behind = if let NodeBody::Component { use_, .. } = &n.body {
+            self.cx
+                .registry
+                .components
+                .get(use_.as_str())
+                .is_some_and(|(c, _)| c.web.is_some() && c.sides.contains(&Side::Behind))
+        } else {
+            false
+        };
+        if (web_behind || n.place.side == Some(Side::Behind))
             && let (Some(rec), Some(seg)) = (self.cut.record(beat), self.cut.seg(beat))
         {
             for u in &rec.matte_unstable {
@@ -1269,6 +1291,28 @@ impl R<'_, '_> {
         }
         if self.diags.has_errors() {
             return None;
+        }
+        if let Some(web) = &comp.web {
+            let Some(dir) = self.cx.registry.web_dirs.get(use_) else {
+                self.diags.push(d(Code::BadValue, at, "web component has no registered scene".to_owned()));
+                return None;
+            };
+            let Ok(bytes) = std::fs::read(dir.join(&web.entry)) else {
+                self.diags.push(d(Code::BadValue, at, "missing scene.html".to_owned()));
+                return None;
+            };
+            let mut controls = serde_json::json!(texts);
+            for (key, value) in nums {
+                controls[key] = serde_json::json!(value);
+            }
+            let behind = comp.sides.contains(&cue_contracts::doc::values::Side::Behind);
+            return Some(IrKind::Web {
+                dir: dir.clone(),
+                digest: ContentHash::of(&bytes),
+                config: serde_json::json!({"zones":self.cut.record(beat).map(|r|&r.free),"slots":bound,"dials":controls,"look":look}),
+                behind,
+                front: web.sandwich || !behind,
+            });
         }
         // rebuild the layers from source
         let Ok(kdoc) = KdlDocument::parse_v2(&src) else { return None };

@@ -116,6 +116,8 @@ pub enum ToolsmithCall {
     /// An effect manifest (a component with an `effect` block, 07) and a scene body to prove it
     /// with on the reference clip.
     CreateEffect { name: Name, kdl: String, sample: String },
+    /// Forge an offline, frame-locked web scene and prove its alpha and rendered frames twice.
+    CreateWebEffect { name: Name, manifest: String, html: String, sample: String },
     /// Fit a motion curve from samples or a track; saved when no library curve fits.
     CreateCurve { spec: FitCurveSpec },
     /// Any procedural craft job (v1 §2.6).
@@ -143,6 +145,7 @@ impl ToolsmithCall {
         match self {
             ToolsmithCall::Measure { .. } => "measure",
             ToolsmithCall::CreateShader { .. } => "create_shader",
+            ToolsmithCall::CreateWebEffect { .. } => "create_web_effect",
             ToolsmithCall::CreateEffect { .. } => "create_effect",
             ToolsmithCall::CreateCurve { .. } => "create_curve",
             ToolsmithCall::Craft { .. } => "craft",

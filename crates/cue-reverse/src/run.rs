@@ -37,6 +37,8 @@ pub struct View<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
     Call(Box<ToolsmithCall>),
+    /// A completed call executed by the ACP Toolsmith MCP server.
+    Executed(Box<ToolsmithResult>),
     /// Words between calls, for the run card.
     Note(String),
     /// The style is written; stop forging.
@@ -181,6 +183,11 @@ pub async fn run(req: &ReverseRequest, forge: &mut Forge, j: &mut Journal, brain
                 Ok(Step::Note(text)) => {
                     j.emit(ReverseEvent::Note { text })?;
                 }
+                Ok(Step::Executed(r)) => {
+                    j.emit(ReverseEvent::Tool { result: r.clone() })?;
+                    last = Some(*r);
+                    used += 1;
+                }
                 Ok(Step::Call(c)) => {
                     let c = *c;
                     let progress = format!("{} ({}/{budget})", c.tool(), used + 1);
@@ -237,7 +244,18 @@ mod tests {
     fn every_toolsmith_call_is_a_tool_and_reads_back() {
         let defs = tool_defs();
         let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
-        for n in ["measure", "create_shader", "create_effect", "create_curve", "craft", "render_compare", "write_style", "file_gap", "finish"] {
+        for n in [
+            "measure",
+            "create_shader",
+            "create_effect",
+            "create_web_effect",
+            "create_curve",
+            "craft",
+            "render_compare",
+            "write_style",
+            "file_gap",
+            "finish",
+        ] {
             assert!(names.contains(&n), "{n} missing from {names:?}");
         }
         let shader = defs.iter().find(|d| d.name == "create_shader").unwrap();

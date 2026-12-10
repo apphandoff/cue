@@ -4,6 +4,16 @@
   "description": "A validated component file.",
   "type": "object",
   "properties": {
+    "web": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WebLayer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "id": {
       "$ref": "#/$defs/Name"
     },
@@ -104,6 +114,22 @@
     "layers"
   ],
   "$defs": {
+    "WebLayer": {
+      "description": "A frame-locked scene mounted beside its manifest.",
+      "type": "object",
+      "properties": {
+        "entry": {
+          "type": "string"
+        },
+        "sandwich": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "entry",
+        "sandwich"
+      ]
+    },
     "Name": {
       "description": "A component, effect, archetype, look, material, light preset or curve name.",
       "type": "string"

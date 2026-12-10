@@ -1,0 +1,63 @@
+<!doctype html><meta charset="utf-8">
+<style>
+@font-face{font-family:Grotesk;src:url("../fonts/Inter[opsz,wght].ttf");font-weight:100 900}
+@font-face{font-family:SerifCut;src:url("../fonts/InstrumentSerif-Italic.ttf")}
+@font-face{font-family:Mono;src:url("../fonts/JetBrainsMono[wght].ttf")}
+body{margin:0;overflow:hidden}canvas{display:block}
+</style>
+
+<canvas></canvas><script>
+const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d')
+let w,h,u,portrait,slots,dials,paper,speed,look
+const read=async url=>{const img=new Image();img.src=url;await img.decode();return img}
+const ease=x=>{x=Math.min(1,Math.max(0,x));return x*x*(3-2*x)}
+const cover=(c,img,x,y,a,b)=>{const z=Math.max(a/img.width,b/img.height);c.drawImage(img,(img.width-a/z)/2,(img.height-b/z)/2,a/z,b/z,x,y,a,b)}
+function type(c,text,x,y,size,font,color,max,spacing=0){
+ c.save();c.fillStyle=color;c.textAlign='center';c.font=font.replace('@',size+'px');c.letterSpacing=spacing+'px';c.fillText(text,x,y,max);c.restore()
+}
+window.__cueInit=async cfg=>{
+ w=canvas.width=cfg.width;h=canvas.height=cfg.height;u=Math.min(w,h);portrait=h>w
+ slots=cfg.slots;dials=cfg.dials;speed=cfg.speed||1;look=cfg.look
+ await Promise.all(['900 80px Grotesk','80px SerifCut','30px Mono'].map(f=>document.fonts.load(f)))
+ paper=await read(cfg.materialsBaseUrl+'paper-kraft-grain.png')
+ if(typeof setup==='function')await setup(cfg)
+}
+window.__cueRender=async f=>{
+ ctx.reset()
+ const p=f.beat_progress
+ const timing=look==='depth'?[4,5]:look==='signature'?[9,8]:[6,7]
+ const k=ease(p*timing[0]/speed)*ease((1-p)*timing[1]/speed)
+ ctx.globalAlpha=k
+ await draw(f,p,k)
+}
+let edge
+async function setup(c){edge=await read(c.materialsBaseUrl+'torn-edge-horizontal.png')}
+function draw(f,p,k){
+ const y=h*(1.14-1.34*ease((p-.015)/.742))
+ ctx.globalAlpha=k
+ ctx.save()
+ ctx.fillStyle='#122323';ctx.fillRect(0,0,w,h)
+ ctx.globalCompositeOperation='soft-light';cover(ctx,paper,0,0,w,h)
+ ctx.globalCompositeOperation='source-over'
+ const baseline=portrait?h*.546:h*.592
+ type(ctx,'A   S T U D Y   I N',w*.5,baseline-u*.165,u*.022,'550 @ Mono','#ffd39e',w*.7)
+ type(ctx,slots.word||'Texture',w*.49,baseline+u*.095,u*.324*dials.size,'@ SerifCut','#f9e5bf',w*.91,-u*.009)
+ type(ctx,slots.caption||'THE MATERIAL SERIES     /     04',w*.5,baseline+u*.20,u*.019,'600 @ Mono','#ffbf79',w*.8,u*.002)
+ ctx.restore()
+ ctx.save()
+ ctx.shadowColor='#1c100cc9';ctx.shadowOffsetY=u*.029;ctx.shadowBlur=u*.038
+ ctx.drawImage(edge,0,y-h*.5,w,h)
+ ctx.shadowColor='transparent'
+ ctx.fillStyle='#ecdec4';ctx.fillRect(0,0,w,Math.max(0,y-h*.42))
+ ctx.globalCompositeOperation='source-atop'
+ ctx.restore()
+ const layer=document.createElement('canvas');layer.width=w;layer.height=h
+ const c=layer.getContext('2d')
+ c.drawImage(edge,0,y-h*.5-u*.011,w,h);c.fillRect(0,0,w,Math.max(0,y-h*.42))
+ c.globalCompositeOperation='source-in';cover(c,paper,0,0,w,h)
+ const curl=c.createLinearGradient(0,y-u*.27,0,y+u*.03)
+ curl.addColorStop(0,'#573c2100');curl.addColorStop(.6,'#4c2a1540');curl.addColorStop(.9,'#ffe2a878');curl.addColorStop(1,'#63391a44')
+ c.globalCompositeOperation='source-atop';c.fillStyle=curl;c.fillRect(0,0,w,h)
+ ctx.drawImage(layer,0,0)
+}
+</script>

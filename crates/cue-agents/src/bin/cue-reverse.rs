@@ -84,7 +84,7 @@ fn run() -> Result<(), String> {
         frames: dir.join("frames"),
         gaps: paths.home.join("missing-capabilities.md"),
     };
-    let mut forge = Forge::open(forge_paths, target.clone()).map_err(|e| e.to_string())?;
+    let mut forge = Forge::open(forge_paths.clone(), target.clone()).map_err(|e| e.to_string())?;
     let mut journal = Journal::open(&dir, &run_id).map_err(|e| e.to_string())?;
     journal.listen(Box::new(|e| println!("{}", serde_json::to_string(e).unwrap_or_default())));
     let req = ReverseRequest {
@@ -95,9 +95,24 @@ fn run() -> Result<(), String> {
     };
     let p = main_provider(&paths, &provider)?;
     let space = SpaceId::parse(&format!("reverse-{run_id}")).map_err(|e| e.to_string())?;
-    let mut brain = ModelBrain::new(p, space, model);
+    let is_acp = cue_agents::providers::load_all(&paths)?.iter().any(|m| {
+        m.provider.id.as_str() == provider && matches!(m.provider.kind, cue_contracts::cfg::provider::ProviderKind::Acp)
+    });
+    let mut brain: Box<dyn cue_reverse::Brain> = if is_acp {
+        Box::new(cue_agents::reverse::AcpBrain::new(
+            p,
+            space,
+            model,
+            forge_paths,
+            req.target.clone().ok_or("missing target")?,
+            dir.clone(),
+        )?)
+    } else {
+        Box::new(ModelBrain::new(p, space, model))
+    };
     eprintln!("cue-reverse: run {run_id} in {}", dir.display());
-    let template = pollster::block_on(cue_reverse::run(&req, &mut forge, &mut journal, &mut brain)).map_err(|e| e.to_string())?;
+    let template =
+        pollster::block_on(cue_reverse::run(&req, &mut forge, &mut journal, &mut *brain)).map_err(|e| e.to_string())?;
     eprintln!("cue-reverse: template draft at {template}");
     Ok(())
 }

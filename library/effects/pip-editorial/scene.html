@@ -1,0 +1,69 @@
+<!doctype html><meta charset="utf-8">
+<style>
+@font-face{font-family:Grotesk;src:url("../fonts/Inter[opsz,wght].ttf");font-weight:100 900}
+@font-face{font-family:SerifCut;src:url("../fonts/InstrumentSerif-Italic.ttf")}
+@font-face{font-family:Mono;src:url("../fonts/JetBrainsMono[wght].ttf")}
+body{margin:0;overflow:hidden}canvas{display:block}
+</style>
+
+<canvas></canvas><script>
+const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d')
+let w,h,u,portrait,slots,dials,paper,speed,look
+const read=async url=>{const img=new Image();img.src=url;await img.decode();return img}
+const ease=x=>{x=Math.min(1,Math.max(0,x));return x*x*(3-2*x)}
+const cover=(c,img,x,y,a,b)=>{const z=Math.max(a/img.width,b/img.height);c.drawImage(img,(img.width-a/z)/2,(img.height-b/z)/2,a/z,b/z,x,y,a,b)}
+function type(c,text,x,y,size,font,color,max,spacing=0){
+ c.save();c.fillStyle=color;c.textAlign='center';c.font=font.replace('@',size+'px');c.letterSpacing=spacing+'px';c.fillText(text,x,y,max);c.restore()
+}
+window.__cueInit=async cfg=>{
+ w=canvas.width=cfg.width;h=canvas.height=cfg.height;u=Math.min(w,h);portrait=h>w
+ slots=cfg.slots;dials=cfg.dials;speed=cfg.speed||1;look=cfg.look
+ await Promise.all(['900 80px Grotesk','80px SerifCut','30px Mono'].map(f=>document.fonts.load(f)))
+ paper=await read(cfg.materialsBaseUrl+'paper-kraft-grain.png')
+ if(typeof setup==='function')await setup(cfg)
+}
+window.__cueRender=async f=>{
+ ctx.reset()
+ const p=f.beat_progress
+ const timing=look==='depth'?[4,5]:look==='signature'?[9,8]:[6,7]
+ const k=ease(p*timing[0]/speed)*ease((1-p)*timing[1]/speed)
+ ctx.globalAlpha=k
+ await draw(f,p,k)
+}
+async function draw(f,p,k){
+ const face=f.tracks['subject.face']
+ if(!face||!f.crops['eye.l']||!f.crops.mouth)return
+ const src=await read(f.source_frame_url)
+ const left=face.x+face.w/2>.5
+ for(let i=0;i<2;i++){
+  const r=f.tracks[i?'subject.mouth':'subject.eye.l']
+  const cw=u*(portrait?.314:.385)*dials.size,ch=cw*.535
+  const x=portrait?w*(i?.715:.268)-cw/2:(left?w*.115:w*.715)
+  const y=(portrait?h*.026:h*(i?.49:.19))-(1-k)*u*.032
+  const profile=f.tracks['subject.eye.l'].w<face.w*.18
+  const width=face.w*(profile?.86:.70)
+  const sx=(profile?face.x+face.w*(i?.26:.32):r.x+r.w/2)*src.width
+  const sy=(r.y+r.h/2+face.h*(profile?(i?0:-.026):(i?.014:.038)))*src.height
+  const sw=width*src.width,sh=sw*(ch*.742)/(cw-2*u*.006)
+  const ty=sy/src.height*h
+  const q=portrait?(i?1:-1):(left?-1:1)
+  const ex=(q<0?face.x-.075:face.x+face.w+.075)*w
+  ctx.save()
+  ctx.lineWidth=u*.0012;ctx.strokeStyle='#ffedcaaf'
+  ctx.beginPath();ctx.moveTo(x+cw*.5,y+ch*.55);if(portrait)ctx.lineTo(ex,y+ch+u*.04);else ctx.lineTo(x+cw*.5+(left?1:-1)*cw*.75,y+ch*.55);ctx.lineTo(ex,ty);ctx.lineTo(ex-q*u*.024,ty);ctx.stroke()
+  ctx.fillStyle='#ffb569';ctx.beginPath();ctx.arc(ex-q*u*.024,ty,u*.004,0,7);ctx.fill()
+  ctx.shadowColor='#030814bd';ctx.shadowBlur=u*.035;ctx.shadowOffsetY=u*.015
+  const glass=ctx.createLinearGradient(x,y,x+cw,y+ch)
+  glass.addColorStop(0,'#526273df');glass.addColorStop(.38,'#192333f2');glass.addColorStop(1,'#0c1017f4')
+  ctx.fillStyle=glass;ctx.beginPath();ctx.roundRect(x,y,cw,ch,u*.016);ctx.fill()
+  ctx.shadowColor='transparent';ctx.strokeStyle='#f5ebdc75';ctx.stroke()
+  const g=u*.006
+  ctx.save();ctx.beginPath();ctx.roundRect(x+g,y+g,cw-2*g,ch*.742,u*.011);ctx.clip()
+  ctx.drawImage(src,sx-sw/2,sy-sh/2,sw,sh,x+g,y+g,cw-2*g,ch*.742)
+  ctx.restore()
+  ctx.fillStyle='#ffbb70';ctx.fillRect(x+cw*.06,y+ch*.872,u*.006,u*.006)
+  type(ctx,i?'02   /   VOCAL':'01   /   EYE',x+cw*.51,y+ch*.936,cw*.061,'500 @ Mono','#fff6e2',cw*.8,cw*.008)
+  ctx.restore()
+ }
+}
+</script>

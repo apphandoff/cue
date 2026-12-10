@@ -21,8 +21,12 @@ use cue_media::ff;
 use crate::ReverseError;
 use crate::{gaps, measure, style};
 
+fn io(e: std::io::Error) -> ReverseError {
+    ReverseError::Io(e.to_string())
+}
+
 /// Where a forge reads and writes.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ForgePaths {
     /// The reference clip proofs render on (indexed under `index_root`).
     pub clip: PathBuf,
@@ -175,6 +179,9 @@ impl Forge {
         let out = match c {
             ToolsmithCall::Measure { input } => self.t_measure(Path::new(input), &mut r),
             ToolsmithCall::CreateShader { name, wgsl, params } => self.t_shader(name, wgsl, params, &mut r),
+            ToolsmithCall::CreateWebEffect { name, manifest, html, sample } => {
+                self.t_web(name, manifest, html, sample, &mut r)
+            }
             ToolsmithCall::CreateEffect { name, kdl, sample } => self.t_effect(name, kdl, sample, &mut r),
             ToolsmithCall::CreateCurve { spec } => self.t_craft(&CraftJob::FitCurve(spec.clone()), &mut r),
             ToolsmithCall::Craft { job } => self.t_craft(job, &mut r),
@@ -250,6 +257,84 @@ impl Forge {
         r.frames.push(self.save(&a, &format!("{}-before", name.as_str()))?);
         r.frames.push(self.save(&x, name.as_str())?);
         Ok(())
+    }
+
+    fn t_web(
+        &mut self,
+        name: &Name,
+        manifest: &str,
+        html: &str,
+        sample: &str,
+        r: &mut ToolsmithResult,
+    ) -> Result<(), ReverseError> {
+        let parsed = cue_contracts::doc::component::parse_component(manifest);
+        let component =
+            parsed.doc.filter(|c| c.id == *name && c.web.is_some() && c.dials.len() <= 4).ok_or_else(|| {
+                ReverseError::Spec("expected a web manifest with matching name and at most four dials".into())
+            })?;
+        let effects = self.paths.draft.join("effects");
+        let final_dir = effects.join(name.as_str());
+        std::fs::create_dir_all(&effects).map_err(io)?;
+        let pending = effects.join(format!(".pending-{}-{}", name, std::process::id()));
+        std::fs::create_dir_all(&pending).map_err(io)?;
+        std::fs::write(
+            pending.join(&component.web.ok_or_else(|| ReverseError::Spec("missing web entry".into()))?.entry),
+            html,
+        )
+        .map_err(io)?;
+        let proof = (|| {
+            // A separate smoke engine keeps failed registrations out of the active draft.
+            let mut proof = Smoke::open(
+                &self.paths.clip,
+                &self.paths.index_root,
+                &self.paths.library,
+                &pending,
+                &self.paths.draft.join("resources"),
+                2.,
+            )
+            .map_err(|e| ReverseError::Media(e.to_string()))?;
+            proof.mount_web(manifest, &pending).map_err(ReverseError::Spec)?;
+            r.checks.push(check("registry", true, "validated offline web component"));
+            let ir = proof.compile(sample).map_err(ReverseError::Spec)?;
+            let beat = ir
+                .walk()
+                .into_iter()
+                .find(|n| matches!(&n.kind,cue_doc::ir::IrKind::Web{dir,..} if dir==&pending))
+                .ok_or_else(|| ReverseError::Spec("the proof scene must place this web effect".into()))?
+                .beat
+                .to_string();
+            let findings = proof.critique(sample).map_err(ReverseError::Spec)?;
+            let fails: Vec<_> =
+                findings.iter().filter(|f| f.severity == FindingSeverity::Fail).map(|f| f.reason.as_str()).collect();
+            r.checks.push(check("critic-gate-1", fails.is_empty(), fails.join("; ")));
+            for at in [0.35, 0.65] {
+                let before = proof.engine.web_passes;
+                let a = proof.render(&ir, &beat, at, self.height).map_err(ReverseError::Spec)?;
+                let alpha = proof.engine.web_passes > before;
+                proof.engine.clear_web_cache();
+                let b = proof.render(&ir, &beat, at, self.height).map_err(ReverseError::Spec)?;
+                r.checks.push(check("nonempty-alpha", alpha, format!("{beat} at {at}")));
+                r.checks.push(check(
+                    "deterministic",
+                    a.as_raw() == b.as_raw(),
+                    format!("{beat} at {at}, fresh browser"),
+                ));
+                r.frames.push(self.save(&a, &format!("{name}-{beat}-{at}"))?);
+            }
+            Ok::<_, ReverseError>(())
+        })();
+        let passed = proof.is_ok() && r.checks.iter().all(|c| c.pass);
+        if passed {
+            std::fs::create_dir_all(&final_dir).map_err(io)?;
+            std::fs::write(final_dir.join("scene.html"), html).map_err(io)?;
+            std::fs::write(final_dir.join("manifest.kdl"), manifest).map_err(io)?;
+            self.smoke.mount_web(manifest, &final_dir).map_err(ReverseError::Spec)?;
+            r.artifact = Some(name.to_string());
+        }
+        // Pending contains only the file this call created.
+        std::fs::remove_file(pending.join("scene.html")).map_err(io)?;
+        std::fs::remove_dir(&pending).map_err(io)?;
+        proof
     }
 
     fn t_effect(&mut self, name: &Name, kdl: &str, sample: &str, r: &mut ToolsmithResult) -> Result<(), ReverseError> {

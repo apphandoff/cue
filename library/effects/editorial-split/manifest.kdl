@@ -1,0 +1,14 @@
+component "editorial-split" version=1 renderer="web" entry="scene.html" {
+    effect category="media" use-when="Introduce a chapter with type behind the speaker"
+    slots {
+        word kind="text" optional=#true
+        caption kind="text" optional=#true
+    }
+    anchors primary="frame.center"
+    sides "sandwich"
+    dials {
+        size range="0.75..1.1" default=1.0
+    }
+    looks "glide" "depth" "signature"
+    speed default="default"
+}

@@ -388,5 +388,23 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         rgb = card.tint.rgb * dot(rgb, vec3(0.2126, 0.7152, 0.0722));
     }
     rgb = rgb * (1.0 + card.misc.w);
+    // Refined alpha erosion and scene irradiance in linear light, before lens glue.
+    if (card.plate.w > 0.0 && a > 0.001) {
+        var spill = vec3(0.0);
+        var outside = 0.0;
+        var eroded = a;
+        for (var j = 0; j < 16; j++) {
+            let phi = f32(j) * 2.399963;
+            let d = vec2(cos(phi),sin(phi)) * sqrt((f32(j)+0.5)/16.0) * 12.0 * min(card.misc.x,card.misc.y)/1080.0;
+            let m = textureSampleLevel(tex,samp,uv+duvdx*d.x+duvdy*d.y,0.0).a;
+            eroded = min(eroded,m);
+            let l = textureSampleLevel(mask_map,samp,(in.pos.xy+d)/card.misc.xy,0.0).rgb;
+            spill += l * (1.0-m);
+            outside += 1.0-m;
+        }
+        let band = (1.0-eroded)*smoothstep(0.0,6.0,outside);
+        let light = spill/max(outside,1.0);
+        rgb += (1.0-clamp(rgb,vec3(0.0),vec3(1.0))) * light * band * card.plate.w;
+    }
     return vec4(rgb * a, a);
 }

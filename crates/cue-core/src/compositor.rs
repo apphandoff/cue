@@ -249,6 +249,8 @@ struct Surf {
     /// Geometry a text finish adds round the type (a selection box, a pill): the node's own
     /// `shader=` styles the type, not this.
     decor: bool,
+    // Screen-aligned RGBA already projected by the browser.
+    viewport_overlay: bool,
 }
 
 /// A layer-stage shader bound to a card.
@@ -353,6 +355,9 @@ fn draw_shader(enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, pipe:
 
 /// The engine: device, pipelines, Vello, fonts, caches.
 pub struct Engine {
+    web: cue_webrender::Session,
+    /// Number of nonempty web passes submitted since the last proof checkpoint.
+    pub web_passes: u64,
     pub gpu: Gpu,
     pub pool: GpuPool,
     pub lib: std::sync::Arc<Library>,
@@ -649,6 +654,12 @@ fn rot(v: [f64; 3], rx: f64, ry: f64, rz: f64) -> [f64; 3] {
 }
 
 impl Engine {
+    /// Restart the browser and discard rendered tiles for a fresh determinism proof.
+    pub fn clear_web_cache(&mut self) {
+        self.web.reset();
+        self.clear_tiles();
+    }
+
     /// Drop every cached frame tile from VRAM and RAM (a determinism re-render, a device
     /// rebuild).
     pub fn clear_tiles(&mut self) {
@@ -821,6 +832,8 @@ impl Engine {
         let budget = crate::vram::VramBudget::discover(gpu.info.vendor, gpu.info.device);
         let plugins = crate::plugin::Plugins::new(&gpu.device);
         Ok(Engine {
+            web: cue_webrender::Session::new(library_dir),
+            web_passes: 0,
             plugins,
             tiles: TileCache::default(),
             fingerprint,
@@ -1190,7 +1203,9 @@ impl Engine {
         });
         let has_plate = beat_nodes.iter().any(|n| matches!(n.kind, IrKind::Plate { .. }) && n.span.contains(t));
         let has_matte = beat_nodes.iter().any(|n| matches!(n.kind, IrKind::Matte { .. }));
-        let behind = beat_nodes.iter().any(|n| n.side == Some(Side::Behind) && n.span.contains(t));
+        let behind = beat_nodes.iter().any(|n| {
+            (n.side == Some(Side::Behind) || matches!(n.kind, IrKind::Web { behind: true, .. })) && n.span.contains(t)
+        });
         // the footage's magnification: the camera's push times the plate's cover of the frame
         let zoom = cam.plate[3] / (1.0 - cam.dolly).max(0.2);
         let palette = |n: &str| ir.palette.get(n).copied();
@@ -1367,6 +1382,70 @@ impl Engine {
                 },
             };
             match &n.kind {
+                IrKind::Web { dir, config, digest, behind, front } => {
+                    use serde_json::json;
+                    if *behind && frame_matte.is_none() {
+                        return Err(EngineError::Asset(format!("{} requires an indexed subject matte", n.id)));
+                    }
+                    let mut cfg = config.clone();
+                    cfg["width"] = json!(w);
+                    cfg["height"] = json!(h);
+                    cfg["fps"] = json!(ir.fps.as_f64());
+                    cfg["tokens"] = json!(ir.palette);
+                    cfg["id"] = json!(n.id);
+                    cfg["speed"] = json!(n.speed);
+                    cfg["digest"] = json!(digest);
+                    let mut boxes = json!({"source.text":[],"free_zones":[]});
+                    boxes["free_zones"] = cfg["zones"].clone();
+                    for name in tracks.names() {
+                        if let Some([x, y, bw, bh]) = tracks.rect(&name, src_t) {
+                            let rect = json!({"x":x,"y":y,"w":bw,"h":bh});
+                            if name.starts_with("source.text") {
+                                if let Some(list) = boxes["source.text"].as_array_mut() {
+                                    list.push(rect);
+                                }
+                            } else {
+                                boxes[name] = rect;
+                            }
+                        }
+                    }
+                    let images = if let Some(src) = source.as_ref().and_then(|m| media.footage(m, src_t)) {
+                        let rgb = self.footage_still(&src)?;
+                        cue_webrender::live(rgb.desc.w, rgb.desc.h, rgb.data, &boxes)
+                            .map_err(|e| EngineError::Asset(e.to_string()))?
+                    } else {
+                        json!({})
+                    };
+                    for (pass, z) in match (*behind, *front) {
+                        (true, true) => vec![("behind", -0.05), ("front", n.z.max(0.05))],
+                        (true, false) => vec![("behind", n.z.min(-0.05))],
+                        _ => vec![("full", n.z.max(0.05))],
+                    } {
+                        let info = json!({"t":t.as_secs_f64(),"frame_index":frame,"fps":ir.fps.as_f64(),
+                            "beat_progress":beat_progress,"audio_energy":energy,"is_hit":ir.events.iter().any(|e|matches!(e.kind,BusKind::Hit)&&e.t.0.abs_diff(t.0)<(tpf/2) as u64),
+                            "tracks":boxes,"pass":pass});
+                        let data = self
+                            .web
+                            .render(dir, &cfg, &info, &images)
+                            .map_err(|e| EngineError::Asset(e.to_string()))?;
+                        if data.as_chunks::<4>().0.iter().any(|p| p[3] > 0) {
+                            self.web_passes += 1;
+                        }
+                        let cpu = CpuFrame {
+                            desc: FrameDesc { w, h, format: PixelFormat::Rgba8 },
+                            stride: w * 4,
+                            pts: t,
+                            data,
+                        };
+                        let mut card = footage_card(Tex::Temp(temps.len()), 1., 0., None, z);
+                        card.premult = true;
+                        card.surf.viewport_overlay = true;
+                        card.opacity = st.opacity;
+                        card.order.1 = n.id.to_string();
+                        temps.push((self.upload(&cpu, false), w, h));
+                        draws.push(card);
+                    }
+                }
                 IrKind::Text { font, fallbacks, text, kit: Some(tk), .. } => {
                     let size = st.size.unwrap_or(0.045);
                     let px = (size * f64::from(h)).max(4.0) as f32;
@@ -2264,15 +2343,35 @@ impl Engine {
             d.surf.lin = true;
             d.size = [d.size[0] * grow, d.size[1] * grow];
         }
+        // Snapshot only at the subject boundary. Never sample from the active render target.
+        let wrap_strength = ir.optics.light_wrap.unwrap_or(0.34) as f32;
+        let wrap = (behind && frame_matte.is_some() && wrap_strength > 0.).then(|| {
+            self.pool.lease(
+                &self.gpu.device,
+                PoolKey {
+                    format: HDR,
+                    w,
+                    h,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    mips: 1,
+                    depth: 1,
+                },
+            )
+        });
         let matte_view = frame_matte.and_then(|i| temps.get(i)).map_or(&self.no_matte.view, |x| &x.0.view);
         for d in &draws {
-            let Some(u) = card_uniform(d, &cam, aspect, w, h, frame_matte.is_some()) else { continue };
+            let Some(mut u) = card_uniform(d, &cam, aspect, w, h, frame_matte.is_some()) else { continue };
             let view = match &d.tex {
                 Tex::Cached(hsh) => self.images.get(hsh).map(|x| &x.0.view),
                 Tex::Temp(i) => temps.get(*i).map(|x| &x.0.view),
             };
             let Some(view) = view else { continue };
-            let mask_view = d.surf.mask_map.as_ref().and_then(|h| self.images.get(h)).map_or(matte_view, |x| &x.0.view);
+            let mask_view = if let Some(sc) = wrap.as_ref().filter(|_| d.order.1 == "~subject") {
+                u.v[20][3] = wrap_strength;
+                &sc.view
+            } else {
+                d.surf.mask_map.as_ref().and_then(|h| self.images.get(h)).map_or(matte_view, |x| &x.0.view)
+            };
             let range = if d.surf.deform.is_some() {
                 let grow = [-f64::from(u.v[19][0]), -f64::from(u.v[19][1])];
                 let Some(mv) = mesh_vertices(d, &cam, aspect, w, h, grow) else { continue };
@@ -2385,7 +2484,26 @@ impl Engine {
             let mut start = 0usize;
             for k in 0..=steps.len() {
                 let end = steps.get(k).map_or(groups.len(), |s| s.0).max(start);
-                if end > start || k == 0 {
+                if let Some(sc) = &wrap
+                    && let Some(i) = groups[start..end].iter().position(|g| g.2.1 == "~subject")
+                {
+                    let split = start + i;
+                    draw_cards(
+                        &mut enc,
+                        &hdr.view,
+                        k == 0,
+                        &groups[start..split],
+                        &self.card_pipe,
+                        &self.mesh_pipe,
+                        vb,
+                    );
+                    enc.copy_texture_to_texture(
+                        hdr.texture.as_image_copy(),
+                        sc.texture.as_image_copy(),
+                        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                    );
+                    draw_cards(&mut enc, &hdr.view, false, &groups[split..end], &self.card_pipe, &self.mesh_pipe, vb);
+                } else if end > start || k == 0 {
                     draw_cards(&mut enc, &hdr.view, k == 0, &groups[start..end], &self.card_pipe, &self.mesh_pipe, vb);
                 }
                 start = end;
@@ -3122,7 +3240,8 @@ fn project(
             // reframed by the plate's pan and turned by its roll, in scene units so the turn
             // stays rigid on any aspect
             let (s, co) = roll.to_radians().sin_cos();
-            let (sx, sy) = (c[0] * aspect - cam.plate[0], c[1] - cam.plate[1]);
+            let (pan_x, pan_y) = if d.surf.viewport_overlay { (0., 0.) } else { (cam.plate[0], cam.plate[1]) };
+            let (sx, sy) = (c[0] * aspect - pan_x, c[1] - pan_y);
             let (rx, ry) = (sx * co - sy * s, sx * s + sy * co);
             let (nx, ny) = (rx * 2.0 * zoom / aspect, ry * 2.0 * zoom);
             clip[i] = [nx as f32, ny as f32, 0.5, 1.0];
@@ -3439,6 +3558,7 @@ fn engine_fingerprint(library_dir: &Path) -> ContentHash {
     for src in [
         include_str!("shaders/card.wgsl"),
         include_str!("shaders/glue.wgsl"),
+        include_str!("../../../tools/cue-webrender/worker.mjs"),
         include_str!("shaders/nv12.wgsl"),
         include_str!("shaders/matte.wgsl"),
         include_str!("shaders/yuv.wgsl"),

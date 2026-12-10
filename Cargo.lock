@@ -611,9 +611,10 @@ dependencies = [
 
 [[package]]
 name = "cue-agents"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "async-trait",
+ "base64 0.13.1",
  "cue-contracts",
  "cue-core",
  "cue-doc",
@@ -633,7 +634,7 @@ dependencies = [
 
 [[package]]
 name = "cue-contracts"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "async-trait",
  "kdl",
@@ -652,12 +653,13 @@ dependencies = [
 
 [[package]]
 name = "cue-core"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "blake3",
  "bytemuck",
  "cue-contracts",
  "cue-doc",
+ "cue-webrender",
  "half",
  "lz4_flex",
  "naga",
@@ -679,7 +681,7 @@ dependencies = [
 
 [[package]]
 name = "cue-critic"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "async-trait",
  "cue-contracts",
@@ -690,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "cue-doc"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "cue-contracts",
  "kdl",
@@ -705,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "cue-harness"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "cue-contracts",
  "cue-core",
@@ -728,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "cue-index"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -753,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "cue-media"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "blake3",
  "cue-contracts",
@@ -768,7 +770,7 @@ dependencies = [
 
 [[package]]
 name = "cue-res"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "cue-contracts",
  "cue-core",
@@ -790,7 +792,7 @@ dependencies = [
 
 [[package]]
 name = "cue-reverse"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "async-trait",
  "cue-contracts",
@@ -807,6 +809,16 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "cue-webrender"
+version = "1.10.0"
+dependencies = [
+ "base64 0.13.1",
+ "blake3",
+ "image",
+ "serde_json",
 ]
 
 [[package]]
@@ -3815,7 +3827,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "clap",
  "cue-contracts",

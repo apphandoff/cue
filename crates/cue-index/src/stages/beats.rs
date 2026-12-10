@@ -545,7 +545,7 @@ pub fn free_zones(
     still: &CpuFrame,
 ) -> (Vec<FreeZone>, Vec<[f32; 4]>) {
     let (gw, gh) = if ph >= pw { (GRID_SHORT, GRID_LONG) } else { (GRID_LONG, GRID_SHORT) };
-    let sample: Vec<usize> = (f0..=f1).step_by(3).collect();
+    let sample: Vec<usize> = (f0..=f1).collect();
     let mut free = vec![true; gw * gh];
     let ui = |x: usize, y: usize| {
         let (fx, fy) = ((x as f64 + 0.5) / gw as f64, (y as f64 + 0.5) / gh as f64);
@@ -581,7 +581,15 @@ pub fn free_zones(
     let get = |a: &str, f: usize| tracks.get(a).and_then(|v| v.get(f)).and_then(Option::as_ref).filter(|s| s.conf >= 0.5);
     let text: Vec<&String> = tracks.keys().filter(|a| a.starts_with("source.text.")).collect();
     let mut hand_boxes: Vec<[f32; 4]> = Vec::new();
+    if ph > pw {
+        mark(&mut free, [0.29, 0.40, 0.43, 0.40], 0.02, 0.02);
+    }
     for f in &sample {
+        for name in ["subject.head", "subject.body", "subject.chest", "subject.torso", "prop.mic", "prop.microphone"] {
+            if let Some(s) = get(name, *f) {
+                mark(&mut free, s.rect, 0.018, 0.012);
+            }
+        }
         let bands = (1..=super::person::BODY_BANDS).map(|k| format!("subject.body.b{k}"));
         for body in std::iter::once("subject.silhouette".to_owned()).chain(bands) {
             if let Some(s) = get(&body, *f) {

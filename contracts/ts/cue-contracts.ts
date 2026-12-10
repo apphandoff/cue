@@ -726,6 +726,7 @@ export type CompareAnswer = {
 
 /**  A validated component file. */
 export type ComponentDoc = {
+	web?: WebLayer | null,
 	id: Name,
 	version: number,
 	origin: Origin,
@@ -1894,6 +1895,8 @@ export type Optics = {
 	lut?: string | null,
 	grain?: Grain | null,
 	halation?: number | null,
+	/**  Strength of light scattered from the plates behind a subject, from 0 to 1. */
+	light_wrap?: number | null,
 	aberration?: Aberration | null,
 	vignette?: number | null,
 	gate_weave?: number | null,
@@ -2958,6 +2961,8 @@ params?: (number | null)[] } |
  *  with on the reference clip.
  */
 { tool: "create_effect"; name: Name; kdl: string; sample: string } | 
+/**  Forge an offline, frame-locked web scene and prove its alpha and rendered frames twice. */
+{ tool: "create_web_effect"; name: Name; manifest: string; html: string; sample: string } | 
 /**  Fit a motion curve from samples or a track; saved when no library curve fits. */
 { tool: "create_curve"; spec: FitCurveSpec } | 
 /**  Any procedural craft job (v1 §2.6). */
@@ -3143,6 +3148,12 @@ export type VideoCodec = "h264" | "hevc" | "prores" | "av1";
 
 /**  What the provider's models can see. */
 export type Vision = "none" | "image" | "video";
+
+/**  A frame-locked scene mounted beside its manifest. */
+export type WebLayer = {
+	entry: string,
+	sandwich: boolean,
+};
 
 export type WipeAxis = "x" | "y";
 

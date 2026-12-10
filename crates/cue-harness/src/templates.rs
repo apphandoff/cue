@@ -99,6 +99,7 @@ impl Templates {
         let mut dirs = vec![self.library.join("components"), self.library.join("effects")];
         if let Some(d) = &tpl.dir {
             dirs.push(d.join("components"));
+            dirs.push(d.join("effects"));
         }
         if let Some(s) = space_root {
             dirs.push(s.join("components"));
@@ -108,13 +109,19 @@ impl Templates {
             let mut files: Vec<PathBuf> = rd
                 .filter_map(Result::ok)
                 .map(|e| e.path())
+                .map(|p| if p.is_dir() { p.join("manifest.kdl") } else { p })
+                .filter(|p| p.is_file())
                 .filter(|p| p.extension().is_some_and(|x| x == "kdl"))
                 .collect();
             files.sort();
             for f in files {
                 let src =
                     std::fs::read_to_string(&f).map_err(|e| HarnessError::Storage(format!("{}: {e}", f.display())))?;
-                reg.add(&src).map_err(|d| HarnessError::Template(format!("{}: {}", f.display(), lines(&d))))?;
+                let id =
+                    reg.add(&src).map_err(|d| HarnessError::Template(format!("{}: {}", f.display(), lines(&d))))?;
+                if f.ends_with("manifest.kdl") {
+                    reg.web_dirs.insert(id.to_string(), f.parent().unwrap_or(&d).to_owned());
+                }
             }
         }
         Ok(reg)

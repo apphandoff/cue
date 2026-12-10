@@ -125,6 +125,13 @@ pub enum EffectCategory {
     Title,
 }
 
+/// A frame-locked scene mounted beside its manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, specta::Type)]
+pub struct WebLayer {
+    pub entry: String,
+    pub sandwich: bool,
+}
+
 /// The `effect` block of an effect manifest.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, specta::Type)]
 pub struct EffectMeta {
@@ -177,6 +184,9 @@ pub enum Origin {
 /// A validated component file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, specta::Type)]
 pub struct ComponentDoc {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub web: Option<WebLayer>,
     pub id: Name,
     pub version: u32,
     pub origin: Origin,
@@ -394,7 +404,20 @@ pub fn parse_component(src: &str) -> Parsed<ComponentDoc> {
     };
     let from = if r.has("from") { r.parsed(&mut cx, "from", Code::BadValue, Name::parse) } else { None };
     let material = if r.has("material") { r.parsed(&mut cx, "material", Code::BadValue, Name::parse) } else { None };
-    r.finish(&mut cx, &["version", "origin", "from", "material"]);
+    let mut web = if r.has("renderer") || r.has("entry") {
+        let renderer = r.str(&mut cx, "renderer");
+        let entry = r.str(&mut cx, "entry");
+        if renderer.as_deref() != Some("web") || entry.as_deref() != Some("scene.html") {
+            cx.emit(
+                Diagnostic::new(Code::BadValue, "web components require renderer=web and entry=scene.html")
+                    .at("component"),
+            );
+        }
+        Some(WebLayer { entry: "scene.html".into(), sandwich: false })
+    } else {
+        None
+    };
+    r.finish(&mut cx, &["version", "origin", "from", "material", "renderer", "entry"]);
     let at = id.as_ref().map_or_else(|| "component".to_owned(), ToString::to_string);
     cx.canvas = matches!(origin, Some(Origin::Canvas));
 
@@ -464,6 +487,13 @@ pub fn parse_component(src: &str) -> Parsed<ComponentDoc> {
             "sides" => {
                 let mut r = NodeReader::new(c, "sides");
                 for s in r.arg_strs(&mut cx) {
+                    if s == "sandwich"
+                        && let Some(w) = &mut web
+                    {
+                        w.sandwich = true;
+                        sides.extend([Side::Behind, Side::Front]);
+                        continue;
+                    }
                     match Side::ALL.iter().find(|(k, _)| *k == s) {
                         Some((_, v)) => sides.push(*v),
                         None => {
@@ -629,13 +659,20 @@ pub fn parse_component(src: &str) -> Parsed<ComponentDoc> {
             _ => unknown_child(&mut cx, &at, c, CHILDREN),
         }
     }
-    if layers.is_empty() && !cx.diags.has_errors() {
+    if web.is_some() && (!layers.is_empty() || sides.is_empty() || effect.is_none()) {
+        cx.emit(
+            Diagnostic::new(Code::BadValue, "a web effect needs sides and effect metadata, with no native layers")
+                .at(at.clone()),
+        );
+    }
+    if web.is_none() && layers.is_empty() && !cx.diags.has_errors() {
         cx.emit(Diagnostic::new(Code::MissingField, "a component has at least one layer").at(at.clone()));
     }
 
     let ok = !cx.diags.has_errors();
     let doc = match (ok, id, version, origin) {
         (true, Some(id), Some(version), Some(origin)) => Some(ComponentDoc {
+            web,
             id,
             version,
             origin,

@@ -1,0 +1,13 @@
+component "magazine-flip" version=1 renderer="web" entry="scene.html" {
+    effect category="media" use-when="Turn a printed spread with live footage on both pages"
+    slots {
+        word kind="text" optional=#true
+    }
+    anchors primary="frame.center"
+    sides "front"
+    dials {
+        size range="0.75..1.1" default=1.0
+    }
+    looks "glide" "depth" "signature"
+    speed default="default"
+}

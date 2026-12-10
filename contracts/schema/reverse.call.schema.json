@@ -78,6 +78,36 @@
       ]
     },
     {
+      "description": "Forge an offline, frame-locked web scene and prove its alpha and rendered frames twice.",
+      "type": "object",
+      "properties": {
+        "tool": {
+          "type": "string",
+          "const": "create_web_effect"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "manifest": {
+          "type": "string"
+        },
+        "html": {
+          "type": "string"
+        },
+        "sample": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "tool",
+        "name",
+        "manifest",
+        "html",
+        "sample"
+      ]
+    },
+    {
       "description": "Fit a motion curve from samples or a track; saved when no library curve fits.",
       "type": "object",
       "properties": {

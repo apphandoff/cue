@@ -1,5 +1,5 @@
 # STATE
-updated: 2026-12-09 · by: Claude (Opus 5.5) · commit: see `git log -1`
+updated: 2026-12-10 · by: Codex · commit: see `git log -1`
 
 ## phase board
 | phase | status | acceptance | last result |
@@ -116,10 +116,27 @@ updated: 2026-12-09 · by: Claude (Opus 5.5) · commit: see `git log -1`
 
 ## v1 Toolsmith /reverse (08, `crates/cue-reverse`)
 - Harness-layer crate: `journal.rs` (append-only JSONL of `ReverseEnvelope`, torn-tail repair, resume by stage, replay `since(seq)`) · `measure.rs` (cuts from histogram jumps, OKLab k-means palette + accent, grade fitted vs a neutral prior → `LutSpec`, `source.text.*` type events with fitted entrance curves) · `forge.rs` (Toolsmith executor on the reference clip via `Smoke`: shader = naga + 64×64 dry run + render + changes-the-frame + deterministic; effect = registry + compile + render + critic gate 1; curve/craft via the craft runner; render_compare pairs rebuild/reference frames; write_style; file_gap) · `style.rs` (measured header from `raw.style.cue`, LUT baked, linted by `parse_style`) · `gaps.rs` (`missing-capabilities.md` upsert, dedupe by name) · `run.rs` (stage FSM over a `Brain`, budget, `tool_defs()` cut from the contract schema). Agents: `cue-agents/src/reverse.rs` `ModelBrain` (native loop; native provider now honours `SessionConfig.tools`) + `cue-reverse` bin (`~/.cue/reverse/<run>/`, events on stdout).
-- Gates: clippy `-D warnings` clean (reverse, agents) · `cue-reverse` lib 9/9 · `tests/forge.rs` real-footage run on clip 1 passes (ripple shader proven, broken shader located at 2:x, face-stamped effect fails gate 1, head-riding effect passes, LUT + style written, resume refused after done) · agents lib 9/9. Not run: a live model run (needs a provider key; ACP providers need the Toolsmith on MCP, not built).
+- Gates: clippy `-D warnings` clean (reverse, agents) · `cue-reverse` lib 9/9 · `tests/forge.rs` real-footage run on clip 1 passes (ripple shader proven, broken shader located at 2:x, face-stamped effect fails gate 1, head-riding effect passes, LUT + style written, resume refused after done) · agents lib 9/9. The historical v1 proof did not include a live model run.
 
 ## working law
 Small targeted per-crate checks in the foreground (`cargo clippy -p <crate>`, `cargo test -p <crate> --lib`). Never chain slow multi-crate accept runs in one background call; never re-run closed phases.
 
-## next entry point
-Contracts frozen at 1.9.0. The next work is Codex's, in the order of `CODEX_HANDOFF.md`: (a) the Tauri v2 Glass Cockpit in `app/` against `contracts/ts/cue-contracts.ts`, (b) Canvas Half 2 (ImageGen adapter, `art`/`parts`/`trace`, Asset Gate), (c) the integration, acceptance and bugfix sweeps (`cargo xtask accept p1…p6`, a live `/reverse` run).
+## Cinema engine pivot
+
+- Contracts 1.10.0 add the web component manifest, optical light-wrap intensity, and the Toolsmith web effect call. The editor still exposes 11 verbs.
+- The renderer uses one CDP worker per engine. It serves vendored assets and current source/crops on loopback, supplies beat time and tracks, and uploads premultiplied RGBA passes through the existing compositor. Optics still run after all layers. The engine and the worker both cache frames.
+- Five effects and seven 2K materials are in the library. The batch accepts typed editor calls, writes a regular scene document and uses the native export pipeline. See `CINEMA_PROOF.md` for shots, commands, timings and observed limitations.
+- Toolsmith web authoring validates a manifest and real footage renders. ACP mounts a separate stdio server. Native ModelBrain retains the measurements and recent tool pairs when it compacts history.
+
+## Cinema verification
+
+- `cargo xtask accept p1` passed all five gates. The contract suite reported 34 passed and the generated TypeScript type-check reported zero errors.
+- `cargo clippy --workspace -- -D warnings` passed. `cargo xtask contracts --check` matched all 58 output files.
+- Chromium reported hardware ANGLE D3D11 on Intel UHD Graphics 630. Two different split-depth passes produced distinct alpha buffers, and a repeated pass returned identical PNG bytes.
+- The source clips have no audio stream. The proof makes no claim about dialogue-driven pacing or transcription. Browser-heavy export is slower than real time on this machine.
+- Local Toolsmith MCP proof passed Gate 1 and alpha detection. Two pairs of independently rendered frames matched byte for byte. A signed-in ACP run is still unverified.
+- Regression renders covered 26 native effects and 21 shaders on both primary excerpts. All five cinema effects rendered one full-resolution frame each on both additional clips.
+
+## Next entry point
+
+Use `tools/cue-webrender/final.json` with `cue-cinema` on a locally indexed clip. The next performance work belongs at `tools/cue-webrender/worker.mjs` and `crates/cue-webrender/src/lib.rs`. Measure CDP capture and PNG transport separately and keep the alpha and frame repeatability checks when replacing that path. Expand the held-out style proof from the supplied reference edits. The interface remains frozen.

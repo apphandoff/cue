@@ -327,50 +327,7 @@ impl Harness {
         // the node: <beat>.<component>[.<n>]
         let scene = o.space.read("scene.kdl")?.unwrap_or_default();
         let doc0 = doc_of(&scene)?;
-        let base = format!("{}.{}", a.beat.as_str(), a.component.as_str());
-        let mut id = base.clone();
-        let mut n = 2;
-        while doc0.nodes().any(|x| x.id.as_str() == id) {
-            id = format!("{base}.{n}");
-            n += 1;
-        }
-        let id = NodeId::parse(&id).map_err(|e| fail(Code::Args, Some("/component"), e.to_string()))?;
-        let at = a.at.clone().unwrap_or_default();
-        let anchor = at.anchor.map(|x| x.to_string()).or_else(|| comp.anchors.primary.as_ref().map(ToString::to_string)).unwrap_or_else(|| "zone:best".into());
-        let mut line = format!("    component {} use={} anchor={}", q(id.as_str()), q(a.component.as_str()), q(&anchor));
-        let tag = |v: serde_json::Value| v.as_str().map(str::to_owned).unwrap_or_default();
-        if let Some(s) = at.side {
-            line.push_str(&format!(" side={}", q(&tag(to_value(&s)?))));
-        }
-        if let Some(z) = &at.zone {
-            line.push_str(&format!(" zone={}", q(z)));
-        }
-        if let Some(b) = at.band {
-            line.push_str(&format!(" band={}", q(&tag(to_value(&b)?))));
-        }
-        if let Some(l) = &a.look {
-            line.push_str(&format!(" look={}", q(l.as_str())));
-        }
-        if let Some(s) = a.speed {
-            line.push_str(&format!(" speed={}", q(&tag(to_value(&s)?))));
-        }
-        let node_text = |slots: &BTreeMap<String, SlotArg>| {
-            let mut t = format!("{line} {{\n");
-            if !slots.is_empty() {
-                t.push_str("        slots {\n");
-                for (k, v) in slots {
-                    let vals = match slot_text(v) {
-                        SlotValue::One(s) => q(&s),
-                        SlotValue::List(l) => l.iter().map(|s| q(s)).collect::<Vec<_>>().join(" "),
-                    };
-                    t.push_str(&format!("            {k} {vals}\n"));
-                }
-                t.push_str("        }\n");
-            }
-            t.push_str("    }");
-            t
-        };
-        let node = parse_node_in(&doc0, &a.beat, &node_text(&a.slots))?;
+        let (id, node) = placement(&doc0, &comp, a)?;
         let (before, after, ir0, ir1, _) = self.edit_scene(o, &records, |d| {
             cue_doc::patch::insert_node(d, node).map_err(|e| fail(Code::Conflict, None, e.to_string()))
         })?;
@@ -715,4 +672,57 @@ mod tests {
         let r = (rel_lum(&w) + 0.05) / (rel_lum(&k) + 0.05);
         assert!((r - 21.0).abs() < 1e-6);
     }
+}
+
+/// Shared semantic placement for interactive and batch editing.
+pub(crate) fn placement(doc0: &SceneDoc, comp: &ComponentDoc, a: &PlaceArgs) -> Result<(NodeId, Node), VerbError> {
+    let base = format!("{}.{}", a.beat.as_str(), a.component.as_str());
+    let mut id = base.clone();
+    let mut n = 2;
+    while doc0.nodes().any(|x| x.id.as_str() == id) {
+        id = format!("{base}.{n}");
+        n += 1;
+    }
+    let id = NodeId::parse(&id).map_err(|e| fail(Code::Args, Some("/component"), e.to_string()))?;
+    let at = a.at.clone().unwrap_or_default();
+    let anchor = at
+        .anchor
+        .map(|x| x.to_string())
+        .or_else(|| comp.anchors.primary.as_ref().map(ToString::to_string))
+        .unwrap_or_else(|| "zone:best".into());
+    let mut line = format!("    component {} use={} anchor={}", q(id.as_str()), q(a.component.as_str()), q(&anchor));
+    let tag = |v: serde_json::Value| v.as_str().map(str::to_owned).unwrap_or_default();
+    if let Some(s) = at.side {
+        line.push_str(&format!(" side={}", q(&tag(to_value(&s)?))));
+    }
+    if let Some(z) = &at.zone {
+        line.push_str(&format!(" zone={}", q(z)));
+    }
+    if let Some(b) = at.band {
+        line.push_str(&format!(" band={}", q(&tag(to_value(&b)?))));
+    }
+    if let Some(l) = &a.look {
+        line.push_str(&format!(" look={}", q(l.as_str())));
+    }
+    if let Some(s) = a.speed {
+        line.push_str(&format!(" speed={}", q(&tag(to_value(&s)?))));
+    }
+    let node_text = |slots: &BTreeMap<String, SlotArg>| {
+        let mut t = format!("{line} {{\n");
+        if !slots.is_empty() {
+            t.push_str("        slots {\n");
+            for (k, v) in slots {
+                let vals = match slot_text(v) {
+                    SlotValue::One(s) => q(&s),
+                    SlotValue::List(l) => l.iter().map(|s| q(s)).collect::<Vec<_>>().join(" "),
+                };
+                t.push_str(&format!("            {k} {vals}\n"));
+            }
+            t.push_str("        }\n");
+        }
+        t.push_str("    }");
+        t
+    };
+    let node = parse_node_in(doc0, &a.beat, &node_text(&a.slots))?;
+    Ok((id, node))
 }

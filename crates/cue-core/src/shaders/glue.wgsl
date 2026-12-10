@@ -113,7 +113,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         if (g.extra.x > 0.5 && g.extra.x < 1.5) {
             n = select(-0.5, 0.15, (ip.y % 3u) == 0u);
         }
-        col = col + n * g.size.w * 0.12 * (1.0 - lum * 0.6);
+        col = col + n * g.size.w * 0.12 * sqrt(clamp(lum, 0.004, 1.0)) * (1.0 - lum * 0.6);
     }
     return vec4(to_srgb(clamp(col, vec3(0.0), vec3(1.0))), 1.0);
 }

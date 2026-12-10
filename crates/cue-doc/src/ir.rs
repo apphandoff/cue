@@ -309,6 +309,13 @@ pub enum IrKind {
         border_width: f64,
     },
     /// A component instance; its layers are the node's children.
+    Web {
+        dir: std::path::PathBuf,
+        digest: ContentHash,
+        config: serde_json::Value,
+        behind: bool,
+        front: bool,
+    },
     Instance {
         component: String,
         version: u32,

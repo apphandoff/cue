@@ -1,0 +1,48 @@
+[
+  {
+    "verb": "place",
+    "args": {
+      "beat": "b01",
+      "component": "editorial-split",
+      "slots": {}
+    }
+  },
+  {
+    "verb": "place",
+    "args": {
+      "beat": "b02",
+      "component": "pip-editorial",
+      "slots": {}
+    }
+  },
+  {
+    "verb": "place",
+    "args": {
+      "beat": "b03",
+      "component": "magazine-flip",
+      "slots": {}
+    }
+  },
+  {
+    "verb": "place",
+    "args": {
+      "beat": "b04",
+      "component": "torn-world-reveal",
+      "slots": {}
+    }
+  },
+  {
+    "verb": "place",
+    "args": {
+      "beat": "b05",
+      "component": "orbit-kinetic",
+      "slots": {}
+    }
+  },
+  {
+    "verb": "render",
+    "args": {
+      "mode": "draft"
+    }
+  }
+]

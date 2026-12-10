@@ -1,0 +1,14 @@
+component "torn-world-reveal" version=1 renderer="web" entry="scene.html" {
+    effect category="media" use-when="Peel open a full-bleed kraft print"
+    slots {
+        word kind="text" optional=#true
+        caption kind="text" optional=#true
+    }
+    anchors primary="frame.center"
+    sides "front"
+    dials {
+        size range="0.75..1.1" default=1.0
+    }
+    looks "glide" "depth" "signature"
+    speed default="default"
+}
