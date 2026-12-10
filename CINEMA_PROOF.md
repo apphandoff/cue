@@ -20,7 +20,7 @@ The batch uses five `place` calls and one `render` call. Cue compiles the same c
 {"verb":"render","args":{"mode":"final"}}
 ```
 
-The source breathes between the eased entrances and exits. Beat `b06` is an untreated hold on the speaker with the same lens pass and LUT.
+The source breathes between the eased entrances and exits. The magazine and tear cut away on the beat with opaque backgrounds and eased motion inside the shot. Beat `b06` holds on the speaker with the same lens pass and LUT.
 
 ## Visual revisions
 
@@ -31,11 +31,15 @@ The source breathes between the eased entrances and exits. Beat `b06` is an untr
 | Magazine flip | Both pages repeated the same framing, and the landscape curl came too close to the top. | Used a wider shot on the left, a closer live crop on the right and on the turn, and backed the camera up in landscape. The page bends across 64 width segments over the printed spine and uses separate front and back materials. |
 | Torn world reveal | The lip covered the display word at the midpoint, and the title got too little time on screen. | Moved the word down and moved the full-width fiber edge through the frame sooner. The held title leaves room to read the deckled edge and shadow. |
 | Orbit kinetic | Landscape type clipped the top, and without a visible path the spacing looked arbitrary. | Added a projected ring, reduced the portrait radius, and constrained type near the upper edge. The matted subject occludes the far arc. Foreground words stay above the eyes in the reviewed frames. |
-| Cinema reel | The first draft was a batch of stills that revealed the cropping and depth issues above. | Rendered six beats with all five effects, one unified grade and a quiet ending. Both timelines were reviewed through shot changes and fades. |
+| Cinema reel | The first draft was a batch of stills that revealed the cropping and depth issues above. | Rendered six beats with all five effects, one unified grade and a quiet ending. The motion review caught the magazine and torn title ghosting over the microphone during fades. The final pass cuts to opaque backgrounds to remove that overlap. |
 
 ## Render times
 
-The final batch rendered the portrait in **467.80 seconds** and the landscape in **345.23 seconds**, with both exports running on the same Windows machine. Each export produced 360 frames. The earlier full-resolution pass took 338.87 and 248.10 seconds respectively. The second five-frame draft batch took 9.89 to 11.70 seconds per clip. Individual shots were extracted from those timeline renders, so they do not have independent export timings. CDP PNG capture is the performance bottleneck. The native encode path alone does not describe the speed of a browser-heavy edit.
+The final batch rendered the portrait in **405.33 seconds** and the landscape in **298.22 seconds**, with both exports running on the same Windows machine. Each export produced 360 frames. The earlier full-resolution pass took 338.87 and 248.10 seconds respectively. The second five-frame draft batch took 9.89 to 11.70 seconds per clip. Individual shots were extracted from those timeline renders, so they do not have independent export timings. CDP PNG capture is the performance bottleneck. The native encode path alone does not describe the speed of a browser-heavy edit.
+
+## Optical check
+
+Rendered the same 1080 × 1920 editorial frame with `light_wrap` at 0 and 0.34. The difference image isolates the hair and shoulder edges, with the strongest change where the display type meets the hairline. The compositor applies the wrap to the matte before the shared grade. See `target/cinema-proof/light-wrap-comparison.jpg`.
 
 ## Compatibility checks
 

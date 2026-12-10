@@ -5,6 +5,19 @@ change set: bump `cue-contracts`'s version, regenerate this folder (`cargo xtask
 update the golden fixtures, update every dependent crate, re-run every affected acceptance suite,
 and record it here and in `STATE.md`.
 
+## 1.10.0 — cinema layers
+
+- Component manifests can declare `renderer="web" entry="scene.html"`. The optional
+  `ComponentDoc.web` field carries the entry point and the split-depth flag. The
+  KDL shorthand `sides "sandwich"` enables both depth passes.
+- The style header accepts optional `[optics].light_wrap` in the range 0 to 1.
+  An absent value uses the compositor default.
+- `ToolsmithCall::CreateWebEffect` adds a web proof operation to the separate
+  Toolsmith interface. The editor catalog still contains the same 11 verbs.
+- Regenerated component, style-header and reverse call schemas plus TypeScript
+  bindings. Verified P1, the generated contracts, workspace clippy with warnings
+  denied, real Toolsmith proofs over stdio MCP and native renders on both clips.
+
 ## 1.9.0 — freeze for the interface: craft over canvas, the Toolsmith's run events
 
 - `CanvasOp::CanvasCraft { craft: CraftJob }` and `CanvasResult.crafted`: the craft runner is an
