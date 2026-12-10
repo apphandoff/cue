@@ -244,3 +244,13 @@ pub struct ReverseEnvelope {
     pub t_ms: u64,
     pub event: ReverseEvent,
 }
+
+/// `reverse_replay`'s arguments: the run and the last `seq` the card saw (0 for all).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, specta::Type)]
+#[serde(deny_unknown_fields)]
+pub struct ReverseReplayArgs {
+    pub run: String,
+    #[serde(default)]
+    #[specta(type = specta_typescript::Number)]
+    pub since: u64,
+}

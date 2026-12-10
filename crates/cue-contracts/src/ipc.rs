@@ -695,6 +695,18 @@ pub const COMMANDS: &[CommandSig] = &[
         result: "FeedExport",
         doc: "Developer Mode: export .cue/feed.jsonl.",
     },
+    CommandSig {
+        name: "reverse_start",
+        args: "ReverseRequest",
+        result: "string",
+        doc: "Start (or resume, same target) a /reverse run; returns its run id. Events arrive as `reverse` on the space stream.",
+    },
+    CommandSig {
+        name: "reverse_replay",
+        args: "ReverseReplayArgs",
+        result: "ReverseEnvelope[]",
+        doc: "A run's journal after `since` (a reconnecting run card).",
+    },
 ];
 
 #[cfg(test)]

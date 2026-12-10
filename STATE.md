@@ -122,4 +122,4 @@ updated: 2026-12-09 · by: Claude (Opus 5.5) · commit: see `git log -1`
 Small targeted per-crate checks in the foreground (`cargo clippy -p <crate>`, `cargo test -p <crate> --lib`). Never chain slow multi-crate accept runs in one background call; never re-run closed phases.
 
 ## next entry point
-P6 M5, the critic (`mega-spec/09`): gate 1 analytic over the document IR (collisions, dead frames, offbeat hits, contrast, safe area) against a 40-defect seeded test doc; gate 2 pairwise eyes; gate 3 taste. Then `accept p6` closes P6. Also: with the owner's OK, add 4–6 public-domain paintings to `templates/arthur/resources/paintings/` (plus manifest entries) and place painting-cutaway in the arthur test.
+Contracts frozen at 1.9.0. The next work is Codex's, in the order of `CODEX_HANDOFF.md`: (a) the Tauri v2 Glass Cockpit in `app/` against `contracts/ts/cue-contracts.ts`, (b) Canvas Half 2 (ImageGen adapter, `art`/`parts`/`trace`, Asset Gate), (c) the integration, acceptance and bugfix sweeps (`cargo xtask accept p1…p6`, a live `/reverse` run).

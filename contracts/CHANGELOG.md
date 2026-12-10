@@ -5,6 +5,24 @@ change set: bump `cue-contracts`'s version, regenerate this folder (`cargo xtask
 update the golden fixtures, update every dependent crate, re-run every affected acceptance suite,
 and record it here and in `STATE.md`.
 
+## 1.9.0 — freeze for the interface: craft over canvas, the Toolsmith's run events
+
+- `CanvasOp::CanvasCraft { craft: CraftJob }` and `CanvasResult.crafted`: the craft runner is an
+  agent surface through `canvas` (invariant 7 keeps 11 verbs); `catalog/tools.json` says so.
+- `reverse.rs` (new): `ReverseRequest`/`ReverseInput`/`ReverseMode`, the Toolsmith's
+  `ToolsmithCall` (tag `tool`) and `ToolsmithResult` with its `ForgeCheck`s, `Measured`,
+  `TypeEvent`, `Gap`, `ReverseStage`/`ReverseStageState`, and the sequenced
+  `ReverseEnvelope { run, seq, t_ms, event: ReverseEvent }`. Schemas `reverse.request`,
+  `reverse.call`, `reverse.result`, `reverse.event`; TS bindings in `ts/cue-contracts.ts`.
+- Tauri commands `reverse_start` (`ReverseRequest` → run id) and `reverse_replay`
+  (`ReverseReplayArgs` → `ReverseEnvelope[]`).
+- `EventBody::Reverse { event }` (`kind: "reverse"`): a run's events ride a space's `CueEvent`
+  stream; the interface folds them into the run card and resumes from the envelope's `seq`.
+- Why: v1 wrap-up — the interface (Tauri cockpit) is built against these surfaces next.
+- Affected: `verbs.rs`, `reverse.rs`, `ipc.rs`, `export.rs`, generated `catalog/` `schema/` `ts/`.
+  Suites re-run: `contracts --check`, workspace clippy `-D warnings`, fast `--lib` tests,
+  `cue-reverse` real-footage forge test.
+
 ## 1.8.0 — amendment: the critic's slop finding
 
 - `Code::FSlop` (`F_SLOP`, finding): a visible move on a linear or constant-speed ease, re-checked

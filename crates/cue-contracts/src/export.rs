@@ -106,6 +106,7 @@ fn ts_types() -> Types {
         .register::<reverse::ToolsmithCall>()
         .register::<reverse::ToolsmithResult>()
         .register::<reverse::ReverseEnvelope>()
+        .register::<reverse::ReverseReplayArgs>()
         .register::<codes::Code>()
         .register::<codes::CodeKind>()
         .register::<codes::Diagnostic>()

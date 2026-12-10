@@ -2319,6 +2319,12 @@ export type ReverseMode =
 /**  A creator's breakdown pack. */
 "pack";
 
+/**  `reverse_replay`'s arguments: the run and the last `seq` the card saw (0 for all). */
+export type ReverseReplayArgs = {
+	run: string,
+	since?: number,
+};
+
 /**  A `/reverse` run request. */
 export type ReverseRequest = {
 	mode: ReverseMode,
@@ -3247,6 +3253,10 @@ export interface CueCommands {
 	settings_set(args: Settings): Promise<Unit>;
 	/** Developer Mode: export .cue/feed.jsonl. */
 	feed_export(args: SpaceArgs): Promise<FeedExport>;
+	/** Start (or resume, same target) a /reverse run; returns its run id. Events arrive as `reverse` on the space stream. */
+	reverse_start(args: ReverseRequest): Promise<string>;
+	/** A run's journal after `since` (a reconnecting run card). */
+	reverse_replay(args: ReverseReplayArgs): Promise<ReverseEnvelope[]>;
 }
 
 export const COMMAND_NAMES = [
@@ -3285,6 +3295,8 @@ export const COMMAND_NAMES = [
 	"settings_get",
 	"settings_set",
 	"feed_export",
+	"reverse_start",
+	"reverse_replay",
 ] as const satisfies readonly (keyof CueCommands)[];
 
 /** Default fix hints for every code. */
