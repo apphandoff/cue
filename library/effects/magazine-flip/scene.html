@@ -53,11 +53,11 @@ function setup(){
 }
 async function draw(f,p,k){
  const img=await read(f.source_frame_url)
- ctx.globalAlpha=k
+ ctx.globalAlpha=1
  const fade=ctx.createRadialGradient(w*.45,h*.38,u*.1,w*.5,h*.5,u*.94)
  fade.addColorStop(0,'#40322b');fade.addColorStop(1,'#100f10')
  ctx.fillStyle=fade;ctx.fillRect(0,0,w,h)
- ctx.globalAlpha=k*.105;cover(ctx,paper,0,0,w,h);ctx.globalAlpha=k
+ ctx.globalAlpha=.105;cover(ctx,paper,0,0,w,h);ctx.globalAlpha=1
  const turn=ease((p-.18)/.66)
  book.rotation.set(-.23+.06*ease(p),.09-.18*turn,.092-.04*turn)
  book.scale.setScalar((.87+.09*k)*dials.size)

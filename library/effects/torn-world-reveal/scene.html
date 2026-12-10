@@ -34,7 +34,7 @@ let edge
 async function setup(c){edge=await read(c.materialsBaseUrl+'torn-edge-horizontal.png')}
 function draw(f,p,k){
  const y=h*(1.14-1.34*ease((p-.015)/.742))
- ctx.globalAlpha=k
+ ctx.globalAlpha=1
  ctx.save()
  ctx.fillStyle='#122323';ctx.fillRect(0,0,w,h)
  ctx.globalCompositeOperation='soft-light';cover(ctx,paper,0,0,w,h)

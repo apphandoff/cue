@@ -9,7 +9,6 @@ updated: 2026-12-10 · by: Codex · commit: see `git log -1`
 | P3 index | **closed** | `cargo xtask accept p3` (per-test, see below) | clippy -D warnings clean · `cargo test -p cue-index --lib` 26/26 in 0.3 s · integration tests green individually (numbers below) |
 | P4 craft kit | **closed** | `cargo xtask accept p4` | PASS 4/4 in 15.2 s (2026-12-09) |
 | P5 agents + harness + res | **closed** | `cargo xtask accept p5` | PASS 8/8 in 373 s (2026-12-09) |
-| P6 arthur + critic | **M4 met, M5 open** | `cargo xtask accept p6` (steps run individually, see below) | clippy -D warnings clean · cue-core lib green · P6 arthur test PASS 418 s · live M4 PASS (agy, 1 turn, 45 verbs, exported, 0 findings) |
 | P7–P8 | not started | — | — |
 
 ## P3 results (GTX 1050 Ti, local fallback path because no Groq key on this machine)
@@ -76,7 +75,7 @@ updated: 2026-12-10 · by: Codex · commit: see `git log -1`
 ## crates
 | crate | state | fast check |
 |---|---|---|
-| cue-contracts | frozen 1.3.0 | `cargo test -p cue-contracts` |
+| cue-contracts | frozen 1.10.0 | `cargo xtask accept p1` |
 | cue-doc | compiler front end, IR, printer, patches, kit layouts | `cargo test -p cue-doc` |
 | cue-core | solver, fonts, wgpu lit compositor, vello_cpu shapes + kit rasters, rig verbs, VRAM ladder, tile cache | `cargo test -p cue-core` |
 | cue-media | FFmpeg 8.1, HW enc/dec, mixer, export, preview stream | `cargo test -p cue-media` |

@@ -28,14 +28,14 @@ The source breathes between the eased entrances and exits. Beat `b06` is an untr
 |---|---|---|
 | Editorial split | Early grain preview was harsh in the hoodie. Several letters touched, and the landscape subtitle sat on the speaker's neck. | Adjusted grain in shadows, opened the letter spacing, added light wrap in linear light, and moved the landscape subtitle into open space. |
 | PIP editorial | Tight crops cut off the eye. Profile tracking returned tiny boxes on the landscape shot, leaving both panels unreadable. | Sized the images relative to the tracked face, biased the profile crops to the visible features, and rerouted both landscape leaders. In portrait the cards stay above the subject. |
-| Magazine flip | Both pages repeated the same framing, and the landscape curl came too close to the top. | Used a wider shot on the left, a closer live crop on the right and on the turn, and backed the camera up in landscape. The page bends across 64 width segments over the printed spine. |
+| Magazine flip | Both pages repeated the same framing, and the landscape curl came too close to the top. | Used a wider shot on the left, a closer live crop on the right and on the turn, and backed the camera up in landscape. The page bends across 64 width segments over the printed spine and uses separate front and back materials. |
 | Torn world reveal | The lip covered the display word at the midpoint, and the title got too little time on screen. | Moved the word down and moved the full-width fiber edge through the frame sooner. The held title leaves room to read the deckled edge and shadow. |
 | Orbit kinetic | Landscape type clipped the top, and without a visible path the spacing looked arbitrary. | Added a projected ring, reduced the portrait radius, and constrained type near the upper edge. The matted subject occludes the far arc. Foreground words stay above the eyes in the reviewed frames. |
 | Cinema reel | The first draft was a batch of stills that revealed the cropping and depth issues above. | Rendered six beats with all five effects, one unified grade and a quiet ending. Both timelines were reviewed through shot changes and fades. |
 
 ## Render times
 
-The final batch rendered the portrait in **338.87 seconds** and the landscape in **248.10 seconds** while both exports shared one machine with a GTX 1050 Ti. Each export produced 360 frames. The second five-frame draft batch took 9.89 to 11.70 seconds per clip. Individual shots were extracted from those timeline renders, so they do not have independent export timings. CDP PNG capture is the performance bottleneck. The native encode path alone does not describe the speed of a browser-heavy edit.
+The final batch rendered the portrait in **467.80 seconds** and the landscape in **345.23 seconds**, with both exports running on the same Windows machine. Each export produced 360 frames. The earlier full-resolution pass took 338.87 and 248.10 seconds respectively. The second five-frame draft batch took 9.89 to 11.70 seconds per clip. Individual shots were extracted from those timeline renders, so they do not have independent export timings. CDP PNG capture is the performance bottleneck. The native encode path alone does not describe the speed of a browser-heavy edit.
 
 ## Compatibility checks
 
