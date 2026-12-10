@@ -1,0 +1,17 @@
+component "body-wrap-lines" version=1 {
+    effect category="caption" use-when="a line the speaker says about themselves, set word by word along the outline of their head and shoulders"
+    slots {
+        text kind="text"
+    }
+    anchors primary="subject.head" allow="subject.silhouette"
+    sides "front"
+    dials {
+        size range="0.7..1.3" default=1.0
+        stagger range="0.02..0.12" default=0.05
+        tone kind="token" default="ink"
+    }
+    looks "glide" "domino" "elastic-letters" "signature"
+    speed default="default"
+
+    layer "wrap" text role="sans-bold" slot="slot.text" anchor="primary" path="silhouette" around="subject.head" per="word" stagger="dial.stagger" size="dial.size*0.042" tint="dial.tone" z=0.2 in="float" out="fade"
+}

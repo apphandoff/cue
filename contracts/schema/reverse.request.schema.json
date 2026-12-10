@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ReverseRequest",
+  "description": "A `/reverse` run request.",
+  "type": "object",
+  "properties": {
+    "mode": {
+      "$ref": "#/$defs/ReverseMode"
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ReverseInput"
+      }
+    },
+    "target": {
+      "description": "The template the run writes (`templates/<target>/`); a new slug when absent.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Name"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "budget": {
+      "description": "Tool calls the run may make before it must synthesise (a multi-hour run is long, not\nunbounded). 0 = the default, 400.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "default": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "mode",
+    "inputs"
+  ],
+  "$defs": {
+    "ReverseMode": {
+      "description": "What the user dropped (08 §1).",
+      "oneOf": [
+        {
+          "description": "Finished edits: one template.",
+          "type": "string",
+          "const": "finished"
+        },
+        {
+          "description": "Raw + edit pairs or before/after showcases.",
+          "type": "string",
+          "const": "pairs"
+        },
+        {
+          "description": "An editing tutorial: native components, curves and gap entries.",
+          "type": "string",
+          "const": "tutorial"
+        },
+        {
+          "description": "A creator's breakdown pack.",
+          "type": "string",
+          "const": "pack"
+        }
+      ]
+    },
+    "ReverseInput": {
+      "description": "One input: a local file (a URL is fetched to disk before the run).",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "note": {
+          "description": "\"ignore the outro CTA\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ]
+    },
+    "Name": {
+      "description": "A component, effect, archetype, look, material, light preset or curve name.",
+      "type": "string"
+    }
+  }
+}

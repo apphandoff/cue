@@ -1,0 +1,20 @@
+component "image-trail" version=1 {
+    effect category="media" use-when="a run of images pouring out of the speaker's hand, each one trailing the last as the hand moves"
+    slots {
+        images kind="list<media>" min=2 max=6
+    }
+    anchors primary="subject.hand.r" allow="subject.hand.l" "subject.chest"
+    sides "front"
+    dials {
+        size range="0.6..1.3" default=1.0
+        trail range="0.02..0.05" default=0.045
+        step range="0.03..0.12" default=0.06
+        tilt range="0..10" default=5
+    }
+    looks "domino" "glide" "smart-overshoot"
+    speed default="default"
+
+    repeat n="len(slot.images)" stagger="0.06s" {
+        layer "img" prop res="slot.images[i]" shadow="auto" anchor="primary" offset="i*dial.step,i*dial.step*0.6" lag="0.04+i*dial.trail" rotation="i*dial.tilt-6" size="dial.size*0.2" z="front" in="scale" out="fade"
+    }
+}

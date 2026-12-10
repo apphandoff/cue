@@ -1,0 +1,19 @@
+component "behind-glow" version=1 {
+    effect category="emphasis" use-when="a word set huge behind the speaker while a neon rim traces their outline in front of it"
+    slots {
+        word kind="text"
+    }
+    anchors primary="subject.head" allow="subject.chest" "frame.center"
+    sides "behind"
+    dials {
+        size range="0.6..1.4" default=1.0
+        glow range="0.3..1" default=0.8
+        lift range="0..0.25" default=0.13
+        tone kind="token" default="ink"
+    }
+    looks "depth" "glide" "signature" "molten-edge"
+    speed default="default"
+
+    layer "word" text role="display" slot="slot.word" side="behind" anchor="primary" offset="0,dial.lift" size="dial.size*0.24" tint="dial.tone" in="rack-focus" out="fade"
+    layer "rim" fx kind="silhouette-glow" amount="dial.glow" params="0.95 0.7 0.24 4 1 0.35" z=5
+}

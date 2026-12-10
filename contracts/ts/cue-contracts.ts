@@ -362,6 +362,14 @@ export type CanvasCamera = {
 	camera: CameraSpec,
 };
 
+/**
+ *  Procedural craft (v1 §2.6): hand-drawn geometry, charts, LUTs, masks, gobos, textures,
+ *  fitted curves or a sandboxed script, registered as space resources. Needs no draft.
+ */
+export type CanvasCraft = {
+	craft: CraftJob,
+};
+
 export type CanvasDial = {
 	dial: string,
 	range: string,
@@ -395,7 +403,7 @@ export type CanvasNew = {
 };
 
 /**  One canvas operation (05 §4). Each op has a distinct required key. */
-export type CanvasOp = CanvasNew | CanvasDraw | CanvasImport | CanvasTrace | CanvasArt | CanvasParts | CanvasRig | CanvasMaterial | CanvasAnimate | CanvasLight | CanvasCamera | CanvasSlot | CanvasDial | CanvasPreview | CanvasSave;
+export type CanvasOp = CanvasNew | CanvasDraw | CanvasImport | CanvasTrace | CanvasArt | CanvasParts | CanvasRig | CanvasMaterial | CanvasAnimate | CanvasLight | CanvasCamera | CanvasSlot | CanvasDial | CanvasPreview | CanvasSave | CanvasCraft;
 
 /**  Half 2: decompose existing art into a part set. */
 export type CanvasParts = {
@@ -418,6 +426,8 @@ export type CanvasResult = {
 	sheet?: FrameUri | null,
 	parts?: PartInfo[],
 	errors?: Diagnostic[],
+	/**  For `craft`: what was made (`@res:` refs, a fitted curve) and the tool's notes. */
+	crafted?: CraftResult | null,
 };
 
 export type CanvasRig = {
@@ -661,7 +671,9 @@ export type Code =
 /**  A provider-side failure surfaced to the model. */
 "E_PROVIDER" | 
 /**  An internal invariant broke; the transaction rolled back. */
-"E_INTERNAL" | "F_COLLISION" | "F_PLACEMENT" | "F_DEAD" | "F_OFFBEAT" | "F_CAPTION_GAP" | "F_CONTRAST" | "F_UNSEATED" | "F_REPEAT" | "F_TRANSITION_REPEAT" | "F_BACKDROP_REPEAT" | "F_DRIFT" | "F_AUDIO" | "F_SAFE" | "F_WEAK" | "F_TASTE_MISSING" | "F_TASTE_ORPHANED" | "R_ILLEGAL_TRANSITION" | "R_PROVIDER_UNAVAILABLE" | "R_RETRIES_EXHAUSTED" | "R_APP_CLOSED";
+"E_INTERNAL" | "F_COLLISION" | "F_PLACEMENT" | "F_DEAD" | "F_OFFBEAT" | "F_CAPTION_GAP" | "F_CONTRAST" | "F_UNSEATED" | "F_REPEAT" | "F_TRANSITION_REPEAT" | "F_BACKDROP_REPEAT" | "F_DRIFT" | "F_AUDIO" | "F_SAFE" | 
+/**  A visible move on a linear or constant-speed ease (00 invariant 6, re-checked in the IR). */
+"F_SLOP" | "F_WEAK" | "F_TASTE_MISSING" | "F_TASTE_ORPHANED" | "R_ILLEGAL_TRANSITION" | "R_PROVIDER_UNAVAILABLE" | "R_RETRIES_EXHAUSTED" | "R_APP_CLOSED";
 
 /**  What family a code belongs to. */
 export type CodeKind = 
@@ -1047,7 +1059,9 @@ export type EncodeSettings = {
 export type Energy = "flat" | "rise" | "hit" | "release" | "rise→hit" | "hit→release";
 
 /**  The event body, tagged by `kind`. */
-export type EventBody = { kind: "run.state"; state: RunState } | { kind: "msg.delta"; msg: MsgId; text: string } | { kind: "msg.done"; msg: MsgId } | { kind: "tool.start"; call: CallId; verb: Verb } | { kind: "tool.args_delta"; call: CallId; json: string } | { kind: "tool.result"; call: CallId; ok: boolean; summary: string; diff?: string | null; frame?: FrameUri | null; spill?: SpillUri | null } | { kind: "gate.open"; gate: Gate } | { kind: "gate.resolved"; gate: GateId; answer: GateAnswer } | { kind: "index.progress"; job: JobId; stage: number; pct: number | null } | { kind: "index.ready"; job: JobId } | { kind: "render.progress"; job: JobId; pct: number | null } | { kind: "critic.findings"; findings: Finding[] } | { kind: "user.commit"; commit: CommitId; lines: string[] } | { kind: "snapshot"; state: SpaceSnapshot } | { kind: "error"; code: string; message: string };
+export type EventBody = { kind: "run.state"; state: RunState } | { kind: "msg.delta"; msg: MsgId; text: string } | { kind: "msg.done"; msg: MsgId } | { kind: "tool.start"; call: CallId; verb: Verb } | { kind: "tool.args_delta"; call: CallId; json: string } | { kind: "tool.result"; call: CallId; ok: boolean; summary: string; diff?: string | null; frame?: FrameUri | null; spill?: SpillUri | null } | { kind: "gate.open"; gate: Gate } | { kind: "gate.resolved"; gate: GateId; answer: GateAnswer } | { kind: "index.progress"; job: JobId; stage: number; pct: number | null } | { kind: "index.ready"; job: JobId } | { kind: "render.progress"; job: JobId; pct: number | null } | { kind: "critic.findings"; findings: Finding[] } | { kind: "user.commit"; commit: CommitId; lines: string[] } | { kind: "snapshot"; state: SpaceSnapshot } | 
+/**  A `/reverse` run's sequenced event (08): the run card folds these. */
+{ kind: "reverse"; event: ReverseEnvelope } | { kind: "error"; code: string; message: string };
 
 export type ExportArgs = {
 	space: SpaceId,
@@ -1159,6 +1173,17 @@ export type FloatSpec = {
 	freq: number | null,
 };
 
+/**  One check a forged artifact passed or failed. */
+export type ForgeCheck = {
+	/**
+	 *  `naga`, `dry-run-64`, `renders`, `changes-the-frame`, `deterministic`, `registry`,
+	 *  `compiles`, `critic-gate-1`, `curve-fit`.
+	 */
+	check: string,
+	pass: boolean,
+	detail: string,
+};
+
 /**  The closed set of output frame rates. Each one is an integer number of ticks per frame. */
 export type Fps = "23.976" | "24" | "25" | "29.97" | "30" | "48" | "50" | "59.94" | "60" | "120";
 
@@ -1184,6 +1209,21 @@ export type FreeZone = {
 	/**  Mean contrast ratio available for light and for dark text. */
 	contrast_light: number | null,
 	contrast_dark: number | null,
+};
+
+/**
+ *  One entry of `missing-capabilities.md` (08 §12): a visual problem and the one primitive
+ *  that would make it effortless. Never a host-app recipe.
+ */
+export type Gap = {
+	name: Name,
+	effect: string,
+	hack: string,
+	primitive: string,
+	checked: string[],
+	unlocks: string[],
+	/**  Where it was seen (`<input>@<time>`). */
+	seen: string[],
 };
 
 /**  A persisted question. No timeout; survives restarts. */
@@ -1706,6 +1746,24 @@ export type Material = {
 	boil?: Boil | null,
 };
 
+/**  What stage 3 measured in one reference (08 §5). Measured, never described. */
+export type Measured = {
+	input: string,
+	duration_s: number | null,
+	/**  Shots per minute and the mean shot length (s). */
+	cuts_per_min: number | null,
+	shot_mean_s: number | null,
+	/**
+	 *  Recurring colours of the picture, most frequent first (`#rrggbb`), and the accent: the
+	 *  most saturated recurring one.
+	 */
+	palette: string[],
+	accent?: string | null,
+	/**  The grade, fitted against a neutral prior; bakes to a `.cube` with the craft lab. */
+	grade: LutSpec,
+	type_events: TypeEvent[],
+};
+
 /**  Probe result for one media file. */
 export type MediaInfo = {
 	duration: Ticks,
@@ -2223,6 +2281,62 @@ export type Retry = {
 	max: number,
 	backoff_ms: number[],
 };
+
+/**
+ *  One event in a run's append-only journal: sequenced so a reconnecting interface resumes
+ *  from the last `seq` it saw, and a resumed run skips the stages already done.
+ */
+export type ReverseEnvelope = {
+	run: string,
+	seq: number,
+	/**  Milliseconds since the run started. */
+	t_ms: number,
+	event: ReverseEvent,
+};
+
+/**  What a run reports (08 §9, 10): the interface folds these into the run card. */
+export type ReverseEvent = { kind: "started"; mode: ReverseMode; inputs: number; budget: number } | { kind: "stage"; stage: ReverseStage; state: ReverseStageState } | { kind: "progress"; stage: ReverseStage; done: number; total: number; note: string } | { kind: "measured"; measured: Measured } | 
+/**  One Toolsmith call and its proof. */
+{ kind: "tool"; result: ToolsmithResult } | { kind: "gap"; gap: Gap } | 
+/**  The model's own words between calls (its reasoning stays in the run log). */
+{ kind: "note"; text: string } | { kind: "done"; template: string } | { kind: "failed"; code: Code; message: string };
+
+/**  One input: a local file (a URL is fetched to disk before the run). */
+export type ReverseInput = {
+	path: string,
+	/**  "ignore the outro CTA". */
+	note?: string | null,
+};
+
+/**  What the user dropped (08 §1). */
+export type ReverseMode = 
+/**  Finished edits: one template. */
+"finished" | 
+/**  Raw + edit pairs or before/after showcases. */
+"pairs" | 
+/**  An editing tutorial: native components, curves and gap entries. */
+"tutorial" | 
+/**  A creator's breakdown pack. */
+"pack";
+
+/**  A `/reverse` run request. */
+export type ReverseRequest = {
+	mode: ReverseMode,
+	inputs: ReverseInput[],
+	/**  The template the run writes (`templates/<target>/`); a new slug when absent. */
+	target?: Name | null,
+	/**
+	 *  Tool calls the run may make before it must synthesise (a multi-hour run is long, not
+	 *  unbounded). 0 = the default, 400.
+	 */
+	budget?: number,
+};
+
+/**  The pipeline stages (08 §2), plus `forge` (the Toolsmith building what the style needs). */
+export type ReverseStage = "detect" | "decompose" | "measure" | "vocabulary" | "judgment" | "forge" | "synthesise" | "prove" | "present";
+
+/**  Where a stage stands. */
+export type ReverseStageState = "started" | "done" | "skipped";
 
 /**  Camera rigs (01 §4). Users and models never keyframe camera fields raw. */
 export type Rig = { rig: "push"; amount: number | null; ease: Ease } | { rig: "pull"; amount: number | null; ease: Ease } | { rig: "truck"; dir: Dir; amount: number | null; ease: Ease } | { rig: "orbit"; target: string; deg: number | null; ease: Ease } | { rig: "tilt-settle"; deg: number | null; spring: Name } | { rig: "rack"; from: NodeId; to: NodeId } | { rig: "whip"; dir: Dir } | { rig: "topdown"; height: number | null } | { rig: "follow"; anchor: Anchor; lag: number | null; stiffness: number | null } | 
@@ -2825,6 +2939,53 @@ export type ToolDef = {
 	input_schema: unknown,
 };
 
+/**  One Toolsmith tool call (08, v1 §5). */
+export type ToolsmithCall = 
+/**  Measure a reference video (it must be indexed). */
+{ tool: "measure"; input: string } | 
+/**  A WGSL `@plugin:` shader: `fn effect(uv, px) -> vec4<f32>` over the plugin prelude. */
+{ tool: "create_shader"; name: Name; wgsl: string; 
+/**  Parameters for the proof render. */
+params?: (number | null)[] } | 
+/**
+ *  An effect manifest (a component with an `effect` block, 07) and a scene body to prove it
+ *  with on the reference clip.
+ */
+{ tool: "create_effect"; name: Name; kdl: string; sample: string } | 
+/**  Fit a motion curve from samples or a track; saved when no library curve fits. */
+{ tool: "create_curve"; spec: FitCurveSpec } | 
+/**  Any procedural craft job (v1 §2.6). */
+{ tool: "craft"; job: CraftJob } | 
+/**
+ *  Render a scene body on the reference clip at beat fractions (`b03:0.6`), beside the
+ *  reference's own frames at `reference_s` when given: a pair for the eyes.
+ */
+{ tool: "render_compare"; scene: string; frames: string[]; reference_s?: (number | null)[] } | 
+/**
+ *  Write the template: the measured header is cue's; the body (≤ 250 words, every line
+ *  backed by evidence) and the archetype list are the model's.
+ */
+{ tool: "write_style"; body: string; archetypes: string[]; components: Name[] } | 
+/**  File a gap in `missing-capabilities.md` (08 §12). */
+{ tool: "file_gap"; gap: Gap };
+
+/**  What a Toolsmith call returns: the artifact, its proof and the frames to look at. */
+export type ToolsmithResult = {
+	tool: string,
+	ok: boolean,
+	/**
+	 *  The artifact's reference: `@plugin:<name>`, `<name>` (effect), `curve:<name>`, `@res:…`,
+	 *  or the written template folder.
+	 */
+	artifact?: string | null,
+	checks?: ForgeCheck[],
+	/**  Rendered PNGs (absolute paths) for the eyes or the user. */
+	frames?: string[],
+	diagnostics?: Diagnostic[],
+	measured?: Measured | null,
+	crafted?: CraftResult | null,
+};
+
 export type TornSide = "top" | "bottom" | "left" | "right";
 
 /**  A torn-paper alpha mask (white = paper): one ripped edge with fibres. */
@@ -2891,6 +3052,16 @@ export type TuneResult = {
 
 /**  What `tune` changes: a node, a beat, `camera:<beat>`, `transition:<beat>` or `timeline`. */
 export type TuneTarget = string;
+
+/**  A burnt-in text event read from a reference (OCR tracks): when, where and how tall. */
+export type TypeEvent = {
+	/**  Seconds in the reference. */
+	t: [(number | null), (number | null)],
+	/**  Normalised `[x, y, w, h]` where it settled. */
+	rect: [(number | null), (number | null), (number | null), (number | null)],
+	/**  The entrance, fitted to a curve (none when it cut in). */
+	entrance?: FittedCurve | null,
+};
 
 /**  `[type]`: roles map to `"Family:style"`; effects only ever name roles. */
 export type TypeSection = {
@@ -3205,6 +3376,7 @@ export const CODE_HINTS: Record<Code, string> = {
 	"F_DRIFT": "make the beat's nodes match its storyboard archetype",
 	"F_AUDIO": "lower the music or the master so true peak ≤ −1 dBTP and voice leads by ≥ 9 dB",
 	"F_SAFE": "move the node out of the platform UI zones",
+	"F_SLOP": "give the move a library curve or a spring: tune <node> {curve: snap-settle}",
 	"F_WEAK": "apply the eyes' fix through tune or place",
 	"F_TASTE_MISSING": "re-apply the committed taste patch; never undo it",
 	"F_TASTE_ORPHANED": "the user must re-attach or drop the orphaned patch",

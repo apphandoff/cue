@@ -91,7 +91,7 @@ impl Verb {
                 "Change dials of placed nodes, a beat's camera, its transition or the timeline pacing. Out-of-range values clamp and are reported."
             }
             Verb::Canvas => {
-                "Author a new component from engine primitives: diagram kit, rigged part sets from parts/trace, materials, rigs, slots and dials."
+                "Author a new component from engine primitives (diagram kit, rigged part sets from parts/trace, materials, rigs, slots and dials), or craft a resource procedurally with {craft: {tool, name, ...}}: hand-drawn strokes, arrows, brackets, diagrams, charts, LUTs, torn masks, gobos, textures, fitted curves, sandboxed scripts."
             }
             Verb::Render => {
                 "Render a draft or the final export and run the critic. Long work: returns a job; findings arrive by beat."
@@ -902,6 +902,9 @@ canvas_ops! {
     CanvasDial { dial: String, range: String, #[specta(type = specta_typescript::Unknown)] default: serde_json::Value }
     CanvasPreview { preview: PreviewSpec }
     CanvasSave { save: SaveSpec }
+    /// Procedural craft (v1 §2.6): hand-drawn geometry, charts, LUTs, masks, gobos, textures,
+    /// fitted curves or a sandboxed script, registered as space resources. Needs no draft.
+    CanvasCraft { craft: crate::craft::CraftJob }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, specta::Type)]
@@ -941,6 +944,10 @@ pub struct CanvasResult {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[specta(optional)]
     pub errors: Vec<Diagnostic>,
+    /// For `craft`: what was made (`@res:` refs, a fitted curve) and the tool's notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub crafted: Option<crate::craft::CraftResult>,
 }
 
 // ── 9 render ───────────────────────────────────────────────────────────────────────────────

@@ -1,0 +1,20 @@
+component "cards-around" version=1 {
+    effect category="media" use-when="two to five photos or screenshots the speaker refers to, fanned round their torso like cards held up to the camera"
+    slots {
+        cards kind="list<media>" min=2 max=5
+    }
+    anchors primary="subject.torso" allow="subject.chest" "subject.hand.r" "frame.center"
+    sides "front"
+    dials {
+        size range="0.6..1.3" default=1.0
+        spread range="0.1..0.3" default=0.19
+        fan range="0..14" default=8
+        follow range="0..0.12" default=0.04
+    }
+    looks "domino" "smart-overshoot" "glide" "swing"
+    speed default="default"
+
+    repeat n="len(slot.cards)" stagger="0.07s" {
+        layer "card" prop res="slot.cards[i]" shadow="auto" anchor="primary" offset="(i-(len(slot.cards)-1)/2)*dial.spread,0.02" rotation="(i-(len(slot.cards)-1)/2)*dial.fan" lag="dial.follow+i*0.02" size="dial.size*0.24" z="front" in="scale" out="fade"
+    }
+}

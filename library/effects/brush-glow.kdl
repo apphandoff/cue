@@ -1,0 +1,20 @@
+component "brush-glow" version=1 {
+    effect category="emphasis" use-when="a word the speaker hits hard, slammed over a hand-painted brush stroke that glows"
+    slots {
+        word kind="text"
+    }
+    anchors primary="zone:best" allow="frame.center" "subject.chest"
+    sides "front"
+    dials {
+        size range="0.6..1.4" default=1.0
+        weight range="12..40" default=26
+        glow range="0..1" default=0.5
+    }
+    looks "smart-overshoot" "signature" "glide" "swing"
+    speed default="default"
+
+    layer "stroke" shape generator="line" stroke="accent" width="dial.weight" length="dial.size*0.46" taper="0.2..1" boil=0.35 trim="0..1" anchor="primary" offset="+0.00,-0.03" z="front-0.1" {
+        animate prop="trim" from=0 to=1 curve="signature" over="0.4s"
+    }
+    layer "word" text role="display" slot="slot.word" side="front" anchor="primary" size="dial.size*0.095" glow="dial.glow" tint="ink" z="front+0.05" in="slam" out="fade"
+}

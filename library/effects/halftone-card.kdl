@@ -1,0 +1,18 @@
+component "halftone-card" version=1 {
+    effect category="media" use-when="a printed-matter moment: a turned card of the speaker in halftone dots with a label"
+    slots {
+        label kind="text" optional=#true
+    }
+    anchors primary="zone:best" allow="frame.center"
+    sides "front"
+    dials {
+        size range="0.6..1.3" default=1.0
+        yaw range="-30..30" default=-14
+        tone kind="token" default="ink"
+    }
+    looks "glide" "depth" "smart-overshoot"
+    speed default="default"
+
+    layer "card" view of="subject.head" zoom=0.8 anchor="primary" size="dial.size*0.38" radius=0.012 border="dial.tone" border-width=0.005 shader="halftone" spin="dial.yaw" z=0.6 in="scale" out="fade"
+    layer "label" text role="mono" slot="slot.label" side="front" anchor="primary" offset="0,0-dial.size*0.23" size=0.03 tint="dial.tone" z=0.62 in="type-on" out="fade"
+}

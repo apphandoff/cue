@@ -1,0 +1,17 @@
+component "puffy-type" version=1 {
+    effect category="emphasis" use-when="a playful word or two, inflated like a balloon letter by letter"
+    slots {
+        word kind="text"
+    }
+    anchors primary="zone:best" allow="frame.center" "subject.chest"
+    sides "front"
+    dials {
+        size range="0.6..1.4" default=1.0
+        stagger range="0.02..0.1" default=0.045
+        tone kind="token" default="accent"
+    }
+    looks "elastic-letters" "smart-overshoot" "swing"
+    speed default="default"
+
+    layer "word" text role="display" slot="slot.word" side="front" anchor="primary" per="glyph" stagger="dial.stagger" finish="puffy" shader="glyph-puffy" size="dial.size*0.11" tint="dial.tone" in="scale" out="fade"
+}

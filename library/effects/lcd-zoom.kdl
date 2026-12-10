@@ -1,0 +1,17 @@
+component "lcd-zoom" version=1 {
+    effect category="media" use-when="a punch-in on the speaker shown on a little screen, sub-pixels and all, for a tech or retro beat"
+    slots {
+        label kind="text" optional=#true
+    }
+    anchors primary="zone:best" allow="frame.center"
+    sides "front"
+    dials {
+        size range="0.6..1.3" default=1.0
+        zoom range="0.6..1.6" default=1.1
+    }
+    looks "smart-overshoot" "glide" "signature"
+    speed default="default"
+
+    layer "screen" view of="subject.face" zoom="dial.zoom" anchor="primary" size="dial.size*0.36" radius=0.03 border="ink" border-width=0.007 shader="lcd" z=0.6 in="scale" out="fade"
+    layer "label" text role="mono" slot="slot.label" side="front" anchor="primary" offset="0,0-dial.size*0.22" size=0.03 z=0.62 in="type-on" out="fade"
+}

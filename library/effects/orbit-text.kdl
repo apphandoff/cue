@@ -1,0 +1,16 @@
+component "orbit-text" version=1 {
+    effect category="title" use-when="a mantra or a repeated phrase circling the speaker's head in perspective, the far side passing behind them"
+    slots {
+        text kind="text"
+    }
+    anchors primary="subject.head" allow="frame.center"
+    sides "front" "behind"
+    dials {
+        size range="0.7..1.4" default=1.0
+        tone kind="token" default="ink"
+    }
+    looks "glide" "depth" "signature"
+    speed default="default"
+
+    layer "ring" text role="sans-bold" slot="slot.text" anchor="primary" path="orbit" around="subject.head" size="dial.size*0.05" tint="dial.tone" z=0 in="float" out="fade"
+}

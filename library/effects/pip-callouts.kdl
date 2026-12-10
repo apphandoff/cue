@@ -1,0 +1,18 @@
+component "pip-callouts" version=1 {
+    effect category="media" use-when="a detail the viewer should look at closely: a live zoomed inset of the speaker's face with a label"
+    slots {
+        label kind="text"
+    }
+    anchors primary="zone:best" allow="frame.center"
+    sides "front"
+    dials {
+        size range="0.6..1.3" default=1.0
+        zoom range="0.6..1.6" default=1.1
+        tone kind="token" default="ink"
+    }
+    looks "smart-overshoot" "glide" "signature"
+    speed default="default"
+
+    layer "inset" view of="subject.face" zoom="dial.zoom" anchor="primary" size="dial.size*0.3" radius=0.02 border="dial.tone" border-width=0.004 z=0.6 in="scale" out="fade"
+    layer "label" text role="caption" slot="slot.label" side="front" anchor="primary" offset="0,0-dial.size*0.19" size=0.032 tint="dial.tone" z=0.62 in="float" out="fade"
+}

@@ -22,6 +22,7 @@ pub mod ipc;
 pub mod kdlx;
 pub mod log;
 pub mod media;
+pub mod reverse;
 pub mod run;
 pub mod time;
 pub mod traits;

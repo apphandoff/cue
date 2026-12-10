@@ -328,6 +328,23 @@
       ]
     },
     {
+      "description": "A `/reverse` run's sequenced event (08): the run card folds these.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "reverse"
+        },
+        "event": {
+          "$ref": "#/$defs/ReverseEnvelope"
+        }
+      },
+      "required": [
+        "kind",
+        "event"
+      ]
+    },
+    {
       "type": "object",
       "properties": {
         "kind": {
@@ -1008,6 +1025,11 @@
           "description": "An internal invariant broke; the transaction rolled back.",
           "type": "string",
           "const": "E_INTERNAL"
+        },
+        {
+          "description": "A visible move on a linear or constant-speed ease (00 invariant 6, re-checked in the IR).",
+          "type": "string",
+          "const": "F_SLOP"
         }
       ]
     },
@@ -1805,6 +1827,819 @@
       "enum": [
         "user",
         "assistant"
+      ]
+    },
+    "ReverseEnvelope": {
+      "description": "One event in a run's append-only journal: sequenced so a reconnecting interface resumes\nfrom the last `seq` it saw, and a resumed run skips the stages already done.",
+      "type": "object",
+      "properties": {
+        "run": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "t_ms": {
+          "description": "Milliseconds since the run started.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "event": {
+          "$ref": "#/$defs/ReverseEvent"
+        }
+      },
+      "required": [
+        "run",
+        "seq",
+        "t_ms",
+        "event"
+      ]
+    },
+    "ReverseEvent": {
+      "description": "What a run reports (08 §9, 10): the interface folds these into the run card.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "started"
+            },
+            "mode": {
+              "$ref": "#/$defs/ReverseMode"
+            },
+            "inputs": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "budget": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "mode",
+            "inputs",
+            "budget"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stage"
+            },
+            "stage": {
+              "$ref": "#/$defs/ReverseStage"
+            },
+            "state": {
+              "$ref": "#/$defs/ReverseStageState"
+            }
+          },
+          "required": [
+            "kind",
+            "stage",
+            "state"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "progress"
+            },
+            "stage": {
+              "$ref": "#/$defs/ReverseStage"
+            },
+            "done": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "total": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "note": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "stage",
+            "done",
+            "total",
+            "note"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "measured"
+            },
+            "measured": {
+              "$ref": "#/$defs/Measured"
+            }
+          },
+          "required": [
+            "kind",
+            "measured"
+          ]
+        },
+        {
+          "description": "One Toolsmith call and its proof.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "tool"
+            },
+            "result": {
+              "$ref": "#/$defs/ToolsmithResult"
+            }
+          },
+          "required": [
+            "kind",
+            "result"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "gap"
+            },
+            "gap": {
+              "$ref": "#/$defs/Gap"
+            }
+          },
+          "required": [
+            "kind",
+            "gap"
+          ]
+        },
+        {
+          "description": "The model's own words between calls (its reasoning stays in the run log).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "note"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "done"
+            },
+            "template": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "template"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "failed"
+            },
+            "code": {
+              "$ref": "#/$defs/Code"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "code",
+            "message"
+          ]
+        }
+      ]
+    },
+    "ReverseMode": {
+      "description": "What the user dropped (08 §1).",
+      "oneOf": [
+        {
+          "description": "Finished edits: one template.",
+          "type": "string",
+          "const": "finished"
+        },
+        {
+          "description": "Raw + edit pairs or before/after showcases.",
+          "type": "string",
+          "const": "pairs"
+        },
+        {
+          "description": "An editing tutorial: native components, curves and gap entries.",
+          "type": "string",
+          "const": "tutorial"
+        },
+        {
+          "description": "A creator's breakdown pack.",
+          "type": "string",
+          "const": "pack"
+        }
+      ]
+    },
+    "ReverseStage": {
+      "description": "The pipeline stages (08 §2), plus `forge` (the Toolsmith building what the style needs).",
+      "type": "string",
+      "enum": [
+        "detect",
+        "decompose",
+        "measure",
+        "vocabulary",
+        "judgment",
+        "forge",
+        "synthesise",
+        "prove",
+        "present"
+      ]
+    },
+    "ReverseStageState": {
+      "description": "Where a stage stands.",
+      "type": "string",
+      "enum": [
+        "started",
+        "done",
+        "skipped"
+      ]
+    },
+    "Measured": {
+      "description": "What stage 3 measured in one reference (08 §5). Measured, never described.",
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "string"
+        },
+        "duration_s": {
+          "type": "number",
+          "format": "double"
+        },
+        "cuts_per_min": {
+          "description": "Shots per minute and the mean shot length (s).",
+          "type": "number",
+          "format": "double"
+        },
+        "shot_mean_s": {
+          "type": "number",
+          "format": "double"
+        },
+        "palette": {
+          "description": "Recurring colours of the picture, most frequent first (`#rrggbb`), and the accent: the\nmost saturated recurring one.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "accent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "grade": {
+          "description": "The grade, fitted against a neutral prior; bakes to a `.cube` with the craft lab.",
+          "$ref": "#/$defs/LutSpec"
+        },
+        "type_events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TypeEvent"
+          }
+        }
+      },
+      "required": [
+        "input",
+        "duration_s",
+        "cuts_per_min",
+        "shot_mean_s",
+        "palette",
+        "grade",
+        "type_events"
+      ]
+    },
+    "LutSpec": {
+      "description": "A colour grade baked to a 3D LUT (`.cube`). Every field is optional and neutral by default;\nthe stages run in order: exposure → white balance → contrast → lift/gamma/gain → split tone →\nsaturation → duotone → film shoulder.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "size": {
+          "description": "Grid size: 17, 33 or 65 (33 when 0).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "exposure": {
+          "description": "Stops.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "temperature": {
+          "description": "−1 cool … +1 warm.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "tint": {
+          "description": "−1 green … +1 magenta.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "contrast": {
+          "description": "−1..1 around mid grey.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "lift": {
+          "description": "Per-channel offsets of the darks (−0.2..0.2).",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "gamma": {
+          "description": "Per-channel gamma (0 = 1).",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "gain": {
+          "description": "Per-channel gain (0 = 1).",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "shadows": {
+          "description": "The colour the shadows lean to, and the highlights (linear RGB 0..1, zero = none).",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "highlights": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "split": {
+          "description": "How far the split tone leans (0..1).",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "saturation": {
+          "description": "0 = grey, 1 = as is (the default), 2 = doubled.",
+          "type": "number",
+          "format": "double",
+          "default": 1.0
+        },
+        "duotone": {
+          "description": "Map luma onto two inks (dark, light), linear RGB; `duotone_mix` 0..1 (1 by default).",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "duotone_mix": {
+          "type": "number",
+          "format": "double",
+          "default": 1.0
+        },
+        "film": {
+          "description": "A film shoulder that rolls highlights off instead of clipping.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "TypeEvent": {
+      "description": "A burnt-in text event read from a reference (OCR tracks): when, where and how tall.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "description": "Seconds in the reference.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "rect": {
+          "description": "Normalised `[x, y, w, h]` where it settled.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "entrance": {
+          "description": "The entrance, fitted to a curve (none when it cut in).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FittedCurve"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "t",
+        "rect"
+      ]
+    },
+    "FittedCurve": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "error": {
+          "type": "number",
+          "format": "double"
+        },
+        "new": {
+          "description": "A new curve was fitted (no library curve was within tolerance).",
+          "type": "boolean"
+        },
+        "segments": {
+          "description": "Cubic segments `[c1x, c1y, c2x, c2y, tox, toy]`.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "minItems": 6,
+            "maxItems": 6
+          }
+        }
+      },
+      "required": [
+        "name",
+        "error",
+        "new",
+        "segments"
+      ]
+    },
+    "ToolsmithResult": {
+      "description": "What a Toolsmith call returns: the artifact, its proof and the frames to look at.",
+      "type": "object",
+      "properties": {
+        "tool": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "artifact": {
+          "description": "The artifact's reference: `@plugin:<name>`, `<name>` (effect), `curve:<name>`, `@res:…`,\nor the written template folder.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ForgeCheck"
+          }
+        },
+        "frames": {
+          "description": "Rendered PNGs (absolute paths) for the eyes or the user.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Diagnostic"
+          }
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Measured"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "crafted": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CraftResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "tool",
+        "ok"
+      ]
+    },
+    "ForgeCheck": {
+      "description": "One check a forged artifact passed or failed.",
+      "type": "object",
+      "properties": {
+        "check": {
+          "description": "`naga`, `dry-run-64`, `renders`, `changes-the-frame`, `deterministic`, `registry`,\n`compiles`, `critic-gate-1`, `curve-fit`.",
+          "type": "string"
+        },
+        "pass": {
+          "type": "boolean"
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "check",
+        "pass",
+        "detail"
+      ]
+    },
+    "Diagnostic": {
+      "description": "One located, typed problem with a fix hint. Verbs return these verbatim (01 §2).",
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "at": {
+          "description": "The node or entity the problem is addressed to (`b07.keyword`, `[materials.riso]`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The property path inside `at` (`in`, `curve`, `/at/anchor`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "1-based line in the source text.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "col": {
+          "description": "1-based column in the source text.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "message": {
+          "type": "string"
+        },
+        "hint": {
+          "type": "string"
+        },
+        "did_you_mean": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "alternatives": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "code",
+        "severity",
+        "message",
+        "hint"
+      ]
+    },
+    "Severity": {
+      "description": "Error or warning.",
+      "type": "string",
+      "enum": [
+        "error",
+        "warning"
+      ]
+    },
+    "CraftResult": {
+      "description": "A job's answer: its outputs and what the tool measured (a fit's error, a script's log).",
+      "type": "object",
+      "properties": {
+        "outputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CraftOutput"
+          }
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "curve": {
+          "description": "For `fit-curve`: the named curve that fits (or the new one), and its RMS error.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FittedCurve"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "outputs"
+      ]
+    },
+    "CraftOutput": {
+      "description": "What a job made.",
+      "type": "object",
+      "properties": {
+        "reference": {
+          "description": "`@res:illustrations/<name>`, `@res:luts/<name>`, `@res:textures/<name>`, or\n`curve:<name>` for a fitted curve.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The file written.",
+          "type": "string"
+        },
+        "hash": {
+          "description": "Its content hash.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reference",
+        "path",
+        "hash"
+      ]
+    },
+    "Gap": {
+      "description": "One entry of `missing-capabilities.md` (08 §12): a visual problem and the one primitive\nthat would make it effortless. Never a host-app recipe.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "effect": {
+          "type": "string"
+        },
+        "hack": {
+          "type": "string"
+        },
+        "primitive": {
+          "type": "string"
+        },
+        "checked": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unlocks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "seen": {
+          "description": "Where it was seen (`<input>@<time>`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "effect",
+        "hack",
+        "primitive",
+        "checked",
+        "unlocks",
+        "seen"
       ]
     }
   }

@@ -1,0 +1,21 @@
+component "gradient-word" version=1 {
+    effect category="emphasis" use-when="one big word that floods with colour as it is said: the accent washes across it in a soft, angled wipe"
+    slots {
+        word kind="text"
+    }
+    anchors primary="zone:best" allow="frame.center" "subject.chest"
+    sides "front"
+    dials {
+        size range="0.5..1.3" default=0.8
+        fill range="0.4..1.4" default=0.8
+        from kind="token" default="ink"
+        to kind="token" default="accent"
+    }
+    looks "molten-edge" "glide" "smart-overshoot"
+    speed default="default"
+
+    layer "base" text role="display" slot="slot.word" side="front" anchor="primary" size="dial.size*0.1" tint="dial.from" in="slam" out="fade"
+    layer "flood" text role="display" slot="slot.word" side="front" anchor="primary" size="dial.size*0.1" tint="dial.to" z="front+0.01" mask="wipe" mask-angle=-18 mask-feather=0.3 out="fade" {
+        animate prop="mask" from=0 to=1 curve="molten" over="dial.fill"
+    }
+}

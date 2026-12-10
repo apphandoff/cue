@@ -1,0 +1,24 @@
+component "editorial-poster" version=1 {
+    effect category="title" use-when="an opening or chapter title set like a magazine cover: a stacked masthead behind the speaker, a serif kicker and a rule in front, the picture printed in halftone"
+    slots {
+        title kind="text"
+        kicker kind="text"
+    }
+    anchors primary="frame.center" allow="subject.head"
+    sides "behind" "front"
+    dials {
+        size range="0.6..1.3" default=1.0
+        lift range="-0.1..0.25" default=0.12
+        screen range="0..1" default=0.85
+        tone kind="token" default="ink"
+    }
+    looks "glide" "depth" "signature" "domino"
+    speed default="default"
+
+    layer "masthead" text role="display" slot="slot.title" side="behind" anchor="primary" offset="0,dial.lift" path="spine" per="word" stagger=0.08 size="dial.size*0.15" tint="dial.tone" in="rise" out="fade"
+    layer "kicker" text role="serif-accent" slot="slot.kicker" side="front" anchor="frame.center" offset="+0.00,-0.26" size="dial.size*0.05" tint="accent" in="float" out="fade"
+    layer "rule" shape generator="line" stroke="accent" width=3 length="dial.size*0.42" trim="0..1" anchor="frame.center" offset="+0.00,-0.215" z="front" {
+        animate prop="trim" from=0 to=1 curve="signature" over="0.6s"
+    }
+    layer "print" fx kind="halftone" amount="dial.screen" on="background" z=5
+}

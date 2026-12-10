@@ -1,0 +1,17 @@
+component "gobo-frame" version=1 {
+    effect category="title" use-when="a quiet, cinematic line: light through blinds or leaves falls across the shot while the words rack into focus"
+    slots {
+        line kind="text"
+    }
+    anchors primary="zone:best" allow="frame.center"
+    sides "front"
+    dials {
+        size range="0.6..1.3" default=1.0
+        light range="0.4..1" default=0.85
+    }
+    looks "depth" "glide" "signature"
+    speed default="default"
+
+    layer "light" fx kind="gobo" amount="dial.light" params="0 0.6 1 24 0.7" z=5
+    layer "line" text role="serif-accent" slot="slot.line" side="front" anchor="primary" size="dial.size*0.07" in="rack-focus" out="fade"
+}

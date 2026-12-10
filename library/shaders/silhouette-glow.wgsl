@@ -25,6 +25,9 @@ fn effect(uv: vec2<f32>, px: vec2<f32>) -> vec4<f32> {
     let flicker = 0.94 + 0.06 * noise(vec2(time() * 9.0, seed()));
     let g = param_or(4u, 1.0);
     let base = scene(uv).rgb * (1.0 - param(5u) * (1.0 - m));
-    let light = col * (edge * 3.2 + halo * 1.6 * g) * flicker + vec3(1.0) * edge * edge * 1.2;
+    // the frame cuts the body off below the waist: a tube there traces the desk's noisy matte, not
+    // the subject, so the rim fades out over the lowest quarter of the frame
+    let seat = 1.0 - smoothstep(0.7, 0.92, uv.y);
+    let light = (col * (edge * 3.2 + halo * 1.6 * g) * flicker + vec3(1.0) * edge * edge * 1.2) * seat;
     return vec4(base + light * (1.0 + audio_energy() * 0.5), 1.0);
 }

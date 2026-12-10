@@ -505,6 +505,11 @@
           "description": "An internal invariant broke; the transaction rolled back.",
           "type": "string",
           "const": "E_INTERNAL"
+        },
+        {
+          "description": "A visible move on a linear or constant-speed ease (00 invariant 6, re-checked in the IR).",
+          "type": "string",
+          "const": "F_SLOP"
         }
       ]
     },

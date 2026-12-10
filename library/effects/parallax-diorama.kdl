@@ -1,0 +1,26 @@
+component "parallax-diorama" version=1 {
+    effect category="title" use-when="a scene-setting line staged in depth: a word far back behind the speaker, a framed inset in the middle, a word up front, the three drifting apart at their own depths across the beat"
+    slots {
+        back kind="text"
+        front kind="text"
+    }
+    anchors primary="frame.center" allow="subject.head"
+    sides "behind" "front"
+    dials {
+        size range="0.6..1.3" default=1.0
+        tone kind="token" default="ink"
+    }
+    looks "depth" "glide" "signature"
+    speed default="default"
+
+    layer "back" text role="display" slot="slot.back" side="behind" anchor="primary" offset="+0.00,+0.16" size="dial.size*0.16" tint="dial.tone" opacity=0.85 in="rise" out="fade" {
+        animate prop="position" to="+0.015,+0.00" curve="glide" over="beat"
+    }
+    layer "inset" view of="subject.head" zoom=0.7 anchor="primary" size="dial.size*0.34" radius=0.01 border="dial.tone" border-width=0.004 offset="+0.12,-0.02" z=0.5 in="scale" out="fade" {
+        animate prop="position" to="-0.045,+0.00" curve="glide" over="beat"
+    }
+    layer "front" text role="serif-accent" slot="slot.front" side="front" anchor="primary" offset="-0.04,-0.27" size="dial.size*0.07" tint="accent" z=0.8 in="float" out="fade" {
+        animate prop="position" to="-0.09,+0.00" curve="glide" over="beat"
+        animate prop="scale" from=1 to=1.08 curve="glide" over="beat"
+    }
+}

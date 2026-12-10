@@ -1,0 +1,19 @@
+component "headlock-caption" version=1 {
+    effect category="caption" use-when="a short line that rides just above the speaker's head as they move, held in the room like an object, not glued to the screen"
+    slots {
+        text kind="text"
+        key kind="text" optional=#true
+    }
+    anchors primary="subject.head" allow="subject.chest" "frame.center"
+    sides "front"
+    dials {
+        size range="0.7..1.4" default=1.0
+        lift range="0.12..0.3" default=0.19
+        follow range="0..0.3" default=0.08
+        tone kind="token" default="ink"
+    }
+    looks "glide" "signature" "smart-overshoot" "elastic-letters"
+    speed default="default"
+
+    layer "line" text role="sans-bold" slot="slot.text" highlight="slot.key" side="front" anchor="primary" offset="0,dial.lift" lag="dial.follow" size="dial.size*0.044" tint="dial.tone" in="rise" out="fade"
+}

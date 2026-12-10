@@ -1,0 +1,16 @@
+component "orbit-pills" version=1 {
+    effect category="list" use-when="three to six one-word items (skills, tools, traits) circling the speaker as pill badges"
+    slots {
+        items kind="list<text>" min=2 max=6
+    }
+    anchors primary="subject.head" allow="subject.chest" "frame.center"
+    sides "front" "behind"
+    dials {
+        size range="0.7..1.3" default=1.0
+        stagger range="0.03..0.15" default=0.07
+    }
+    looks "domino" "glide" "smart-overshoot" "elastic-letters"
+    speed default="default"
+
+    layer "pills" text role="caption" slot="slot.items" anchor="primary" path="orbit" around="subject.head" per="word" finish="pill" stagger="dial.stagger" size="dial.size*0.038" z=0 in="scale" out="fade"
+}

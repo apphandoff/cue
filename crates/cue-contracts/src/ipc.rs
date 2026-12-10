@@ -105,6 +105,9 @@ pub enum EventBody {
     UserCommit { commit: CommitId, lines: Vec<String> },
     #[serde(rename = "snapshot")]
     Snapshot { state: Box<SpaceSnapshot> },
+    /// A `/reverse` run's sequenced event (08): the run card folds these.
+    #[serde(rename = "reverse")]
+    Reverse { event: Box<crate::reverse::ReverseEnvelope> },
     #[serde(rename = "error")]
     Error { code: String, message: String },
 }

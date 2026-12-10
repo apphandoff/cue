@@ -165,6 +165,9 @@ impl Harness {
 
     /// `canvas` (05 §4). `engine` is needed by `preview` only.
     pub fn canvas(&self, o: &Open, engine: Option<&mut Engine>, call: &CallId, a: &CanvasArgs) -> Result<Envelope, VerbError> {
+        if let CanvasOp::CanvasCraft(c) = &a.op {
+            return self.canvas_craft(o, call, &c.craft);
+        }
         let reg = self.templates.registry(&o.tpl, Some(&o.space.root))?;
         let (id, before, after, frames) = match &a.op {
             CanvasOp::CanvasNew(n) => {
@@ -262,6 +265,7 @@ impl Harness {
             sheet: None,
             parts: vec![],
             errors: vec![],
+            crafted: None,
         };
         let mut check_v = serde_json::to_value(&result).map_err(|e| fail(Code::Internal, None, e.to_string()))?;
         if let (Some(m), Some(d)) = (check_v.as_object_mut(), doc.as_ref()) {
@@ -269,6 +273,40 @@ impl Harness {
         }
         let diff = cue_doc::patch::text_diff(&before, &after);
         Ok(VerbResult::success(call.clone(), check_v, Some(diff)))
+    }
+
+    /// `canvas {craft}` (v1 §2.6): run one craft job into the space's `resources/` (new curves
+    /// into `curves/`), registered in the Resource DB under the space key, so the next `place`
+    /// or `tune` can name the `@res:` it returns. The check payload carries every output.
+    fn canvas_craft(&self, o: &Open, call: &CallId, job: &cue_contracts::craft::CraftJob) -> Result<Envelope, VerbError> {
+        use crate::craft::{CraftCtx, CraftError, run};
+        let tracks = self.tracks(o).ok();
+        let key = o.space.res_key();
+        let cx = CraftCtx {
+            res_root: o.space.path("resources"),
+            curves_dir: o.space.path("curves"),
+            library: &self.library,
+            tracks: tracks.as_deref(),
+            db: Some((&self.res, key.as_str())),
+        };
+        let made = run(job, &cx).map_err(|e| match e {
+            CraftError::Spec(m) | CraftError::Script(m) => fail(Code::BadValue, Some("/op/craft"), m),
+            CraftError::Io(m) => fail(Code::Internal, None, m),
+        })?;
+        let lines: Vec<String> = made.outputs.iter().map(|x| serde_json::to_string(x).unwrap_or_default()).collect();
+        let result = CanvasResult {
+            component: job.name().clone(),
+            diff: lines.join("
+"),
+            frames: vec![],
+            set: None,
+            sheet: None,
+            parts: vec![],
+            errors: vec![],
+            crafted: Some(made),
+        };
+        let v = serde_json::to_value(&result).map_err(|e| fail(Code::Internal, None, e.to_string()))?;
+        Ok(VerbResult::success(call.clone(), v, None))
     }
 
     /// The ops that edit the draft's KDL in place.

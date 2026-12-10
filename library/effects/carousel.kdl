@@ -1,0 +1,19 @@
+component "carousel" version=1 {
+    effect category="media" use-when="three to five options or examples laid out as a turning row of cards in front of the speaker"
+    slots {
+        cards kind="list<media>" min=3 max=5
+    }
+    anchors primary="subject.chest" allow="frame.center" "zone:best"
+    sides "front"
+    dials {
+        size range="0.6..1.3" default=1.0
+        gap range="0.16..0.32" default=0.22
+        turn range="10..40" default=26
+    }
+    looks "glide" "domino" "depth" "smart-overshoot"
+    speed default="default"
+
+    repeat n="len(slot.cards)" stagger="0.06s" {
+        layer "card" prop res="slot.cards[i]" shadow="auto" anchor="primary" offset="(i-(len(slot.cards)-1)/2)*dial.gap,0" spin="(i-(len(slot.cards)-1)/2)*(0-dial.turn)" size="dial.size*0.22" z="front" in="rise" out="fade"
+    }
+}

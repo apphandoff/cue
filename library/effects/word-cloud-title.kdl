@@ -1,0 +1,19 @@
+component "word-cloud-title" version=1 {
+    effect category="title" use-when="a chapter title behind the speaker with the ideas it holds framed round them in a ring of words"
+    slots {
+        title kind="text"
+        words kind="list<text>" min=3 max=10
+    }
+    anchors primary="frame.center" allow="subject.head"
+    sides "behind" "front"
+    dials {
+        size range="0.6..1.3" default=1.0
+        lift range="-0.15..0.2" default=0.08
+        tone kind="token" default="ink"
+    }
+    looks "glide" "domino" "depth" "signature"
+    speed default="default"
+
+    layer "title" text role="display" slot="slot.title" side="behind" anchor="primary" offset="0,dial.lift" size="dial.size*0.15" tint="dial.tone" in="rise" out="fade"
+    layer "cloud" text role="serif-accent" slot="slot.words" anchor="subject.head" path="frame" around="subject.head" per="word" stagger=0.05 size="dial.size*0.042" tint="accent" z=0.2 in="float" out="fade"
+}
