@@ -620,6 +620,7 @@ dependencies = [
  "cue-harness",
  "cue-index",
  "cue-res",
+ "cue-reverse",
  "pollster",
  "serde",
  "serde_json",
@@ -784,6 +785,27 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokenizers",
+ "toml",
+]
+
+[[package]]
+name = "cue-reverse"
+version = "1.8.0"
+dependencies = [
+ "async-trait",
+ "cue-contracts",
+ "cue-core",
+ "cue-doc",
+ "cue-harness",
+ "cue-index",
+ "cue-media",
+ "image",
+ "pollster",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
  "toml",
 ]
 

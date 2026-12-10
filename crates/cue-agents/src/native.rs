@@ -51,8 +51,14 @@ pub fn keys_for(id: &str) -> Vec<String> {
 /// The tools as OpenAI function definitions.
 #[must_use]
 pub fn openai_tools() -> Value {
+    openai_tools_of(tool_defs())
+}
+
+/// Any tool list (a session's own, e.g. the Toolsmith's) in the OpenAI function format.
+#[must_use]
+pub fn openai_tools_of(tools: Vec<cue_contracts::verbs::ToolDef>) -> Value {
     Value::Array(
-        tool_defs()
+        tools
             .into_iter()
             .map(|t| json!({ "type": "function", "function": { "name": t.name, "description": t.description, "parameters": t.input_schema } }))
             .collect(),
@@ -87,7 +93,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct NativeProvider {
     pub manifest: ProviderManifest,
     pool: Option<GroqPool>,
-    sessions: Mutex<HashMap<String, String>>,
+    /// Per session: the model, and its tools in the wire format (cue's verbs unless the
+    /// session brought its own).
+    sessions: Mutex<HashMap<String, (String, Value)>>,
     cancelled: AtomicBool,
     nonce: String,
     n: AtomicU64,
@@ -175,7 +183,8 @@ impl MainProvider for NativeProvider {
         }
         let model = self.model(cfg.model.as_deref())?;
         let id = format!("n-{}-{}", self.nonce, self.n.fetch_add(1, Ordering::SeqCst));
-        lock(&self.sessions).insert(id.clone(), model);
+        let tools = if cfg.tools.is_empty() { openai_tools() } else { openai_tools_of(cfg.tools) };
+        lock(&self.sessions).insert(id.clone(), (model, tools));
         Ok(ProviderSession { provider: self.manifest.provider.id.clone(), id })
     }
 
@@ -184,12 +193,13 @@ impl MainProvider for NativeProvider {
             return Err(ProviderError::Fatal("the native loop sends the projected conversation, not a bare prompt".into()));
         };
         let pool = self.pool.as_ref().ok_or(ProviderError::AuthRequired)?;
-        let model = lock(&self.sessions).get(&session.id).cloned().ok_or_else(|| ProviderError::Fatal("unknown session".into()))?;
+        let (model, tools) =
+            lock(&self.sessions).get(&session.id).cloned().ok_or_else(|| ProviderError::Fatal("unknown session".into()))?;
         self.cancelled.store(false, Ordering::SeqCst);
         let body = json!({
             "model": model,
             "messages": to_openai(&msgs),
-            "tools": openai_tools(),
+            "tools": tools,
             "tool_choice": "auto",
             "temperature": 0.3,
             "max_completion_tokens": MAX_COMPLETION_TOKENS,

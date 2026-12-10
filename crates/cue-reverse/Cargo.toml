@@ -1,0 +1,30 @@
+[package]
+name = "cue-reverse"
+description = "cue /reverse (08): the Toolsmith. Measures reference edits, forges and proves shaders, effects, curves and craft resources, synthesises style.cue, and journals every step as sequenced events."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cue-contracts.workspace = true
+cue-doc.workspace = true
+cue-core = { path = "../cue-core" }
+cue-media = { path = "../cue-media" }
+cue-index = { path = "../cue-index" }
+cue-harness = { path = "../cue-harness" }
+async-trait.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[dev-dependencies]
+pollster = "1.0"
+tempfile = "3"
+
+[lints]
+workspace = true

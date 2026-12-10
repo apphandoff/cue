@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/cue-contracts", "crates/cue-doc", "crates/cue-core", "crates/cue-media", "crates/cue-index", "crates/cue-res", "crates/cue-critic", "crates/cue-harness", "crates/cue-agents", "xtask"]
+members = ["crates/cue-contracts", "crates/cue-doc", "crates/cue-core", "crates/cue-media", "crates/cue-index", "crates/cue-res", "crates/cue-critic", "crates/cue-harness", "crates/cue-reverse", "crates/cue-agents", "xtask"]
 
 [workspace.package]
 version = "1.8.0"
