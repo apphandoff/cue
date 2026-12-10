@@ -37,4 +37,5 @@ pub enum HarnessError {
 }
 pub mod canvas;
 pub mod craft;
+pub mod critic;
 pub mod smoke;

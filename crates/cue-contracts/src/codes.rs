@@ -236,6 +236,8 @@ catalog! {
     FDrift = "F_DRIFT", Finding, "make the beat's nodes match its storyboard archetype";
     FAudio = "F_AUDIO", Finding, "lower the music or the master so true peak ≤ −1 dBTP and voice leads by ≥ 9 dB";
     FSafe = "F_SAFE", Finding, "move the node out of the platform UI zones";
+    /// A visible move on a linear or constant-speed ease (00 invariant 6, re-checked in the IR).
+    FSlop = "F_SLOP", Finding, "give the move a library curve or a spring: tune <node> {curve: snap-settle}";
     FWeak = "F_WEAK", Finding, "apply the eyes' fix through tune or place";
     FTasteMissing = "F_TASTE_MISSING", Finding, "re-apply the committed taste patch; never undo it";
     FTasteOrphaned = "F_TASTE_ORPHANED", Finding, "the user must re-attach or drop the orphaned patch";

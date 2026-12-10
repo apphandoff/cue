@@ -253,6 +253,9 @@ impl Tracks for IndexTracks {
     fn content(&self) -> [f64; 4] {
         self.content
     }
+    fn names(&self) -> Vec<String> {
+        self.anchors().into_iter().map(str::to_owned).collect()
+    }
     fn fingerprint(&self) -> ContentHash {
         self.fingerprint.clone()
     }

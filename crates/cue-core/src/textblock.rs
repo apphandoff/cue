@@ -285,3 +285,76 @@ mod tests {
         assert_eq!(b, vec![0, 1, 4]);
     }
 }
+
+/// The title-safe width, as a fraction of the frame width (07 §3 clamping).
+pub const SAFE_W: f64 = 0.84;
+
+/// A text node's block as the compositor draws it: one function so the critic measures exactly
+/// what the engine puts on screen (09 §2).
+#[derive(Debug, Clone)]
+pub struct Placed {
+    pub block: Block,
+    pub warnings: Vec<Diagnostic>,
+    /// Nominal size, wrap width (raster pixels) and line budget the block was set with.
+    pub px: f32,
+    pub max_w: f32,
+    pub max_lines: usize,
+    /// Scene units per raster pixel at node scale 1 (the zone fit included).
+    pub k: f64,
+}
+
+impl Placed {
+    /// The block's card size in scene units at node scale `scale`.
+    #[must_use]
+    pub fn size(&self, scale: f64) -> [f64; 2] {
+        let rw = (self.block.w + PAD * 2.0).ceil().clamp(1.0, 16_000.0);
+        let rh = (self.block.h + PAD * 2.0).ceil().clamp(1.0, 16_000.0);
+        [f64::from(rw) * self.k * scale, f64::from(rh) * self.k * scale]
+    }
+
+    /// Where the card's centre lands for a solved position: kept inside the title-safe width.
+    #[must_use]
+    pub fn centre(&self, pos: [f64; 2], scale: f64, aspect: f64) -> [f64; 2] {
+        let half = (aspect * SAFE_W - self.size(scale)[0]).max(0.0) / 2.0;
+        [pos[0].clamp(-half, half), pos[1]]
+    }
+}
+
+/// Lay out a text node for a frame `h` pixels tall. `size` is the solved size (frame heights),
+/// `rest` the node's rest scale, `zone` the free zone it is set in (width, height in frame
+/// heights) and `behind` whether it sits behind the subject (two lines at most).
+///
+/// # Errors
+/// As [`layout`].
+#[allow(clippy::too_many_arguments)]
+pub fn place(
+    lib: &FontLibrary,
+    font: &FontSpec,
+    fallbacks: &[String],
+    text: &str,
+    highlight: Option<&str>,
+    accent: Option<Accent<'_>>,
+    node: &str,
+    size: f64,
+    rest: f64,
+    zone: Option<[f64; 2]>,
+    behind: bool,
+    aspect: f64,
+    h: u32,
+) -> Result<Placed, Diagnostic> {
+    let px = (size * f64::from(h)).max(4.0) as f32;
+    // wrap against the title-safe width at the node's rest scale, so line breaks never jump
+    // while an in/out preset animates the scale; a block in a free zone wraps to the zone and
+    // shrinks to fit it, never below 70 % of its size
+    let rest = rest.max(0.05);
+    let wrap_w = zone.map_or(aspect * SAFE_W, |z| z[0]);
+    let max_w = (wrap_w / rest * f64::from(h)) as f32;
+    let max_lines = if behind { 2 } else { 3 };
+    let spec = Spec { font, fallbacks, text, highlight, accent, size_px: px, max_w, max_lines, node };
+    let (block, warnings) = layout(lib, &spec)?;
+    let fit = zone.map_or(1.0, |z| {
+        let (bw, bh) = (f64::from(block.w) / f64::from(h) * rest, f64::from(block.h) / f64::from(h) * rest);
+        (z[0] / bw.max(1e-6)).min(z[1] / bh.max(1e-6)).clamp(0.7, 1.0)
+    });
+    Ok(Placed { block, warnings, px, max_w, max_lines, k: fit / f64::from(h) })
+}

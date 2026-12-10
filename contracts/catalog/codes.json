@@ -435,6 +435,11 @@
     "hint": "move the node out of the platform UI zones"
   },
   {
+    "code": "F_SLOP",
+    "kind": "finding",
+    "hint": "give the move a library curve or a spring: tune <node> {curve: snap-settle}"
+  },
+  {
     "code": "F_WEAK",
     "kind": "finding",
     "hint": "apply the eyes' fix through tune or place"

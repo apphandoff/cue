@@ -61,7 +61,7 @@ fn run() -> Result<(), String> {
 
 Attached media: {blob}"));
     }
-    let exec = Arc::new(Executor::new(hx, space, vec![]));
+    let exec = Arc::new(Executor::new(hx.clone(), space, cue_harness::critic::gates_from_env(hx)));
     let p = main_provider(&paths, &provider)?;
     let window = 200_000;
     let mut d = RunDriver::new(exec.clone(), p, paths, window)?;

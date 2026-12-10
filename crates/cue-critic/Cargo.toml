@@ -1,0 +1,20 @@
+[package]
+name = "cue-critic"
+description = "cue critic (09): gate 1 analytic over the compiled IR, gate 2 pairwise eyes, gate 3 taste."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cue-contracts.workspace = true
+cue-doc.workspace = true
+cue-core = { path = "../cue-core" }
+async-trait.workspace = true
+
+[dev-dependencies]
+pollster = "1.0"
+
+[lints]
+workspace = true

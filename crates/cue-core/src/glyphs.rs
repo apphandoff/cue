@@ -356,7 +356,7 @@ mod tests {
     fn a_frame_ticker_repeats_round_the_loop_and_the_stagger_eases_in() {
         let e = ext(6, 0.04);
         let f = place(&spec(GlyphPath::Frame), &e, 0.24, 0.0);
-        assert!(f.len() >= 12 && f.len() % 6 == 0);
+        assert!(f.len() >= 12 && f.len().is_multiple_of(6));
         let (_, s0, o0) = entrance(3, 0.0, 0.05);
         let (_, s1, o1) = entrance(3, 5.0, 0.05);
         assert!(o0 == 0.0 && (o1 - 1.0).abs() < 1e-9 && s0 < s1);

@@ -19,7 +19,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let mut server = McpServer::new(Executor::new(hx, space, vec![]));
+    let mut server = McpServer::new(Executor::new(hx.clone(), space, cue_harness::critic::gates_from_env(hx)));
     let stdin = std::io::stdin();
     if let Err(e) = server.serve(stdin.lock(), std::io::stdout()) {
         eprintln!("cue-mcp: {e}");

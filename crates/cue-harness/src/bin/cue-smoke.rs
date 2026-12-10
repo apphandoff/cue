@@ -48,6 +48,16 @@ fn main() {
     {
         smoke.grade(&l);
     }
+    if std::env::var("CUE_CRITIC").is_ok_and(|v| v == "1") {
+        match smoke.critique(&body) {
+            Ok(f) => {
+                for x in f {
+                    eprintln!("critic: {}", serde_json::to_string(&x).unwrap_or_default());
+                }
+            }
+            Err(e) => eprintln!("critic: {e}"),
+        }
+    }
     let fr: Vec<(&str, f64)> = frames.iter().map(|(b, t)| (b.as_str(), *t)).collect();
     match smoke.shots(&body, &fr, height, &PathBuf::from(&args[3]), &name) {
         Ok(paths) => {

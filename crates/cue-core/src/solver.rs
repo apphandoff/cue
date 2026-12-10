@@ -27,6 +27,10 @@ pub trait Tracks {
     fn content(&self) -> [f64; 4] {
         [0.0, 0.0, 1.0, 1.0]
     }
+    /// Every anchor this data tracks (what the critic tests text against, 09 §2).
+    fn names(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// No tracking data: anchors fall back to their zone or the frame centre.
@@ -181,7 +185,7 @@ fn progress(t: Ticks, start: Ticks, dur: Ticks) -> f64 {
 }
 
 impl Solver<'_> {
-    fn curve(&self, name: &str, p: f64) -> f64 {
+    pub fn curve(&self, name: &str, p: f64) -> f64 {
         // names were resolved by cue-doc; an absent curve cannot reach the solver
         self.lib.curves.get(name).map_or(p, |c| c.eval(p))
     }

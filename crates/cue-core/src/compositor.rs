@@ -24,7 +24,7 @@ use crate::solver::{CameraState, DEPTH_WARP, NodeState, Solver, Tracks, camera_d
 use crate::tiles::{FrameKey, InputIdentity, TileCache, TileFormat, frame_key};
 
 /// The title-safe width a text block wraps within, as a fraction of the frame width.
-const SAFE_W: f64 = 0.84;
+use crate::textblock::SAFE_W;
 /// Seconds an ink-bleed transition takes each side of its cut.
 const TRANSITION_INK: f64 = 0.45;
 /// Seconds a smear transition takes each side of its cut.
@@ -1698,10 +1698,15 @@ impl Engine {
                     };
                     let behind = matches!(n.side, Some(Side::Behind));
                     let mut bbox = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+                    // per-word pills are badges of their own: one under every word, riding it
+                    let mut badges: Vec<([f64; 2], [f64; 2], f64, f64)> = Vec::new();
                     for (j, p) in placed.iter().enumerate() {
                         let Some(span) = spans.get(p.unit) else { continue };
                         let (_, uw) = extents[p.unit];
                         let size = [uw * p.scale, line_h * p.scale];
+                        if pill && g.per == GlyphUnit::Word && p.opacity > 0.0 {
+                            badges.push(([p.pos[0], p.pos[1]], size, p.opacity, p.rotation));
+                        }
                         bbox = [
                             bbox[0].min(p.pos[0] - size[0] / 2.0),
                             bbox[1].min(p.pos[1] - size[1] / 2.0),
@@ -1748,11 +1753,11 @@ impl Engine {
                         let centre = [(bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0];
                         let s1080 = f64::from(h) / 1080.0;
                         if pill {
-                            // a chrome pill badge under the type
-                            let (pw, ph) = (bw + line_h * 0.7, bh + line_h * 0.15);
-                            let (wpx, hpx) = ((pw * f64::from(h)) as u32, (ph * f64::from(h)) as u32);
-                            let pk = ContentHash::of(format!("pill|{wpx}|{hpx}").as_bytes());
-                            let (ph_hash, _, _) = self.raster_cached(pk, move || raster::pill(wpx, hpx));
+                            // a chrome pill badge under the type: one round the block, or one per
+                            // word when the words travel apart
+                            if g.per != GlyphUnit::Word {
+                                badges = vec![(centre, [bw, bh], 1.0, 0.0)];
+                            }
                             let chrome = match self.lib.shaders.get("glyph-chrome").cloned() {
                                 Some((path, sh)) => {
                                     let s = cue_doc::ir::IrShader { name: "glyph-chrome".into(), path, hash: sh, params: vec![0.12, 0.0, -0.55] };
@@ -1760,17 +1765,25 @@ impl Engine {
                                 }
                                 None => None,
                             };
-                            draws.push(CardDraw {
-                                tex: Tex::Cached(ph_hash),
-                                center: [centre[0], centre[1], n.z - 0.002],
-                                size: [pw, ph],
-                                premult: true,
-                                tint: None,
-                                light: None,
-                                order: (n.z - 0.002, format!("{}~pill", n.id)),
-                                surf: Surf { layer: chrome, decor: true, ..base.surf.clone() },
-                                ..base.clone()
-                            });
+                            for (k, (c, [bw, bh], op, rot)) in badges.into_iter().enumerate() {
+                                let (pw, ph) = (bw + line_h * 0.7, bh + line_h * 0.15);
+                                let (wpx, hpx) = ((pw * f64::from(h)) as u32, (ph * f64::from(h)) as u32);
+                                let pk = ContentHash::of(format!("pill|{wpx}|{hpx}").as_bytes());
+                                let (ph_hash, _, _) = self.raster_cached(pk, move || raster::pill(wpx, hpx));
+                                draws.push(CardDraw {
+                                    tex: Tex::Cached(ph_hash),
+                                    center: [c[0], c[1], n.z - 0.002],
+                                    size: [pw, ph],
+                                    rotation: base.rotation + rot,
+                                    opacity: base.opacity * op,
+                                    premult: true,
+                                    tint: None,
+                                    light: None,
+                                    order: (n.z - 0.002, format!("{}~pill{k:03}", n.id)),
+                                    surf: Surf { layer: chrome.clone(), decor: true, ..base.surf.clone() },
+                                    ..base.clone()
+                                });
+                            }
                         } else {
                             // a design-tool selection: frame and four handles in the second accent
                             let m = line_h * 0.12;
@@ -1802,37 +1815,31 @@ impl Engine {
                 IrKind::Text { font, fallbacks, text, highlight, accent, .. } => {
                     use crate::textblock::{self as tb, Part};
                     let size = st.size.unwrap_or(0.045);
-                    let px = (size * f64::from(h)).max(4.0) as f32;
-                    // wrap against the title-safe width at the node's rest scale, so line breaks
-                    // never jump while an in/out preset animates the scale (07 §3 clamping)
-                    let rest = n.scale.max(0.05);
-                    let safe_w = aspect * SAFE_W;
-                    // a block set in a free zone wraps to the zone and shrinks to fit it (its
-                    // longest word, its lines), never below 70 % of its size: the zone is the
-                    // space the index found clear of the body and the source's own text
-                    let zone = zone_box(n);
-                    let wrap_w = zone.map_or(safe_w, |z| z[0]);
-                    let max_w = (wrap_w / rest * f64::from(h)) as f32;
-                    let max_lines = if matches!(n.side, Some(Side::Behind)) { 2 } else { 3 };
+                    // one placement shared with the critic (textblock::place)
                     let acc = accent.as_ref().map(|a| tb::Accent {
                         font: &a.font,
                         fallbacks: &a.fallbacks,
                         scale: a.scale as f32,
                     });
-                    let spec = tb::Spec {
+                    let placed = tb::place(
+                        &self.fonts,
                         font,
                         fallbacks,
                         text,
-                        highlight: highlight.as_deref(),
-                        accent: acc,
-                        size_px: px,
-                        max_w,
-                        max_lines,
-                        node: n.id.as_str(),
-                    };
-                    let (block, warns) =
-                        tb::layout(&self.fonts, &spec).map_err(|d| EngineError::Text(d.to_string()))?;
-                    warnings.extend(warns);
+                        highlight.as_deref(),
+                        acc,
+                        n.id.as_str(),
+                        size,
+                        n.scale,
+                        zone_box(n),
+                        matches!(n.side, Some(Side::Behind)),
+                        aspect,
+                        h,
+                    )
+                    .map_err(|d| EngineError::Text(d.to_string()))?;
+                    let (px, max_w, max_lines) = (placed.px, placed.max_w, placed.max_lines);
+                    warnings.extend(placed.warnings.iter().cloned());
+                    let block = &placed.block;
                     let reveal = (st.reveal * 4096.0).round() / 4096.0;
                     let key = format!(
                         "block|{text}|{highlight:?}|{:?}|{:?}|{:?}|{px}|{max_w:.1}|{max_lines}|{reveal}|{h}",
@@ -1840,24 +1847,20 @@ impl Engine {
                         fallbacks,
                         accent.as_ref().map(|a| (&a.font, a.scale))
                     );
-                    let fit = zone.map_or(1.0, |z| {
-                        let (bw, bh) = (f64::from(block.w) / f64::from(h) * rest, f64::from(block.h) / f64::from(h) * rest);
-                        (z[0] / bw.max(1e-6)).min(z[1] / bh.max(1e-6)).clamp(0.7, 1.0)
-                    });
-                    let k = fit / f64::from(h);
                     let mut card = |part: Part, layer: raster::TextLayer, tag: &str| {
                         let ck = ContentHash::of(format!("{key}|{tag}").as_bytes());
-                        let b = &block;
+                        let b = block;
                         self.raster_cached(ck, move || tb::raster(b, part, layer, reveal))
                     };
                     let (hash, rw, rh) = card(Part::Base, raster::TextLayer::Type, "base");
-                    let size = [f64::from(rw) * k * st.scale, f64::from(rh) * k * st.scale];
+                    debug_assert!(rw > 0 && rh > 0);
+                    let size = placed.size(st.scale);
                     // the block stays inside the title-safe width (it may bleed only when it
                     // could not shrink to fit, which the safe-area check then reports)
-                    let half = (safe_w - size[0]).max(0.0) / 2.0;
-                    let center = [st.pos[0].clamp(-half, half), st.pos[1], n.z];
+                    let c = placed.centre(st.pos, st.scale, aspect);
+                    let center = [c[0], c[1], n.z];
                     let hl = block.has_hl.then(|| card(Part::Highlight, raster::TextLayer::Type, "hl").0);
-                    let colour = tb::has_colour(&block, Part::Base)
+                    let colour = tb::has_colour(block, Part::Base)
                         .then(|| card(Part::Base, raster::TextLayer::Colour, "colour").0);
                     let behind = matches!(n.side, Some(Side::Behind));
                     if !behind {

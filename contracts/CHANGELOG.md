@@ -5,6 +5,18 @@ change set: bump `cue-contracts`'s version, regenerate this folder (`cargo xtask
 update the golden fixtures, update every dependent crate, re-run every affected acceptance suite,
 and record it here and in `STATE.md`.
 
+## 1.8.0 — amendment: the critic's slop finding
+
+- `Code::FSlop` (`F_SLOP`, finding): a visible move on a linear or constant-speed ease, re-checked
+  by critic gate 1 in the compiled IR (00 invariant 6 for imported or hand-edited documents).
+- Engine (not a schema): `Tracks::names()` lists every tracked anchor; `textblock::place` is the
+  one text placement the compositor draws with and the critic measures with; `Solver::curve` is
+  public.
+- Why: 09 §2 — gate 1 over the IR (collisions incl. `source.text.*` and `subject.body`, dead
+  frames, offbeat pops, contrast, safe area, placement, slop, unseated props, transition repeats).
+- Affected: `codes.rs`, generated `catalog/` `schema/` `ts/`. Suites re-run: fast per-crate
+  checks, `cue-critic` gate tests on a seeded multi-defect document.
+
 ## 1.7.0 — amendment: dealt groups (card fan, cascade, tumble, diorama)
 
 - `NodeBody::Group { arrange }` with `Arrange {kind, spread, stagger, over, curve}` and

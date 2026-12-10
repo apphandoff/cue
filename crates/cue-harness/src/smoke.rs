@@ -158,12 +158,32 @@ impl Smoke {
     pub fn header(&self) -> String {
         let end = self.duration - 0.05;
         format!(
-            "cue version=1 canvas=\"{}x{}\" fps=30 template=\"raw@1\"\n\ntimeline {{\n    source \"clip\" media=\"{}\" in=\"00:00:00.000\" out=\"{}\"\n    cut grid=\"words\" pacing=\"natural\"\n}}\n\n",
+            "cue version=1 canvas=\"{}x{}\" fps=30 template=\"@raw\"\n\ntimeline {{\n    source \"clip\" media=\"{}\" in=\"00:00:00.000\" out=\"{}\"\n    cut grid=\"words\" pacing=\"natural\"\n}}\n\n",
             self.canvas[0],
             self.canvas[1],
             self.media.as_str(),
             clock(end)
         )
+    }
+
+    /// Gate 1 over a scene body on this clip's real tracks (09 §2); contrast is sampled only in
+    /// a real render review, so it is not run here.
+    ///
+    /// # Errors
+    /// The compiler's diagnostics, rendered as text.
+    pub fn critique(&self, body: &str) -> Result<Vec<cue_contracts::critic::Finding>, String> {
+        let ir = self.compile(body)?;
+        let scene = cue_critic::Scene {
+            ir: &ir,
+            lib: &self.lib,
+            fonts: &self.engine.fonts,
+            tracks: &self.tracks,
+            records: &self.records,
+            frames: None,
+            patches: &[],
+            outcomes: &[],
+        };
+        Ok(cue_critic::analytic::review(&scene))
     }
 
     /// Compile a scene body (beats, nodes) under the smoke header.
@@ -220,6 +240,33 @@ impl Smoke {
             paths.push(p);
         }
         Ok(paths)
+    }
+
+    /// Register one more component or effect (the Toolsmith's `create_effect`): it is
+    /// validated by the same registry the library's own effects load through.
+    ///
+    /// # Errors
+    /// The registry's diagnostics, rendered as text.
+    pub fn add_component(&mut self, src: &str) -> Result<(), String> {
+        self.registry.add(src).map(|_| ()).map_err(|d| d.0.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))
+    }
+
+    /// The library the clip's scenes compile against (curves, shaders, fonts).
+    #[must_use]
+    pub fn library(&self) -> &Library {
+        &self.lib
+    }
+
+    /// The clip's tracks (anchors, mattes) from its index.
+    #[must_use]
+    pub fn tracks(&self) -> &dyn Tracks {
+        &self.tracks
+    }
+
+    /// The clip's length in seconds.
+    #[must_use]
+    pub fn duration(&self) -> f64 {
+        self.duration
     }
 
     /// The tracked box of an anchor at a source time (tests, the Toolsmith's checks).

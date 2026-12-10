@@ -106,6 +106,10 @@ updated: 2026-12-09 · by: Claude (Opus 5.5) · commit: see `git log -1`
 - `group arrange="fan|cascade|tumble|diorama" spread stagger over curve` → per-card `IrMotion::Deal` (solver: fan pivot round a grip, cascade staircase + yaw, tumble 3D throw settling askew, diorama depth parallax); smoke-verified with live view cards on clip 2 (`out/sheet-deal.png`).
 - Gates: clippy `-D warnings` clean · `contracts --check` 54 match · lib tests contracts 26, doc 7, core solver 3 green. Next: ImageGen adapter + Asset Gate (canvas Half 2), then critic, hands, /reverse, app.
 
+## v1 critic (09, contracts 1.8.0)
+- `crates/cue-critic`: gate 1 frame-exact over the IR (same solver + `textblock::place` as the compositor; tracks through the plate): `F_COLLISION` face/hands/mic/`source.text.*`/`subject.body`, `F_PLACEMENT`, `F_SAFE`, `F_DEAD`, `F_OFFBEAT`, `F_CONTRAST` (render pixels), `F_SLOP` (new), `F_UNSEATED`, `F_TRANSITION_REPEAT` · gate 2 pairwise eyes (hook + touched + seeded 30 %, refs `templates/<id>/refs/<archetype>*.mp4`) · gate 3 taste patches vs IR · `cue-harness/critic.rs` `HarnessStage` + `gates_from_env` wired into `cue-mcp`/`cue-run`; real-track smoke via `CUE_CRITIC=1 cue-smoke` (logo/face/body collisions on clip 1).
+- Gates: clippy `-D warnings` clean · `contracts --check` match · `cue-critic` gate tests 3/3 (seeded multi-defect doc), lib tests contracts 26, core 32.
+
 ## working law
 Small targeted per-crate checks in the foreground (`cargo clippy -p <crate>`, `cargo test -p <crate> --lib`). Never chain slow multi-crate accept runs in one background call; never re-run closed phases.
 
