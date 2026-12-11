@@ -255,6 +255,29 @@ impl Smoke {
         )
     }
 
+    /// The header for a cut that keeps only `keep` (index order), dropping every other beat.
+    #[must_use]
+    pub fn header_keep(&self, keep: &[&str]) -> String {
+        let drop: Vec<&str> =
+            self.records.iter().map(|r| r.beat.as_str()).filter(|b| !keep.contains(b)).collect();
+        let h = self.header();
+        if drop.is_empty() {
+            return h;
+        }
+        h.replace("pacing=\"natural\"\n", &format!("pacing=\"natural\" drop=\"{}\"\n", drop.join(" ")))
+    }
+
+    /// Compile a whole scene (header and body).
+    ///
+    /// # Errors
+    /// The compiler's diagnostics, rendered as text.
+    pub fn compile_scene(&self, src: &str) -> Result<Ir, String> {
+        let ctx = Ctx { lib: &self.lib, style: &self.style, records: &self.records, res: &self.res, registry: &self.registry };
+        DocCompiler::new().compile_src(src, &ctx, 0).map(|c| c.ir).map_err(|d| {
+            d.0.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
+        })
+    }
+
     /// Gate 1 over a scene body on this clip's real tracks (09 §2); contrast is sampled only in
     /// a real render review, so it is not run here.
     ///
@@ -299,6 +322,38 @@ impl Smoke {
         let src = FileSource::new(&self.locator);
         let fr = self.engine.render(ir, f, w, height, &src, &self.tracks).map_err(|e| e.to_string())?;
         image::RgbaImage::from_raw(w, height, fr.pixels.data).ok_or_else(|| "short frame".to_owned())
+    }
+
+    /// The style scenes compile under (the template's, or raw).
+    #[must_use]
+    pub fn style(&self) -> &StyleCue {
+        &self.style
+    }
+
+    /// A beat strip: frames at `(beat, seconds into the beat)` side by side, each `height`
+    /// tall and labelled with its beat and time, on one image (the cheap visual check).
+    ///
+    /// # Errors
+    /// A beat not in the cut, or the engine fails.
+    pub fn strip(&mut self, ir: &Ir, frames: &[(String, f64)], height: u32) -> Result<image::RgbaImage, String> {
+        let mut tiles = Vec::with_capacity(frames.len());
+        for (beat, secs) in frames {
+            let b = ir.beats.iter().find(|b| b.id.as_str() == beat).ok_or_else(|| format!("{beat} is not in the cut"))?;
+            let len = (b.span.end.0 - b.span.start.0) as f64 / Ticks::from_secs_f64(1.0).0 as f64;
+            let into = if len > 0.0 { secs / len } else { 0.0 };
+            let mut img = self.render(ir, beat, into, height)?;
+            crate::label::draw(&mut img, &format!("{beat} +{secs:.2}S"), 2.max(height / 270));
+            tiles.push(img);
+        }
+        let gap = 6u32;
+        let w: u32 = tiles.iter().map(|t| t.width()).sum::<u32>() + gap * tiles.len().saturating_sub(1) as u32;
+        let mut out = image::RgbaImage::from_pixel(w.max(1), height, image::Rgba([12, 12, 14, 255]));
+        let mut x = 0i64;
+        for t in &tiles {
+            image::imageops::overlay(&mut out, t, x, 0);
+            x += i64::from(t.width() + gap);
+        }
+        Ok(out)
     }
 
     /// Grade every shot through a `.cube` (the template's `[optics].lut`; a path inside the

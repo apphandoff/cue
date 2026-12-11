@@ -57,7 +57,7 @@ id   = "mixed-stack"
 for  = "a short phrase set as a tight stack of mixed weights, sizes and an italic accent"
 
 [[archetype]]
-id   = "3d-depth"
+id   = "depth-3d"
 for  = "a phrase that should feel spatial: words at several depths, the plate far behind"
 
 [[archetype]]
@@ -81,7 +81,7 @@ for  = "everything else; the face carries it with one quiet caption"
 Type is the camera here. Every phrase lands with a blur-pop and settles on an expo curve; nothing slides linearly.
 
 - The hook gets **hero-behind**: one word, huge, behind the head, glowing white or crimson.
-- Alternate **mixed-stack** and **3d-depth** through the body, with **breathe** beats between so the face can rest.
+- Alternate **mixed-stack** and **depth-3d** through the body, with **breathe** beats between so the face can rest.
 - **word-flash** only for fast lists or counted runs, never twice in a row.
 - **detail-cutouts** when the speaker gestures or the words are about looking or saying.
 - One **impact-cut** per reel, on the turn.
