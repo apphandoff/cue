@@ -150,6 +150,82 @@ pub struct Styling {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub blur: Option<f64>,
+    /// How the node composites over what is below it (`blend=`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub blend: Option<BlendMode>,
+    /// The colour a glowing node's light blooms in (`bloom-tint=`, a palette token).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub bloom_tint: Option<Token>,
+    /// Letter spacing in em (`tracking=`, -0.08..=0.4), text only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub tracking: Option<f64>,
+    /// A soft drop shadow: blur radius in frame heights (`shadow-blur=`, 0..=0.05).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub shadow_blur: Option<f64>,
+    /// The soft shadow's opacity (`shadow-alpha=`, 0..=1; 0 turns it off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub shadow_alpha: Option<f64>,
+    /// The soft shadow's signed offset in frame heights (`shadow-offset="+0.004,-0.006"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub shadow_offset: Option<[f64; 2]>,
+    /// The node whose picture gates this one (`matte-of=`, a track matte; never drawn itself).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub matte_of: Option<NodeId>,
+    /// How the track matte gates (`matte=`): its alpha, its luminance or its inverted alpha.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub matte: Option<TrackMatte>,
+}
+
+/// How a card composites (`blend=`). Normal is premultiplied over.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum BlendMode {
+    #[default]
+    Normal,
+    Add,
+    Screen,
+    Multiply,
+    Overlay,
+}
+
+impl BlendMode {
+    pub const ALL: [(&'static str, BlendMode); 5] = [
+        ("normal", BlendMode::Normal),
+        ("add", BlendMode::Add),
+        ("screen", BlendMode::Screen),
+        ("multiply", BlendMode::Multiply),
+        ("overlay", BlendMode::Overlay),
+    ];
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        BlendMode::ALL.iter().find(|(_, v)| *v == self).map_or("normal", |(k, _)| k)
+    }
+}
+
+/// How a track matte gates its node (`matte=`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum TrackMatte {
+    Alpha,
+    Luma,
+    AlphaInv,
+}
+
+impl TrackMatte {
+    pub const ALL: [(&'static str, TrackMatte); 3] =
+        [("alpha", TrackMatte::Alpha), ("luma", TrackMatte::Luma), ("alpha-inv", TrackMatte::AlphaInv)];
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        TrackMatte::ALL.iter().find(|(_, v)| *v == self).map_or("alpha", |(k, _)| k)
+    }
 }
 
 /// When a node is on screen, beat-relative.
@@ -296,10 +372,14 @@ pub enum TransitionKind {
     InkBleed,
     /// A directional speed smear carries the cut (v1).
     Smear,
+    /// Everything rushes radially from the centre across the cut.
+    ZoomBlur,
+    /// A bloom-white flash of light covers the cut.
+    BloomFlash,
 }
 
 impl TransitionKind {
-    pub const ALL: [(&'static str, TransitionKind); 11] = [
+    pub const ALL: [(&'static str, TransitionKind); 13] = [
         ("whip", TransitionKind::Whip),
         ("rack-bridge", TransitionKind::RackBridge),
         ("flash", TransitionKind::Flash),
@@ -311,12 +391,15 @@ impl TransitionKind {
         ("match-move", TransitionKind::MatchMove),
         ("ink-bleed", TransitionKind::InkBleed),
         ("smear", TransitionKind::Smear),
+        ("zoom-blur", TransitionKind::ZoomBlur),
+        ("bloom-flash", TransitionKind::BloomFlash),
     ];
     /// The motive a kind must cite.
     #[must_use]
     pub const fn motive_kind(self) -> MotiveKind {
         match self {
-            TransitionKind::Whip | TransitionKind::Smear => MotiveKind::Camera,
+            TransitionKind::Whip | TransitionKind::Smear | TransitionKind::ZoomBlur => MotiveKind::Camera,
+            TransitionKind::BloomFlash => MotiveKind::Exposure,
             TransitionKind::InkBleed => MotiveKind::Exposure,
             TransitionKind::RackBridge => MotiveKind::Focus,
             TransitionKind::Flash => MotiveKind::Exposure,
@@ -796,7 +879,24 @@ const PLACE_KEYS: &[&str] = &[
     "follow-rotation",
     "offset",
 ];
-const STYLE_KEYS: &[&str] = &["look", "in", "out", "speed", "material", "tint", "glow", "blur"];
+const STYLE_KEYS: &[&str] = &[
+    "look",
+    "in",
+    "out",
+    "speed",
+    "material",
+    "tint",
+    "glow",
+    "blur",
+    "blend",
+    "bloom-tint",
+    "tracking",
+    "shadow-blur",
+    "shadow-alpha",
+    "shadow-offset",
+    "matte-of",
+    "matte",
+];
 const SURFACE_KEYS: &[&str] =
     &["spin", "deform", "deform-amount", "mask", "mask-amount", "mask-angle", "mask-feather", "shader", "params"];
 const TIME_KEYS: &[&str] = &["at", "until"];
@@ -1648,6 +1748,34 @@ pub fn parse_node(
         style.tint = if r.has("tint") { token_prop(cx, &mut r, "tint") } else { None };
         style.glow = r.num_in(cx, "glow", 0.0, 4.0);
         style.blur = r.num_in(cx, "blur", 0.0, 1.0);
+        style.blend = if r.has("blend") { r.one_of(cx, "blend", &BlendMode::ALL) } else { None };
+        style.bloom_tint = if r.has("bloom-tint") { token_prop(cx, &mut r, "bloom-tint") } else { None };
+        style.tracking = r.num_in(cx, "tracking", -0.08, 0.4);
+        style.shadow_blur = r.num_in(cx, "shadow-blur", 0.0, 0.05);
+        style.shadow_alpha = r.num_in(cx, "shadow-alpha", 0.0, 1.0);
+        style.shadow_offset = if r.has("shadow-offset") {
+            r.parsed(cx, "shadow-offset", Code::BadValue, |s| {
+                parse_offset(s).and_then(|o| {
+                    if o[0].abs() > 0.05 || o[1].abs() > 0.05 {
+                        Err("shadow-offset components are within ±0.05 frame heights".to_owned())
+                    } else {
+                        Ok(o)
+                    }
+                })
+            })
+        } else {
+            None
+        };
+        style.matte_of = if r.has("matte-of") { r.parsed(cx, "matte-of", Code::BadValue, NodeId::parse) } else { None };
+        style.matte = if r.has("matte") { r.one_of(cx, "matte", &TrackMatte::ALL) } else { None };
+        if style.matte.is_some() != style.matte_of.is_some() {
+            cx.emit(
+                Diagnostic::new(Code::BadValue, "a track matte needs both `matte-of` and `matte`")
+                    .at(at.clone())
+                    .path("matte")
+                    .pos(Some(pos)),
+            );
+        }
         surface = parse_surface(cx, &mut r, &at);
     }
     let timing = Timing {

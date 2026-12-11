@@ -181,6 +181,15 @@ pub struct Optics {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub halation: Option<f64>,
+    /// Strength of the HDR bloom: light above `bloom_threshold` spreads through a five-level
+    /// pyramid. Defaults to `halation` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub bloom: Option<f64>,
+    /// Linear-light level above which the bloom picks light up (default 0.95).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub bloom_threshold: Option<f64>,
     /// Strength of light scattered from the plates behind a subject, from 0 to 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]

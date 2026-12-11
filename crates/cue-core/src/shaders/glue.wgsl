@@ -1,11 +1,11 @@
-// The glue pass (01 §8.2): one film over the composited frame. Black/white points, halation,
+// The glue pass (01 §8.2): one film over the composited frame. Black/white points, HDR bloom,
 // motion-modulated chromatic aberration, vignette, seeded grain, gate weave, sRGB encode.
 // The template's 3D LUT grades the display-referred (sRGB-encoded) image after the black point,
 // read with manual trilinear interpolation for full float precision.
 
 struct Glue {
     size: vec4<f32>,     // width, height, frame seed, grain amount
-    optics: vec4<f32>,   // halation, threshold, aberration (this frame), vignette
+    optics: vec4<f32>,   // bloom strength, 0, aberration (this frame), vignette
     extra: vec4<f32>,    // grain kind (0 film 1 scanlines 2 paper), weave x px, weave y px, black point
     lut_min: vec4<f32>,  // LUT domain min, w = LUT on
     lut_max: vec4<f32>,  // LUT domain max, w = grid size
@@ -15,6 +15,8 @@ struct Glue {
 @group(0) @binding(1) var hdr: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
 @group(0) @binding(3) var lut: texture_3d<f32>;
+// the bloom pyramid's top level (half resolution), already summed over five levels
+@group(0) @binding(4) var bloom: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -82,17 +84,9 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         textureSampleLevel(hdr, samp, uv + d * ca, 0.0).r,
         textureSampleLevel(hdr, samp, uv, 0.0).g,
         textureSampleLevel(hdr, samp, uv - d * ca, 0.0).b);
-    // halation: highlights above the threshold bleed a red-biased glow (12-tap disc)
+    // bloom: the pyramid's light, five levels summed, added in linear light
     if (g.optics.x > 0.0) {
-        var acc = vec3(0.0);
-        let r = 0.012;
-        for (var k = 0u; k < 12u; k = k + 1u) {
-            let ang = f32(k) * 0.5235988;
-            let o = vec2(cos(ang), sin(ang)) * r * vec2(g.size.y / g.size.x, 1.0);
-            let s = textureSampleLevel(hdr, samp, uv + o, 0.0).rgb;
-            acc = acc + max(s - vec3(g.optics.y), vec3(0.0));
-        }
-        col = col + acc / 12.0 * vec3(1.0, 0.45, 0.3) * g.optics.x;
+        col = col + textureSampleLevel(bloom, samp, uv, 0.0).rgb * g.optics.x;
     }
     // black point
     col = max(col - vec3(g.extra.w), vec3(0.0)) / (1.0 - g.extra.w);

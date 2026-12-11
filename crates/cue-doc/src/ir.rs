@@ -454,6 +454,9 @@ pub struct IrNode {
     pub tint: Option<Rgba>,
     pub glow: f64,
     pub blur: f64,
+    /// Compositing: blend mode, bloom tint, tracking, soft shadow, track matte.
+    #[serde(default, skip_serializing_if = "IrComp::is_plain")]
+    pub comp: IrComp,
     /// The v1 surface stack (yaw, mesh deform, mask, layer shader).
     #[serde(default, skip_serializing_if = "IrSurface::is_plain")]
     pub surface: IrSurface,
@@ -461,6 +464,38 @@ pub struct IrNode {
     pub children: Vec<IrNode>,
     /// Content hash of this node's resolved form (tile cache key component, 01 §10).
     pub hash: ContentHash,
+}
+
+/// A soft drop shadow: blur radius, opacity and signed offset, all in frame heights.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct IrShadow {
+    pub blur: f64,
+    pub alpha: f64,
+    pub offset: [f64; 2],
+}
+
+/// How a node composites (blend modes, bloom tint, track mattes) and how its type is set.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct IrComp {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend: Option<cue_contracts::doc::node::BlendMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bloom_tint: Option<Rgba>,
+    /// Letter spacing in em (text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracking: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<IrShadow>,
+    /// The node whose picture gates this one, and how.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matte: Option<(NodeId, cue_contracts::doc::node::TrackMatte)>,
+}
+
+impl IrComp {
+    #[must_use]
+    pub fn is_plain(&self) -> bool {
+        *self == IrComp::default()
+    }
 }
 
 /// A resolved transition.

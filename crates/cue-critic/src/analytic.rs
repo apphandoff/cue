@@ -167,6 +167,7 @@ pub fn review(s: &Scene<'_>) -> Vec<Finding> {
                     matches!(n.side, Some(Side::Behind)),
                     aspect,
                     ch,
+                    n.comp.tracking,
                 )
                 .ok()
             })

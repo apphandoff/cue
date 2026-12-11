@@ -500,6 +500,23 @@ impl R<'_, '_> {
             Some(t) => self.token(at, "tint", t.as_str()),
             None => None,
         };
+        let comp = crate::ir::IrComp {
+            blend: n.style.blend,
+            bloom_tint: match &n.style.bloom_tint {
+                Some(t) => self.token(at, "bloom-tint", t.as_str()),
+                None => None,
+            },
+            tracking: n.style.tracking,
+            shadow: match (n.style.shadow_blur, n.style.shadow_alpha, n.style.shadow_offset) {
+                (None, None, None) => None,
+                (b, a, o) => Some(crate::ir::IrShadow {
+                    blur: b.unwrap_or(0.012),
+                    alpha: a.unwrap_or(0.55),
+                    offset: o.unwrap_or([0.0, -0.006]),
+                }),
+            },
+            matte: n.style.matte_of.clone().zip(n.style.matte),
+        };
         let look = match &n.style.look {
             Some(l) => match self.cx.lib.looks.get(l.as_str()) {
                 Some(look) => Some(look.clone()),
@@ -872,6 +889,7 @@ impl R<'_, '_> {
             tint,
             glow: n.style.glow.unwrap_or(0.0),
             blur: n.style.blur.unwrap_or(0.0),
+            comp,
             surface,
             motions,
             children,
@@ -1148,6 +1166,7 @@ impl R<'_, '_> {
             tint,
             glow: p.glow,
             blur: p.blur,
+            comp: crate::ir::IrComp::default(),
             surface: crate::ir::IrSurface::default(),
             motions,
             children: Vec::new(),

@@ -580,6 +580,26 @@ pub fn node(n: &Node, indent: usize, out: &mut String) {
             p.push(format!("{k}={}", num(v)));
         }
     }
+    if let Some(b) = st.blend {
+        p.push(format!("blend={}", q(b.as_str())));
+    }
+    if let Some(t) = &st.bloom_tint {
+        p.push(format!("bloom-tint={}", q(t.as_str())));
+    }
+    for (k, v) in [("tracking", st.tracking), ("shadow-blur", st.shadow_blur), ("shadow-alpha", st.shadow_alpha)] {
+        if let Some(v) = v {
+            p.push(format!("{k}={}", num(v)));
+        }
+    }
+    if let Some([dx, dy]) = st.shadow_offset {
+        p.push(format!("shadow-offset={}", q(&format!("{},{}", signed(dx), signed(dy)))));
+    }
+    if let Some(m) = &st.matte_of {
+        p.push(format!("matte-of={}", q(m.as_str())));
+    }
+    if let Some(m) = st.matte {
+        p.push(format!("matte={}", q(m.as_str())));
+    }
     // surface
     let su = &n.surface;
     if let Some(v) = su.spin {

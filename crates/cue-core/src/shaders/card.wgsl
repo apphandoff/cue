@@ -25,6 +25,8 @@ struct Card {
     screen: vec4<f32>,           // footage zoom, roll (rad), mesh card (0/1), 0
     lrect: vec4<f32>,            // card-local uv of the drawn quad's corners (u0, v0, u1, v1)
     plate: vec4<f32>,            // source plate pan x, y (scene units), frame aspect, 0
+    glowtint: vec4<f32>,         // the colour a glow blooms in (linear), enabled
+    track: vec4<f32>,            // track matte (0 none 1 alpha 2 luma 3 alpha-inv), 0, 0, overlay (0/1)
 };
 
 @group(0) @binding(0) var<uniform> card: Card;
@@ -32,6 +34,10 @@ struct Card {
 @group(0) @binding(2) var samp: sampler;
 @group(0) @binding(3) var matte: texture_2d<f32>;
 @group(0) @binding(4) var mask_map: texture_2d<f32>;
+// a track matte: another node's picture rendered alone, in output pixels
+@group(0) @binding(5) var track_tex: texture_2d<f32>;
+// the frame so far, for blend modes that read what is below (overlay)
+@group(0) @binding(6) var backdrop: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -300,14 +306,19 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         let texel_per_px = max(length(duvdx * tsz), length(duvdy * tsz));
         let spacing = (radius + 0.5 * speed) / 4.9;
         let lod = log2(max(spacing * texel_per_px, 1.0));
+        // Gaussian weights over the disc (sigma = radius / 2): a true soft focus, not a box
         var acc = vec4(0.0);
+        var wsum = 0.0;
         for (var k = 0u; k < 24u; k = k + 1u) {
             let fk = f32(k) + 0.5;
             let ang = f32(k) * 2.39996323;
-            let off = in.vel * (fk / 24.0 - 0.5) + vec2(cos(ang), sin(ang)) * sqrt(fk / 24.0) * radius;
-            acc = acc + tap(uv + duvdx * off.x + duvdy * off.y, lod);
+            let rr = sqrt(fk / 24.0);
+            let off = in.vel * (fk / 24.0 - 0.5) + vec2(cos(ang), sin(ang)) * rr * radius;
+            let wk = select(1.0, exp(-2.0 * rr * rr), radius >= 0.25);
+            acc = acc + tap(uv + duvdx * off.x + duvdy * off.y, lod) * wk;
+            wsum = wsum + wk;
         }
-        pm = acc / 24.0;
+        pm = acc / wsum;
     }
     // back to the input's own form: premultiplied sRGB (Vello) or straight linear (images)
     var c = pm;
@@ -317,6 +328,18 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     let fr = frame_at(in.luv, in.pos.xy);
     let mk = mask_at(in.luv, in.pos.xy);
     var a = c.a * card.p0.x * mk.x * select(1.0, fr.x, card.frame.x > 0.0 || card.frame.z > 0.0);
+    // a track matte gates the card by another node's picture, sampled where this pixel lands
+    let tk = u32(card.track.x);
+    if (tk != 0u) {
+        let m = textureSampleLevel(track_tex, samp, in.pos.xy / card.misc.xy, 0.0);
+        var g = m.a;
+        if (tk == 2u) {
+            g = clamp(dot(m.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+        } else if (tk == 3u) {
+            g = 1.0 - m.a;
+        }
+        a = a * g;
+    }
     // shadow pass: the card's alpha, dark, projected along the light (01 §5)
     if (card.p0.w > 0.5) {
         return vec4(0.0, 0.0, 0.0, a * 0.55);
@@ -387,7 +410,12 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     if (card.tint.w > 0.5) {
         rgb = card.tint.rgb * dot(rgb, vec3(0.2126, 0.7152, 0.0722));
     }
-    rgb = rgb * (1.0 + card.misc.w);
+    // glow: HDR emission above white, so the bloom picks it up; tinted when asked
+    if (card.glowtint.w > 0.5) {
+        rgb = rgb + card.misc.w * card.glowtint.rgb * max(dot(rgb, vec3(0.2126, 0.7152, 0.0722)), 0.35);
+    } else {
+        rgb = rgb * (1.0 + card.misc.w);
+    }
     // Refined alpha erosion and scene irradiance in linear light, before lens glue.
     if (card.plate.w > 0.0 && a > 0.001) {
         var spill = vec3(0.0);
@@ -405,6 +433,13 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         let band = (1.0-eroded)*smoothstep(0.0,6.0,outside);
         let light = spill/max(outside,1.0);
         rgb += (1.0-clamp(rgb,vec3(0.0),vec3(1.0))) * light * band * card.plate.w;
+    }
+    if (card.track.w > 0.5) {
+        // overlay: multiply the darks, screen the lights of what is below
+        let b = textureSampleLevel(backdrop, samp, in.pos.xy / card.misc.xy, 0.0).rgb;
+        let lo = 2.0 * b * rgb;
+        let hi = vec3(1.0) - 2.0 * (vec3(1.0) - b) * (vec3(1.0) - rgb);
+        rgb = select(hi, lo, b < vec3(0.5));
     }
     return vec4(rgb * a, a);
 }

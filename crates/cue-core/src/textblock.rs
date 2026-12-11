@@ -12,7 +12,7 @@ use vello_cpu::kurbo::Affine;
 use vello_cpu::peniko::{Blob, Color, FontData};
 use vello_cpu::{RenderContext, Resources};
 
-use crate::fonts::{FontLibrary, ShapedLine, shape_line};
+use crate::fonts::{FontLibrary, ShapedLine, shape_line, track_line};
 use crate::raster::{Raster, TextLayer, finish};
 
 /// The keyword role a highlight is set in.
@@ -38,6 +38,10 @@ pub struct Spec<'a> {
     pub max_w: f32,
     pub max_lines: usize,
     pub node: &'a str,
+    /// Letter spacing in em.
+    pub tracking: f32,
+    /// Set as one run of a lockup: one line, never wrapped or shrunk (the layout solver placed it).
+    pub run: bool,
 }
 
 /// One shaped word placed in the block.
@@ -142,12 +146,13 @@ pub fn layout(lib: &FontLibrary, s: &Spec<'_>) -> Result<(Block, Vec<Diagnostic>
                 (true, Some(a)) => (a.font, a.fallbacks, hl_px),
                 _ => (s.font, s.fallbacks, px),
             };
-            let (line, warns) = shape_line(lib, font, fb, w, size, s.node)?;
+            let (mut line, warns) = shape_line(lib, font, fb, w, size, s.node)?;
+            track_line(&mut line, s.tracking);
             warnings.extend(warns);
             shaped.push(line);
         }
         let (space_line, _) = shape_line(lib, s.font, s.fallbacks, " ", px, s.node)?;
-        let space = space_line.width.max(px * 0.25);
+        let space = (space_line.width.max(px * 0.25) + s.tracking * px).max(px * 0.12);
         let widths: Vec<f32> = shaped.iter().map(|l| l.width).collect();
         let widest_word = widths.iter().copied().fold(0.0f32, f32::max);
         // fewest lines that fit (greedy count), then balanced
@@ -162,7 +167,10 @@ pub fn layout(lib: &FontLibrary, s: &Spec<'_>) -> Result<(Block, Vec<Diagnostic>
                 cur += add;
             }
         }
-        let fits = widest_word <= s.max_w && lines <= s.max_lines.max(1);
+        if s.run {
+            lines = 1;
+        }
+        let fits = s.run || (widest_word <= s.max_w && lines <= s.max_lines.max(1));
         if !fits && px > s.size_px * MIN_SHRINK {
             let by = if widest_word > s.max_w { (s.max_w / widest_word).max(0.9 * 0.9) } else { 0.92 };
             px = (px * by.min(0.97)).max(s.size_px * MIN_SHRINK);
@@ -301,6 +309,8 @@ pub struct Placed {
     pub max_lines: usize,
     /// Scene units per raster pixel at node scale 1 (the zone fit included).
     pub k: f64,
+    /// A lockup run: placed exactly where the layout solver put it (no title-safe clamp).
+    pub run: bool,
 }
 
 impl Placed {
@@ -315,6 +325,9 @@ impl Placed {
     /// Where the card's centre lands for a solved position: kept inside the title-safe width.
     #[must_use]
     pub fn centre(&self, pos: [f64; 2], scale: f64, aspect: f64) -> [f64; 2] {
+        if self.run {
+            return pos;
+        }
         let half = (aspect * SAFE_W - self.size(scale)[0]).max(0.0) / 2.0;
         [pos[0].clamp(-half, half), pos[1]]
     }
@@ -322,7 +335,8 @@ impl Placed {
 
 /// Lay out a text node for a frame `h` pixels tall. `size` is the solved size (frame heights),
 /// `rest` the node's rest scale, `zone` the free zone it is set in (width, height in frame
-/// heights) and `behind` whether it sits behind the subject (two lines at most).
+/// heights) and `behind` whether it sits behind the subject (two lines at most). `tracking`
+/// (em) set means the node is one run of a lockup: one line at its size, unclamped.
 ///
 /// # Errors
 /// As [`layout`].
@@ -341,7 +355,9 @@ pub fn place(
     behind: bool,
     aspect: f64,
     h: u32,
+    tracking: Option<f64>,
 ) -> Result<Placed, Diagnostic> {
+    let run = tracking.is_some();
     let px = (size * f64::from(h)).max(4.0) as f32;
     // wrap against the title-safe width at the node's rest scale, so line breaks never jump
     // while an in/out preset animates the scale; a block in a free zone wraps to the zone and
@@ -350,11 +366,23 @@ pub fn place(
     let wrap_w = zone.map_or(aspect * SAFE_W, |z| z[0]);
     let max_w = (wrap_w / rest * f64::from(h)) as f32;
     let max_lines = if behind { 2 } else { 3 };
-    let spec = Spec { font, fallbacks, text, highlight, accent, size_px: px, max_w, max_lines, node };
+    let spec = Spec {
+        font,
+        fallbacks,
+        text,
+        highlight,
+        accent,
+        size_px: px,
+        max_w,
+        max_lines,
+        node,
+        tracking: tracking.unwrap_or(0.0) as f32,
+        run,
+    };
     let (block, warnings) = layout(lib, &spec)?;
-    let fit = zone.map_or(1.0, |z| {
+    let fit = zone.filter(|_| !run).map_or(1.0, |z| {
         let (bw, bh) = (f64::from(block.w) / f64::from(h) * rest, f64::from(block.h) / f64::from(h) * rest);
         (z[0] / bw.max(1e-6)).min(z[1] / bh.max(1e-6)).clamp(0.7, 1.0)
     });
-    Ok(Placed { block, warnings, px, max_w, max_lines, k: fit / f64::from(h) })
+    Ok(Placed { block, warnings, px, max_w, max_lines, k: fit / f64::from(h), run })
 }

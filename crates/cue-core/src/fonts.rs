@@ -370,6 +370,30 @@ pub fn shape_line(
     Ok((ShapedLine { runs, width: pen, ascent, descent }, warnings))
 }
 
+/// Letter-space a shaped line by `em` (of each run's size) between glyphs: tight display
+/// tracking (-0.045 em) or open caps. The trailing glyph gets none, so the width stays honest.
+pub fn track_line(line: &mut ShapedLine, em: f32) {
+    if em == 0.0 {
+        return;
+    }
+    let total: usize = line.runs.iter().map(|r| r.glyphs.len()).sum();
+    let mut i = 0usize;
+    let mut shift = 0.0f32;
+    for run in &mut line.runs {
+        let step = em * run.size_px;
+        let start = shift;
+        for g in &mut run.glyphs {
+            g.1 += shift;
+            i += 1;
+            if i < total {
+                shift += step;
+            }
+        }
+        run.advance += shift - start;
+    }
+    line.width += shift;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

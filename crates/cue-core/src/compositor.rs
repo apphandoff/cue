@@ -9,7 +9,7 @@ use std::path::Path;
 use bytemuck::{Pod, Zeroable};
 use cue_contracts::cfg::style::{Material, TextureKind};
 use cue_contracts::codes::Diagnostic;
-use cue_contracts::doc::node::{Axis, MaskEdge};
+use cue_contracts::doc::node::{Axis, BlendMode, MaskEdge, TrackMatte};
 use cue_contracts::doc::values::Side;
 use cue_contracts::ids::{ContentHash, MediaRef, ResRef};
 use cue_contracts::media::{BusKind, CpuFrame, FrameDesc, PixelFormat};
@@ -133,7 +133,7 @@ const USTRIDE: u64 = 512;
 struct CardU {
     clip: [[f32; 4]; 4],
     world: [[f32; 4]; 4],
-    v: [[f32; 4]; 21],
+    v: [[f32; 4]; 23],
 }
 
 /// One vertex of a deformed card (`vs_mesh`): clip position, card-local uv, world position with
@@ -251,6 +251,14 @@ struct Surf {
     decor: bool,
     // Screen-aligned RGBA already projected by the browser.
     viewport_overlay: bool,
+    /// How the card composites over what is below it.
+    blend: BlendMode,
+    /// The colour its glow blooms in (linear), else its own colour.
+    glow_tint: Option<[f32; 3]>,
+    /// A track matte: the source node's id and how it gates this card.
+    track: Option<(String, TrackMatte)>,
+    /// This card belongs to a track-matte source: drawn only into that matte, never the frame.
+    matte_src: Option<String>,
 }
 
 /// A layer-stage shader bound to a card.
@@ -280,17 +288,82 @@ fn pack_params(p: &[f64]) -> [[f32; 4]; 4] {
     out
 }
 
-/// A card's bind group, its mesh vertex range (deformed cards) and its depth order.
-type CardGroup = (wgpu::BindGroup, Option<std::ops::Range<u32>>, (f64, String));
+/// A card's bind group, its mesh vertex range (deformed cards), its depth order and its blend.
+type CardGroup = (wgpu::BindGroup, Option<std::ops::Range<u32>>, (f64, String), BlendMode);
+
+/// The card pipelines for each hardware blend (overlay draws with `normal`, reading a backdrop).
+struct CardPipes {
+    flat: [wgpu::RenderPipeline; 4],
+    mesh: [wgpu::RenderPipeline; 4],
+}
+
+fn blend_slot(b: BlendMode) -> usize {
+    match b {
+        BlendMode::Normal | BlendMode::Overlay => 0,
+        BlendMode::Add => 1,
+        BlendMode::Screen => 2,
+        BlendMode::Multiply => 3,
+    }
+}
+
+/// Premultiplied blend states: over, add, screen, multiply.
+fn blend_states() -> [wgpu::BlendState; 4] {
+    use wgpu::{BlendComponent as C, BlendFactor as F, BlendOperation as O};
+    let alpha = C { src_factor: F::One, dst_factor: F::OneMinusSrcAlpha, operation: O::Add };
+    let col = |src_factor, dst_factor| C { src_factor, dst_factor, operation: O::Add };
+    [
+        wgpu::BlendState { color: col(F::One, F::OneMinusSrcAlpha), alpha },
+        wgpu::BlendState { color: col(F::One, F::One), alpha },
+        wgpu::BlendState { color: col(F::One, F::OneMinusSrc), alpha },
+        wgpu::BlendState { color: col(F::Dst, F::OneMinusSrcAlpha), alpha },
+    ]
+}
+
+/// Draw `groups` in order, snapshotting the frame where a card needs what is below it: the
+/// subject card (light wrap reads the plates behind it) and overlay cards (their backdrop).
+#[allow(clippy::too_many_arguments)]
+fn draw_range(
+    enc: &mut wgpu::CommandEncoder,
+    hdr: &Lease,
+    mut clear: bool,
+    groups: &[CardGroup],
+    wrap: Option<&Lease>,
+    backdrop: Option<&Lease>,
+    pipes: &CardPipes,
+    vbuf: Option<&wgpu::Buffer>,
+    size: (u32, u32),
+) {
+    let mut wrapped = false;
+    let mut s = 0usize;
+    let extent = wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 };
+    for (i, g) in groups.iter().enumerate() {
+        let snap = if g.2.1 == "~subject" && !wrapped {
+            wrapped = true;
+            wrap
+        } else if g.3 == BlendMode::Overlay {
+            backdrop
+        } else {
+            None
+        };
+        if let Some(dst) = snap {
+            draw_cards(enc, &hdr.view, clear.then_some(wgpu::Color::BLACK), &groups[s..i], pipes, vbuf);
+            clear = false;
+            enc.copy_texture_to_texture(hdr.texture.as_image_copy(), dst.texture.as_image_copy(), extent);
+            s = i;
+        }
+    }
+    if s < groups.len() || clear {
+        draw_cards(enc, &hdr.view, clear.then_some(wgpu::Color::BLACK), &groups[s..], pipes, vbuf);
+    }
+}
 
 /// Record one card pass over `groups` into `view`.
 fn draw_cards(
     enc: &mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
-    clear: bool,
+    clear: Option<wgpu::Color>,
     groups: &[CardGroup],
-    card_pipe: &wgpu::RenderPipeline,
-    mesh_pipe: &wgpu::RenderPipeline,
+    pipes: &CardPipes,
     vbuf: Option<&wgpu::Buffer>,
 ) {
     let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -300,7 +373,7 @@ fn draw_cards(
             depth_slice: None,
             resolve_target: None,
             ops: wgpu::Operations {
-                load: if clear { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load },
+                load: clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
                 store: wgpu::StoreOp::Store,
             },
         })],
@@ -309,23 +382,28 @@ fn draw_cards(
         occlusion_query_set: None,
         multiview_mask: None,
     });
-    // 0 nothing bound, 1 flat cards, 2 meshes
-    let mut bound = 0u8;
-    for (bg, range, _) in groups {
+    // (mesh?, blend slot) of the bound pipeline
+    let mut bound: Option<(bool, usize)> = None;
+    let mut vb_set = false;
+    for (bg, range, _, blend) in groups {
         pass.set_bind_group(0, bg, &[]);
+        let slot = blend_slot(*blend);
         match (range, vbuf) {
             (Some(r), Some(vb)) => {
-                if bound != 2 {
-                    pass.set_pipeline(mesh_pipe);
+                if bound != Some((true, slot)) {
+                    pass.set_pipeline(&pipes.mesh[slot]);
+                    bound = Some((true, slot));
+                }
+                if !vb_set {
                     pass.set_vertex_buffer(0, vb.slice(..));
-                    bound = 2;
+                    vb_set = true;
                 }
                 pass.draw(r.clone(), 0..1);
             }
             _ => {
-                if bound != 1 {
-                    pass.set_pipeline(card_pipe);
-                    bound = 1;
+                if bound != Some((false, slot)) {
+                    pass.set_pipeline(&pipes.flat[slot]);
+                    bound = Some((false, slot));
                 }
                 pass.draw(0..4, 0..1);
             }
@@ -367,8 +445,8 @@ pub struct Engine {
     placed: HashMap<ContentHash, ([f64; 2], [f64; 2])>,
     /// Parsed illustrations by content hash (`shape import=`).
     vectors: HashMap<ContentHash, std::sync::Arc<crate::kit::VectorArt>>,
-    card_pipe: wgpu::RenderPipeline,
-    mesh_pipe: wgpu::RenderPipeline,
+    pipes: CardPipes,
+    bloom: BloomPipes,
     /// Bound as the matte on frames without one (masks then see no subject).
     no_matte: Lease,
     glue_pipe: wgpu::RenderPipeline,
@@ -466,6 +544,28 @@ fn bgl(device: &wgpu::Device, label: &str) -> wgpu::BindGroupLayout {
                 },
                 count: None,
             },
+            // a track matte's picture
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            // the frame below an overlay card
+            wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     })
 }
@@ -551,8 +651,120 @@ fn glue_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 count: None,
             },
             tex(3, wgpu::TextureViewDimension::D3, false),
+            tex(4, wgpu::TextureViewDimension::D2, true),
         ],
     })
+}
+
+/// Bloom pyramid levels below the frame (half, quarter … 1/32 resolution).
+const BLOOM_LEVELS: usize = 5;
+
+/// One bloom pass: `bloom.wgsl` with the fragment `entry`, writing HDR.
+fn bloom_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    entry: &str,
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("bloom"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/bloom.wgsl").into()),
+    });
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("bloom"),
+        layout: Some(&pl),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format: HDR, blend, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// The bloom passes' layout: uniforms, the source level and its sampler.
+fn bloom_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("bloom"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    })
+}
+
+/// The bloom pipelines: threshold-and-halve, halve, and add-back-up.
+struct BloomPipes {
+    bgl: wgpu::BindGroupLayout,
+    pick: wgpu::RenderPipeline,
+    down: wgpu::RenderPipeline,
+    up: wgpu::RenderPipeline,
+}
+
+impl BloomPipes {
+    fn new(device: &wgpu::Device) -> BloomPipes {
+        let bgl = bloom_layout(device);
+        let add = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent::REPLACE,
+        };
+        BloomPipes {
+            pick: bloom_pipeline(device, &bgl, "fs_pick", None),
+            down: bloom_pipeline(device, &bgl, "fs_down", None),
+            up: bloom_pipeline(device, &bgl, "fs_up", Some(add)),
+            bgl,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct BloomU {
+    v: [[f32; 4]; 2],
 }
 
 fn pipeline(
@@ -686,9 +898,13 @@ impl Engine {
                 operation: wgpu::BlendOperation::Add,
             },
         };
-        let card_pipe =
-            pipeline(&gpu.device, include_str!("shaders/card.wgsl"), &card_bgl, HDR, Some(premult_over), true);
-        let mesh_pipe = mesh_pipeline(&gpu.device, &card_bgl, premult_over);
+        let bloom = BloomPipes::new(&gpu.device);
+        let states = blend_states();
+        debug_assert_eq!(states[0], premult_over);
+        let pipes = CardPipes {
+            flat: states.map(|b| pipeline(&gpu.device, include_str!("shaders/card.wgsl"), &card_bgl, HDR, Some(b), true)),
+            mesh: states.map(|b| mesh_pipeline(&gpu.device, &card_bgl, b)),
+        };
         let glue_pipe = pipeline(&gpu.device, include_str!("shaders/glue.wgsl"), &glue_bgl, OUT, None, false);
         let nv12_bgl = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("nv12"),
@@ -844,8 +1060,8 @@ impl Engine {
             rasters: HashMap::new(),
             placed: HashMap::new(),
             vectors: HashMap::new(),
-            card_pipe,
-            mesh_pipe,
+            pipes,
+            bloom,
             no_matte,
             glue_pipe,
             nv12_pipe,
@@ -1201,6 +1417,9 @@ impl Engine {
             IrKind::Light { preset, .. } => preset.clone(),
             _ => None,
         });
+        // nodes another node uses as a track matte: drawn only into their matte, never the frame
+        let matte_srcs: Vec<String> =
+            beat_nodes.iter().filter_map(|n| n.comp.matte.as_ref().map(|m| m.0.to_string())).collect();
         let has_plate = beat_nodes.iter().any(|n| matches!(n.kind, IrKind::Plate { .. }) && n.span.contains(t));
         let has_matte = beat_nodes.iter().any(|n| matches!(n.kind, IrKind::Matte { .. }));
         let behind = beat_nodes.iter().any(|n| {
@@ -1378,6 +1597,13 @@ impl Engine {
                     // the back of a turned page is card stock: the template's `stock` token, else a
                     // warm uncoated white (a dark `paper` ground is a background, not a page)
                     back: n.surface.deform.map(|_| palette("stock").map_or([0.80, 0.77, 0.71], |c| [c.0[0], c.0[1], c.0[2]])),
+                    blend: n.comp.blend.unwrap_or_default(),
+                    glow_tint: n.comp.bloom_tint.map(|c| [c.0[0], c.0[1], c.0[2]]),
+                    track: n.comp.matte.as_ref().map(|(id, m)| (id.to_string(), *m)),
+                    matte_src: matte_srcs
+                        .iter()
+                        .find(|m| n.id.as_str() == m.as_str() || n.id.as_str().starts_with(&format!("{m}.")))
+                        .cloned(),
                     ..Surf::default()
                 },
             };
@@ -1914,6 +2140,7 @@ impl Engine {
                         matches!(n.side, Some(Side::Behind)),
                         aspect,
                         h,
+                        n.comp.tracking,
                     )
                     .map_err(|d| EngineError::Text(d.to_string()))?;
                     let (px, max_w, max_lines) = (placed.px, placed.max_w, placed.max_lines);
@@ -1921,10 +2148,11 @@ impl Engine {
                     let block = &placed.block;
                     let reveal = (st.reveal * 4096.0).round() / 4096.0;
                     let key = format!(
-                        "block|{text}|{highlight:?}|{:?}|{:?}|{:?}|{px}|{max_w:.1}|{max_lines}|{reveal}|{h}",
+                        "block|{text}|{highlight:?}|{:?}|{:?}|{:?}|{px}|{max_w:.1}|{max_lines}|{reveal}|{h}|{:?}",
                         font,
                         fallbacks,
-                        accent.as_ref().map(|a| (&a.font, a.scale))
+                        accent.as_ref().map(|a| (&a.font, a.scale)),
+                        n.comp.tracking
                     );
                     let mut card = |part: Part, layer: raster::TextLayer, tag: &str| {
                         let ck = ContentHash::of(format!("{key}|{tag}").as_bytes());
@@ -1942,18 +2170,30 @@ impl Engine {
                     let colour = tb::has_colour(block, Part::Base)
                         .then(|| card(Part::Base, raster::TextLayer::Colour, "colour").0);
                     let behind = matches!(n.side, Some(Side::Behind));
-                    if !behind {
-                        // a soft shadow under type that sits over footage keeps it legible on a
-                        // busy background without a box (the palette's shadow token)
+                    // a soft shadow under type keeps it legible on a busy background without a box:
+                    // by default a small one for type over footage; `shadow-*` sets a soft drop
+                    // shadow as two samples, a tight contact shadow and a wide ambient one
+                    let samples: Vec<(f64, f64, [f64; 2])> = match n.comp.shadow {
+                        Some(sh) if sh.alpha > 0.0 => vec![
+                            (sh.blur * 0.35, sh.alpha * 0.55, [sh.offset[0] * 0.4, sh.offset[1] * 0.4]),
+                            (sh.blur, sh.alpha * 0.7, sh.offset),
+                        ],
+                        Some(_) => vec![],
+                        None if !behind => vec![(0.0054, 0.55, [0.0015, -0.003])],
+                        None => vec![],
+                    };
+                    for (k, (sb, sa, so)) in samples.iter().enumerate() {
                         for (t, tag) in std::iter::once((hash.clone(), "base")).chain(hl.clone().map(|x| (x, "hl"))) {
+                            let dz = 0.001 + 0.0001 * k as f64;
                             draws.push(CardDraw {
                                 tex: Tex::Cached(t),
-                                center: [center[0] + 0.0015, center[1] - 0.003, n.z - 0.001],
+                                center: [center[0] + so[0], center[1] + so[1], n.z - dz],
                                 size,
                                 shadow: true,
-                                blur: 0.18,
+                                blur: sb / 0.03,
+                                opacity: base.opacity * sa / 0.55,
                                 premult: true,
-                                order: (n.z - 0.001, format!("{}~shadow~{tag}", n.id)),
+                                order: (n.z - dz, format!("{}~shadow{k}~{tag}", n.id)),
                                 material: None,
                                 tint: None,
                                 light: None,
@@ -2257,7 +2497,7 @@ impl Engine {
             self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("cue.frame") });
         // one pooled uniform buffer per frame: card slots, then glue, then the NV12 dims
         let layered = draws.iter().filter(|d| d.surf.layer.is_some()).count();
-        let slots = (draws.len() + layered + passes.len()) as u64 + 1;
+        let slots = (draws.len() + layered + passes.len() + 2 * BLOOM_LEVELS) as u64 + 1;
         let ubuf = self.pool.lease_buffer(
             &self.gpu.device,
             BufKey::new(slots * USTRIDE, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST),
@@ -2359,6 +2599,40 @@ impl Engine {
             )
         });
         let matte_view = frame_matte.and_then(|i| temps.get(i)).map_or(&self.no_matte.view, |x| &x.0.view);
+        // track mattes: each source node drawn alone into its own transparent frame
+        let mut track_srcs: Vec<(String, Lease)> = Vec::new();
+        for d in &draws {
+            if let Some((src, _)) = &d.surf.track
+                && !track_srcs.iter().any(|x| &x.0 == src)
+            {
+                let l = self.pool.lease(
+                    &self.gpu.device,
+                    PoolKey {
+                        format: HDR,
+                        w,
+                        h,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                        mips: 1,
+                        depth: 1,
+                    },
+                );
+                track_srcs.push((src.clone(), l));
+            }
+        }
+        let backdrop = draws.iter().any(|d| d.surf.blend == BlendMode::Overlay && !d.shadow).then(|| {
+            self.pool.lease(
+                &self.gpu.device,
+                PoolKey {
+                    format: HDR,
+                    w,
+                    h,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    mips: 1,
+                    depth: 1,
+                },
+            )
+        });
+        let mut src_groups: Vec<Vec<CardGroup>> = track_srcs.iter().map(|_| Vec::new()).collect();
         for d in &draws {
             let Some(mut u) = card_uniform(d, &cam, aspect, w, h, frame_matte.is_some()) else { continue };
             let view = match &d.tex {
@@ -2381,6 +2655,16 @@ impl Engine {
             } else {
                 None
             };
+            let track_view = d
+                .surf
+                .track
+                .as_ref()
+                .and_then(|t| track_srcs.iter().find(|x| x.0 == t.0))
+                .map_or(&self.no_matte.view, |x| &x.1.view);
+            let back_view = backdrop
+                .as_ref()
+                .filter(|_| d.surf.blend == BlendMode::Overlay && !d.shadow)
+                .map_or(&self.no_matte.view, |b| &b.view);
             let off = slot * USTRIDE;
             let ub = bytemuck::bytes_of(&u);
             ubytes[off as usize..off as usize + ub.len()].copy_from_slice(ub);
@@ -2401,9 +2685,19 @@ impl Engine {
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(matte_view) },
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(mask_view) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(track_view) },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(back_view) },
                 ],
             });
-            groups.push((bg, range, d.order.clone()));
+            let g = (bg, range, d.order.clone(), if d.shadow { BlendMode::Normal } else { d.surf.blend });
+            if let Some(src) = &d.surf.matte_src {
+                // a matte source never reaches the frame; with no visible target it draws nowhere
+                if let Some(i) = track_srcs.iter().position(|x| &x.0 == src) {
+                    src_groups[i].push(g);
+                }
+                continue;
+            }
+            groups.push(g);
         }
         let vbuf = (!verts.is_empty()).then(|| {
             let bytes: &[u8] = bytemuck::cast_slice(&verts);
@@ -2481,30 +2775,24 @@ impl Engine {
         }
         {
             let vb = vbuf.as_ref().map(|b| &b.buffer);
+            for (gs, (_, l)) in src_groups.iter().zip(&track_srcs) {
+                draw_cards(&mut enc, &l.view, Some(wgpu::Color::TRANSPARENT), gs, &self.pipes, vb);
+            }
             let mut start = 0usize;
             for k in 0..=steps.len() {
                 let end = steps.get(k).map_or(groups.len(), |s| s.0).max(start);
-                if let Some(sc) = &wrap
-                    && let Some(i) = groups[start..end].iter().position(|g| g.2.1 == "~subject")
-                {
-                    let split = start + i;
-                    draw_cards(
+                if end > start || k == 0 {
+                    draw_range(
                         &mut enc,
-                        &hdr.view,
+                        &hdr,
                         k == 0,
-                        &groups[start..split],
-                        &self.card_pipe,
-                        &self.mesh_pipe,
+                        &groups[start..end],
+                        wrap.as_ref(),
+                        backdrop.as_ref(),
+                        &self.pipes,
                         vb,
+                        (w, h),
                     );
-                    enc.copy_texture_to_texture(
-                        hdr.texture.as_image_copy(),
-                        sc.texture.as_image_copy(),
-                        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                    );
-                    draw_cards(&mut enc, &hdr.view, false, &groups[split..end], &self.card_pipe, &self.mesh_pipe, vb);
-                } else if end > start || k == 0 {
-                    draw_cards(&mut enc, &hdr.view, k == 0, &groups[start..end], &self.card_pipe, &self.mesh_pipe, vb);
                 }
                 start = end;
                 if let (Some((_, bg, c)), Some(sc)) = (steps.get(k), &scene_copy) {
@@ -2526,6 +2814,91 @@ impl Engine {
         let o = &ir.optics;
         let lut_on = ir.lut.is_some();
         let lut = ir.lut.as_ref().and_then(|r| self.luts.get(&r.hash)).unwrap_or(&self.identity_lut);
+        // bloom: light above the threshold through the pyramid (glowing type, flashes, hits)
+        let bloom_k = (o.bloom.or(o.halation).unwrap_or(0.0) + fx_halation).max(0.0);
+        let mut levels: Vec<(Lease, u32, u32)> = Vec::new();
+        if bloom_k > 0.0 {
+            let th = o.bloom_threshold.unwrap_or(0.95) as f32;
+            let (mut lw, mut lh) = (w, h);
+            for _ in 0..BLOOM_LEVELS {
+                lw = (lw / 2).max(1);
+                lh = (lh / 2).max(1);
+                let l = self.pool.lease(
+                    &self.gpu.device,
+                    PoolKey {
+                        format: HDR,
+                        w: lw,
+                        h: lh,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                        mips: 1,
+                        depth: 1,
+                    },
+                );
+                levels.push((l, lw, lh));
+            }
+            let mut pass = |enc: &mut wgpu::CommandEncoder,
+                            ubytes: &mut Vec<u8>,
+                            slot: &mut u64,
+                            src: &wgpu::TextureView,
+                            texel: [f32; 2],
+                            dst: &wgpu::TextureView,
+                            pipe: &wgpu::RenderPipeline,
+                            load: bool| {
+                let u = BloomU { v: [[texel[0], texel[1], th, th * 0.35], [0.0; 4]] };
+                let off = *slot * USTRIDE;
+                let ub = bytemuck::bytes_of(&u);
+                ubytes[off as usize..off as usize + ub.len()].copy_from_slice(ub);
+                *slot += 1;
+                let bg = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &self.bloom.bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &ubuf.buffer,
+                                offset: off,
+                                size: wgpu::BufferSize::new(ub.len() as u64),
+                            }),
+                        },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    ],
+                });
+                let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("cue.bloom"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: dst,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: if load { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::BLACK) },
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                p.set_pipeline(pipe);
+                p.set_bind_group(0, &bg, &[]);
+                p.draw(0..3, 0..1);
+            };
+            // down: threshold into half resolution, then halve four more times
+            let texel = |a: u32, b: u32| [1.0 / a as f32, 1.0 / b as f32];
+            pass(&mut enc, &mut ubytes, &mut slot, &hdr.view, texel(w, h), &levels[0].0.view, &self.bloom.pick, false);
+            for i in 1..levels.len() {
+                let (a, b) = (&levels[i - 1], &levels[i]);
+                pass(&mut enc, &mut ubytes, &mut slot, &a.0.view, texel(a.1, a.2), &b.0.view, &self.bloom.down, false);
+            }
+            // up: each level, filtered, added into the one above
+            for i in (1..levels.len()).rev() {
+                let (a, b) = (&levels[i], &levels[i - 1]);
+                pass(&mut enc, &mut ubytes, &mut slot, &a.0.view, texel(a.1, a.2), &b.0.view, &self.bloom.up, true);
+            }
+        }
+        let bloom_view = levels.first().map_or(&self.no_matte.view, |l| &l.0.view);
         // zero-ish at rest, blooming on hits and with camera angular speed (01 §8.2 stage 3)
         let motion = (cam.angular_speed / 120.0).clamp(0.0, 1.0);
         let ab = o.aberration.as_ref().map_or(0.0, |a| a.at_rest + a.on_hit * if hit { 1.0 } else { motion });
@@ -2533,7 +2906,7 @@ impl Engine {
         let gu = GlueU {
             v: [
                 [w as f32, h as f32, frame_seed, o.grain.as_ref().map_or(0.0, |g| g.amount) as f32],
-                [(o.halation.unwrap_or(0.0) + fx_halation) as f32, 0.8, ab as f32, o.vignette.unwrap_or(0.0) as f32],
+                [(bloom_k / BLOOM_LEVELS as f64) as f32, 0.0, ab as f32, o.vignette.unwrap_or(0.0) as f32],
                 [
                     o.grain.as_ref().map_or(0.0, |g| match g.kind {
                         cue_contracts::cfg::style::GrainKind::Scanlines => 1.0,
@@ -2566,6 +2939,7 @@ impl Engine {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&hdr.view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&lut.lease.view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(bloom_view) },
             ],
         });
         {
@@ -2603,6 +2977,10 @@ impl Engine {
         if let Some(sc) = scene_copy {
             self.pool.give_back(sc);
         }
+        for l in wrap.into_iter().chain(backdrop).chain(levels.into_iter().map(|x| x.0)).chain(track_srcs.into_iter().map(|x| x.1)) {
+            self.pool.give_back(l);
+        }
+        drop(src_groups);
         self.tiles.put_gpu(key.clone(), out, &mut self.pool);
         self.pool.give_back_buffer(ubuf);
         if let Some(vb) = vbuf {
@@ -3450,7 +3828,7 @@ fn card_uniform(d: &CardDraw, cam: &CameraState, aspect: f64, w: u32, h: u32, ha
         [0.0; 2]
     };
     let (clip, world, _, _) = project(d, cam, aspect, w, h, grow)?;
-    let mut v = [[0.0f32; 4]; 21];
+    let mut v = [[0.0f32; 4]; 23];
     let [tu0, tv0, tu1, tv1] = d.surf.uv.unwrap_or([0.0, 0.0, 1.0, 1.0]);
     v[0] = [
         (tu0 - grow[0] * (tu1 - tu0)) as f32,
@@ -3533,6 +3911,18 @@ fn card_uniform(d: &CardDraw, cam: &CameraState, aspect: f64, w: u32, h: u32, ha
     ];
     v[20] = [cam.plate[0] as f32, cam.plate[1] as f32, aspect as f32, 0.0];
     v[19] = [-grow[0] as f32, -grow[1] as f32, (1.0 + grow[0]) as f32, (1.0 + grow[1]) as f32];
+    v[21] = d.surf.glow_tint.map_or([0.0; 4], |c| [c[0], c[1], c[2], 1.0]);
+    v[22] = [
+        match d.surf.track.as_ref().map(|t| t.1) {
+            None => 0.0,
+            Some(TrackMatte::Alpha) => 1.0,
+            Some(TrackMatte::Luma) => 2.0,
+            Some(TrackMatte::AlphaInv) => 3.0,
+        },
+        0.0,
+        0.0,
+        if d.surf.blend == BlendMode::Overlay && !d.shadow { 1.0 } else { 0.0 },
+    ];
     Some(CardU { clip, world, v })
 }
 
