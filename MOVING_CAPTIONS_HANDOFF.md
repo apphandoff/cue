@@ -148,6 +148,4 @@ b19, b22, b31) and b38 were left out of the cuts.
   the solver uses the detector face box for behind placement and the eyes→mouth box as the
   no-go zone instead.
 - Lavapipe export runs at ≈ 0.08× realtime; numbers on a real GPU were not measured here.
-- **Not pushed:** this environment has no GitHub write access to `apphandoff/cue`. The branch
-  is committed locally and backed up as a git bundle (`cue-duet.bundle`); push it once
-  GitHub is connected: `git fetch cue-duet.bundle duet/moving-captions:duet/moving-captions && git push origin duet/moving-captions`.
+- Pushed to `origin/duet/moving-captions` on 2026-12-11.

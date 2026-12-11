@@ -16,7 +16,7 @@ updated: 2026-12-11 · by: Claude (branch duet/moving-captions) · commit: see `
 - Built: HDR bloom pyramid + blend modes + track mattes; mixed-run typography, tracking, soft shadows, blur-pop, expo curves; lockup solver (`cue-core/src/lockup.rs`); camera speed-ramps, zoom-blur / whip / bloom-flash, raw live crops; `@moving-captions` template; `cue-edit` harness (sheet → plan → compile → strip / sheet-motion / export).
 - Proof on Linux Lavapipe (no GPU): `target/portfolio-proof/reel-1.mp4` (17.5 s) and `reel-2.mp4` (22.3 s), real speech, plans 33 / 41 lines (≈ 510 / 630 tokens); regression renders on `clip (1)` portrait and `clip (2)` landscape. Every beat compiled with 0 collisions, 0 face hits, 0 out of frame.
 - Plans: `templates/moving-captions/proof/`.
-- Open: ramp keeps the authored audio span; glyph-engine text path lacks the new shadow/tracking; branch not pushed from the cloud box (bundle backup).
+- Open: ramp keeps the authored audio span; glyph-engine text path lacks the new shadow/tracking; real-clip integration suites (arthur, canvas, verbs) still to run on the GPU machine.
 
 ## P3 results (GTX 1050 Ti, local fallback path because no Groq key on this machine)
 - full 60 s index: 24 beats, 177 words, 19/19 subject+face, eyes on 24 beats — **95 s** (was 393 s before lazy mattes)
