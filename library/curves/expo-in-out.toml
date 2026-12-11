@@ -1,0 +1,9 @@
+# a slow wind-up, a fast middle and a slow landing; holds and swaps
+[curve]
+name = "expo-in-out"
+doc = "a slow wind-up, a fast middle and a slow landing; holds and swaps"
+
+[[curve.segment]]
+c1 = [0.85, 0.0]
+c2 = [0.15, 1.0]
+to = [1, 1]

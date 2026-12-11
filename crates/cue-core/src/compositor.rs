@@ -29,6 +29,12 @@ use crate::textblock::SAFE_W;
 const TRANSITION_INK: f64 = 0.45;
 /// Seconds a smear transition takes each side of its cut.
 const TRANSITION_SMEAR: f64 = 0.16;
+/// Half-window of the radial zoom-blur transition, seconds each side of the cut.
+const TRANSITION_ZOOM: f64 = 0.14;
+/// Half-window of the whip pan, seconds each side of the cut.
+const TRANSITION_WHIP: f64 = 0.12;
+/// Half-window of the bloom flash, seconds each side of the cut.
+const TRANSITION_FLASH: f64 = 0.15;
 
 /// Footage, mattes and part textures: provided by `cue-media` and `cue-index`. Every media has
 /// an identity (`InputIdentity`) so the tile cache can key frames by their inputs.
@@ -2424,6 +2430,9 @@ impl Engine {
             let (name, win) = match tr.kind {
                 TransitionKind::InkBleed => ("ink-bleed", TRANSITION_INK),
                 TransitionKind::Smear => ("speed-smear", TRANSITION_SMEAR),
+                TransitionKind::ZoomBlur => ("zoom-blur", TRANSITION_ZOOM),
+                TransitionKind::Whip => ("whip-pan", TRANSITION_WHIP),
+                TransitionKind::BloomFlash => ("bloom-flash", TRANSITION_FLASH),
                 _ => continue,
             };
             let d = (t.0 - tr.at.0) as f64 / Ticks::from_secs_f64(1.0).0 as f64;
@@ -2443,6 +2452,14 @@ impl Engine {
             let (amount, params) = match tr.kind {
                 // past the midpoint the reveal runs backwards off the incoming beat
                 TransitionKind::InkBleed => ((p * p * (3.0 - 2.0 * p)) as f32, vec![0.5, 0.55, 0.0]),
+                // the rush peaks on the cut and is gone by the window's edges
+                TransitionKind::ZoomBlur => ((p * p) as f32, vec![0.5, 0.42, 0.22]),
+                // the whip travels through the cut: outgoing slides out, incoming slides in
+                TransitionKind::Whip => {
+                    let dirx = if matches!(tr.dir, Some(Dir::Left)) { -1.0 } else { 1.0 };
+                    ((p * p * (3.0 - 2.0 * p)) as f32, vec![dirx, if d < 0.0 { 0.35 } else { -0.35 }])
+                }
+                TransitionKind::BloomFlash => ((p * p * p) as f32, vec![2.5, 0.35]),
                 _ => ((p * p) as f32, vec![angle, 140.0]),
             };
             let s = cue_doc::ir::IrShader { name: name.into(), path, hash: sh, params };
@@ -2836,7 +2853,7 @@ impl Engine {
                 );
                 levels.push((l, lw, lh));
             }
-            let mut pass = |enc: &mut wgpu::CommandEncoder,
+            let pass = |enc: &mut wgpu::CommandEncoder,
                             ubytes: &mut Vec<u8>,
                             slot: &mut u64,
                             src: &wgpu::TextureView,

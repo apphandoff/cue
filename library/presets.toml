@@ -8,6 +8,11 @@ frames = 14
 curve = "depth"
 props = { blur = [1.0, 0.0], opacity = [0.0, 1.0] }
 
+[in.blur-pop]
+frames = 6
+curve = "expo-out"
+props = { blur = [0.42, 0.0], scale = [1.07, 1.0], opacity = [0.0, 1.0] }
+
 [in.float]
 frames = 16
 curve = "glide"

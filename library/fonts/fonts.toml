@@ -30,6 +30,14 @@ class = "sans"
 files = { regular = "NotoSans[wdth,wght].ttf" }
 scripts = ["Latin", "Greek", "Cyrillic", "Common"]
 
+# The condensed display role (moving-captions): Noto Sans at its narrowest width, set black.
+[[family]]
+name = "Noto Sans Condensed"
+class = "condensed"
+files = { regular = "NotoSans[wdth,wght].ttf" }
+axes = { wdth = 62.5 }
+scripts = ["Latin", "Greek", "Cyrillic", "Common"]
+
 [[family]]
 name = "Noto Sans Arabic"
 class = "sans"

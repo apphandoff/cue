@@ -516,6 +516,8 @@ pub const LIBRARY_CURVES: &[&str] = &[
     "elastic-letters",
     "counter-sweep",
     "depth",
+    "expo-out",
+    "expo-in-out",
 ];
 
 /// Lint the body (04 §2): ≤ 250 words, no hex, px, ms, font names or curve names.

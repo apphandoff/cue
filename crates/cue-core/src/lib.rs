@@ -12,6 +12,7 @@ pub mod fonts;
 pub mod glyphs;
 pub mod gpu;
 pub mod kit;
+pub mod lockup;
 pub mod lut;
 pub mod matte;
 pub mod mesh;

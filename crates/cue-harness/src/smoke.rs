@@ -82,6 +82,19 @@ pub struct Smoke {
     pub records: Vec<BeatRecord>,
     duration: f64,
     canvas: [u32; 2],
+    /// The header's `template=` value: `@raw`, or `<id>@<version>` for a template's style.
+    tpl: String,
+}
+
+/// How [`Smoke::open_with`] departs from the raw smoke defaults.
+#[derive(Debug, Clone, Default)]
+pub struct SmokeOpts {
+    /// A template folder (holding `style.cue`) whose style replaces `library/raw.style.cue`.
+    pub template: Option<PathBuf>,
+    /// The output canvas; by default the source's orientation picks 1920x1080 or 1080x1920.
+    pub canvas: Option<[u32; 2]>,
+    /// Use the index's own beat records (real words, stress, free zones) when stage 8 has run.
+    pub real_beats: bool,
 }
 
 impl std::fmt::Debug for Smoke {
@@ -109,6 +122,22 @@ impl Smoke {
         res: &Path,
         beat_s: f64,
     ) -> Result<Smoke, HarnessError> {
+        Smoke::open_with(clip, index_root, library, plugins, res, beat_s, &SmokeOpts::default())
+    }
+
+    /// [`Smoke::open`] under a template's style, on a set canvas, with the index's own beats.
+    ///
+    /// # Errors
+    /// As [`Smoke::open`], or the template's `style.cue` does not parse.
+    pub fn open_with(
+        clip: &Path,
+        index_root: &Path,
+        library: &Path,
+        plugins: &Path,
+        res: &Path,
+        beat_s: f64,
+        opts: &SmokeOpts,
+    ) -> Result<Smoke, HarnessError> {
         let hash = ContentHash::of(&std::fs::read(clip).map_err(herr)?);
         let dir = index_root.join(hash.as_str());
         let tracks = IndexTracks::load(&dir).map_err(herr)?;
@@ -119,12 +148,18 @@ impl Smoke {
         let probe = cue_media::ff::probe(clip).map_err(herr)?;
         let (w, h) = (probe.width, probe.height);
         let duration = probe.duration.as_secs_f64();
-        let canvas = if w >= h { [1920, 1080] } else { [1080, 1920] };
+        let canvas = opts.canvas.unwrap_or(if w >= h { [1920, 1080] } else { [1080, 1920] });
         let lib = Library::load(library).map_err(herr)?;
-        let src = std::fs::read_to_string(library.join("raw.style.cue")).map_err(herr)?;
+        let style_path = opts.template.as_ref().map_or_else(|| library.join("raw.style.cue"), |t| t.join("style.cue"));
+        let src = std::fs::read_to_string(&style_path).map_err(herr)?;
         let p = parse_style(&src);
-        let mut style = p.doc.ok_or_else(|| herr("raw.style.cue does not parse"))?;
+        let mut style = p.doc.ok_or_else(|| herr(format!("{} does not parse: {:?}", style_path.display(), p.diagnostics)))?;
         style.header.template.canvas = format!("{}x{}", canvas[0], canvas[1]);
+        let tpl = if opts.template.is_some() {
+            format!("{}@{}", style.header.template.id, style.header.template.version)
+        } else {
+            "@raw".to_owned()
+        };
         let mut registry = Registry::with_kit();
         for d in [library.join("components"), library.join("effects"), plugins.join("effects")] {
             let Ok(rd) = std::fs::read_dir(&d) else { continue };
@@ -144,7 +179,12 @@ impl Smoke {
                 }
             }
         }
-        let records = synthetic_beats(&dir, &tracks, duration, beat_s)?;
+        let real = if opts.real_beats {
+            cue_index::store::Store::open(&dir).and_then(|st| st.beats()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let records = if real.is_empty() { synthetic_beats(&dir, &tracks, duration, beat_s)? } else { real };
         let engine = Engine::new(library).map_err(herr)?;
         Ok(Smoke {
             engine,
@@ -158,6 +198,7 @@ impl Smoke {
             records,
             duration,
             canvas,
+            tpl,
         })
     }
 
@@ -205,9 +246,10 @@ impl Smoke {
     pub fn header(&self) -> String {
         let end = self.duration;
         format!(
-            "cue version=1 canvas=\"{}x{}\" fps=30 template=\"@raw\"\n\ntimeline {{\n    source \"clip\" media=\"{}\" in=\"00:00:00.000\" out=\"{}\"\n    cut grid=\"words\" pacing=\"natural\"\n}}\n\n",
+            "cue version=1 canvas=\"{}x{}\" fps=30 template=\"{}\"\n\ntimeline {{\n    source \"clip\" media=\"{}\" in=\"00:00:00.000\" out=\"{}\"\n    cut grid=\"words\" pacing=\"natural\"\n}}\n\n",
             self.canvas[0],
             self.canvas[1],
+            self.tpl,
             self.media.as_str(),
             clock(end)
         )
