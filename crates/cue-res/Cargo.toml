@@ -22,10 +22,17 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 sqlite-vec = "0.1.9"
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "download-binaries", "copy-dylibs", "tls-native", "api-24", "directml"] }
 
 [dev-dependencies]
 tempfile = "3"
 
 [lints]
 workspace = true
+
+# Windows ships the prebuilt DirectML onnxruntime; elsewhere onnxruntime is loaded at runtime
+# (ORT_DYLIB_PATH or the system library), so the build never needs a binary download.
+[target.'cfg(windows)'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "download-binaries", "copy-dylibs", "tls-native", "api-24", "directml"] }
+
+[target.'cfg(not(windows))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "tls-native", "api-24", "directml"] }

@@ -21,12 +21,20 @@ pub enum HwDecode {
 
 impl HwDecode {
     /// The backends tried, in order (01 §12: hardware first, software last).
+    #[cfg(windows)]
     pub const ORDER: [HwDecode; 2] = [HwDecode::D3d11va, HwDecode::D3d12va];
+    /// Off Windows there is no D3D: the D3D11VA attempt fails cleanly and software decodes
+    /// (the system FFmpeg may also predate D3D12VA, FFmpeg 7.1).
+    #[cfg(not(windows))]
+    pub const ORDER: [HwDecode; 1] = [HwDecode::D3d11va];
 
     fn device_type(self) -> ffi::AVHWDeviceType {
         match self {
             HwDecode::D3d11va => ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA,
+            #[cfg(windows)]
             HwDecode::D3d12va => ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D12VA,
+            #[cfg(not(windows))]
+            HwDecode::D3d12va => ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_NONE,
         }
     }
 
@@ -35,7 +43,10 @@ impl HwDecode {
     pub fn pixel(self) -> ffi::AVPixelFormat {
         match self {
             HwDecode::D3d11va => ffi::AVPixelFormat::AV_PIX_FMT_D3D11,
+            #[cfg(windows)]
             HwDecode::D3d12va => ffi::AVPixelFormat::AV_PIX_FMT_D3D12,
+            #[cfg(not(windows))]
+            HwDecode::D3d12va => ffi::AVPixelFormat::AV_PIX_FMT_NONE,
         }
     }
 
@@ -73,7 +84,10 @@ macro_rules! get_format_for {
 }
 
 get_format_for!(get_format_d3d11, ffi::AVPixelFormat::AV_PIX_FMT_D3D11);
+#[cfg(windows)]
 get_format_for!(get_format_d3d12, ffi::AVPixelFormat::AV_PIX_FMT_D3D12);
+#[cfg(not(windows))]
+get_format_for!(get_format_d3d12, ffi::AVPixelFormat::AV_PIX_FMT_D3D11);
 
 /// Attach a hardware device of `kind` to a decoder context that has not been opened yet.
 /// Returns false (and leaves the context untouched) when the device cannot be created.
@@ -107,7 +121,11 @@ pub fn attach(ctx: &mut ff::codec::context::Context, kind: HwDecode) -> bool {
 pub fn is_hw_frame(f: &ff::frame::Video) -> bool {
     // SAFETY: reading the format field of a live AVFrame owned by `f`.
     let fmt = unsafe { (*f.as_ptr()).format };
-    fmt == ffi::AVPixelFormat::AV_PIX_FMT_D3D11 as i32 || fmt == ffi::AVPixelFormat::AV_PIX_FMT_D3D12 as i32
+    #[cfg(windows)]
+    let d3d12 = fmt == ffi::AVPixelFormat::AV_PIX_FMT_D3D12 as i32;
+    #[cfg(not(windows))]
+    let d3d12 = false;
+    fmt == ffi::AVPixelFormat::AV_PIX_FMT_D3D11 as i32 || d3d12
 }
 
 /// Copy a hardware frame to system memory (NV12 for 8-bit, P010 for 10-bit), keeping its pts
