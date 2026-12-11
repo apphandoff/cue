@@ -36,6 +36,12 @@ updated: 2026-12-11 · by: Claude (branch main) · commit: see `git log -1`
 - Checks: clippy `--all-targets -D warnings` clean; cue-core 35/35, cue-contracts 26/26, cue-doc 7/7, cue-harness lib pass; contracts --check 58 match. `tests/arthur.rs` needs P3 fixtures (GPU box).
 - Next: a test shot with headroom for the behind-the-head hero; plans for `IBl0wFSfAHpIyb7P.mp4` and the coffee-shop clip.
 
+## Moving captions proof v5 (on `main`, contracts 1.12.0, 2026-12-11)
+- Audit fixes on v4: hero kept under the safe top, orbit ends fade as letters turn edge-on, card decks about 2× bigger (face-based column), graphic card hero fills the paper and the type rides the card's whip-off (no blank sheet, no white-out). Details: `MOVING_CAPTIONS_HANDOFF.md` § Proof v5.
+- Outputs: `proof/v5/` (both reels, 0.25 s sheets, compiled kdl, plans), also in `/mnt/project-files/cue-proof/v5/`.
+- Checks: clippy `--all-targets -D warnings` clean; cue-core 35/35, cue-harness lib 17/17; contracts --check 58 match.
+- Next: plan → compile as an MCP verb; a clip 2 hero beat needs headroom the crop lacks.
+
 ## Moving captions proof v4 (on `main`, contracts 1.12.0, 2026-12-11)
 - `cue-edit` is an 8-recipe compiler: hero-behind-bloom, card-cascade, body-wrap-arc, editorial-selection, depth-3d-extrude, silhouette-redact, kinetic-graphic-card, object-orbit. All eight are in the template's archetype list for agents. Details and kill-switch: `MOVING_CAPTIONS_HANDOFF.md` § Proof v4.
 - Engine: rounded glass-rim photo cards with feathered shadows, curved 22° cascades sized to the free column, sheen + gradient on glowing type, depth-shaded extrude, hairline selection draw-on, exits blur-pop/scale-drop/peel/fade-blur, orbit far-side defocus, silhouette rim edge fades, League Gothic + Allura roles.

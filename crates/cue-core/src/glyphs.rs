@@ -93,6 +93,14 @@ pub struct Placed {
     pub blur: f64,
 }
 
+/// An orbit unit's visibility by how squarely it faces the camera (`|cos|` of its angle round
+/// the ring): full from 0.82, gone under 0.35 (smoothstep), so the compressed ends, where the
+/// near and far halves cross, never stack into a smudge.
+fn rim(facing: f64) -> f64 {
+    let x = ((facing - 0.35) / (0.82 - 0.35)).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
 /// Degrees an orbit turns per second.
 const ORBIT_SPEED: f64 = 24.0;
 /// How far a frame ticker crawls per second, frame heights.
@@ -300,8 +308,10 @@ pub fn place(spec: &PathSpec, extents: &[(f64, f64)], width: f64, stagger: f64) 
                     spin: a.to_degrees(),
                     tilt: 0.0,
                     scale: 1.0,
-                    // the far side reads as the back of the type: dimmer
-                    opacity: if ca >= 0.0 { 1.0 } else { 0.4 + 0.6 * (1.0 + ca) },
+                    // the far side reads as the back of the type: dimmer; and a unit turning
+                    // edge-on at the ring's rim thins away, so the ends never pile up into a
+                    // smudge of overlapping letters
+                    opacity: (if ca >= 0.0 { 1.0 } else { 0.4 + 0.6 * (1.0 + ca) }) * rim(ca.abs()),
                     // and out of the focal plane: the far side defocuses as it swings away
                     blur: if ca >= 0.0 { 0.0 } else { 0.16 * -ca },
                 };
@@ -364,6 +374,8 @@ mod tests {
         for p in &o {
             assert!((p.pos[0] - 0.3 * p.spin.to_radians().sin()).abs() < 1e-9);
         }
+        // a unit edge-on at the rim thins away; one facing the camera is whole
+        assert!(rim(0.0) == 0.0 && (rim(1.0) - 1.0).abs() < 1e-12 && rim(0.5) < rim(0.7));
     }
 
     #[test]

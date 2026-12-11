@@ -300,6 +300,26 @@ Checks: `cargo clippy --workspace --all-targets -- -D warnings` clean; cue-core 
 cue-contracts 26/26, cue-doc 7/7 (+ integration), cue-harness lib 17/17; `cargo xtask
 contracts --check` 58 match after the 1.12.0 amendment.
 
+## Proof v5: audit fixes (on `main`)
+
+A second look at the v4 sheets against `video1.mp4` found four real failures; all four are
+fixed in the compiler and engine, and both reels were re-exported from the same JSON plans
+(committed in `proof/v5/`):
+
+| check that failed in v4 | fix |
+|---|---|
+| clip 1 hero `BUILT` touched the frame top (ceiling 0.44 + camera push) | `behind_hero` ceiling is `frame.top − 0.02`, up to 45% may sink behind the crown; the hero now sits about 6% under the top edge, head over its foot like `GYMS` |
+| orbit ends piled into a smudge of edge-on letters | `glyphs.rs` `rim()`: a unit fades by how squarely it faces the camera (full from \|cos\| 0.82, gone under 0.35), so the ring reads as a band that turns out of view |
+| cards a quarter of the reference's size | `card_column`: the deck uses the column from just outside the face (not the hair box) to 0.012 from the frame edge, cap 0.24, tighter spreads first; cascade cards about 2× v4 (h ≈ 0.16), big card 0.16–0.30 |
+| graphic card: small type, blank paper then a white-out at the cut | the hero line scales to 96% of the paper's width (others by √k, restacked in reading order, fitted to 82% of the height); the card whips off the far side with turn and motion blur, and the type and kicker bar ride it off, so no frame shows empty paper |
+
+The v4 note about clip 2's redact bars was a misread: the bars cover each word fully and the
+letters show only as each bar slides off, as designed.
+
+Still open: clip 2's `hero-behind-bloom` falls forward because the head fills the frame top
+(no headroom exists in that crop); `KEEP GOING` on clip 2's graphic card already spans the
+paper, so it stays one line; plan → compile is not an MCP verb yet.
+
 ## Footage
 
 `ref/test-onto/IBl0wFSfAHpIyb7P.mp4` (the speech clip, already in the repo) is third-party

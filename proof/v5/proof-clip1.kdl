@@ -1,0 +1,245 @@
+cue version=1 canvas="1080x1920" fps=30 template="moving-captions@1"
+
+timeline {
+    source "clip" media="blob:907d256584fe50a1e5317806ff100e0fc0cfcfe6dbd23d2de3dfd734f3153ec5" in="00:00:00.000" out="00:01:16.300"
+    cut grid="words" pacing="natural" drop="b08 b09 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19 b20 b21 b22 b23 b24 b25 b26 b27 b28 b29 b30 b31 b32"
+}
+
+
+beat "b01" archetype="hero-behind-bloom" {
+    camera "b01.cam" rig="push" amount=0.06 curve="expo-out" drift="breath"
+    matte "b01.subject" of="clip.person" z=0
+    text "b01.w1" role="sans-bold" slot="nobody shows you" anchor="frame.center" side="front" size=0.0560 offset="+0.0000,+0.0365" z=0.050 tint="ink" tracking=-0.045 path="line" per="word" stagger=0.07 shadow-blur=0.016 shadow-alpha=0.55 at="b01+0.100s" until="b01+2.280s" out="fade-blur" {
+        wiggle prop="position" freq=0.32 amp=0.0025
+        wiggle prop="rotation" freq=0.22 amp=0.07
+        animate prop="scale" to=1.035 curve="glide" over="1.400s" at="b01+0.600s"
+    }
+    text "b01.w2" role="tall-display" slot="BUILT" anchor="frame.center" side="behind" size=0.1282 offset="-0.0229,+0.3626" z=-0.051 tint="ink" tracking=0.004 glow=0.90 bloom-tint="gold" at="b01+0.400s" until="b01+2.340s" out="rack-focus" {
+        animate prop="glow" from=3.5 to=0 curve="expo-out" over="0.7s"
+        animate prop="blur" from=1.6 to=0 curve="expo-out" over="0.5s"
+        animate prop="scale" from=0.9 to=1 curve="smart-overshoot" over="0.6s"
+        animate prop="opacity" from=0 to=1 curve="expo-out" over="0.15s"
+        wiggle prop="position" freq=0.32 amp=0.0025
+        wiggle prop="rotation" freq=0.22 amp=0.07
+        animate prop="scale" to=1.035 curve="glide" over="1.100s" at="b01+0.900s"
+    }
+    text "b01.w3" role="luxury-script" slot="in public" anchor="frame.center" side="front" size=0.1323 offset="-0.0020,-0.0523" z=0.052 tint="ink" tracking=0.000 glow=0.60 bloom-tint="gold" shadow-blur=0.016 shadow-alpha=0.55 at="b01+0.950s" out="blur-pop" {
+        animate prop="reveal" from=0 to=1 curve="expo-in-out" over="0.7s"
+        animate prop="glow" from=2.2 to=0 curve="glide" over="1.1s"
+        wiggle prop="position" freq=0.32 amp=0.0025
+        wiggle prop="rotation" freq=0.22 amp=0.07
+        animate prop="scale" to=1.035 curve="glide" over="0.550s" at="b01+1.450s"
+    }
+    shape "b01.arrow" import="@res:doodles/arrow-curve" stroke="ink" width=4.13 anchor="frame.center" offset="-0.2409,+0.0397" size=0.15 rotation=90 z=0.5 out="fade" at="b01+1.250s" {
+        animate prop="reveal" from=0 to=1 curve="expo-in-out" over="0.5s"
+    }
+}
+
+beat "b02" archetype="card-cascade" {
+    camera "b02.cam" rig="truck" dir="right" amount=0.04 curve="glide" drift="breath"
+    text "b02.w1" role="sans-bold" slot="every tool" anchor="frame.center" side="front" size=0.0750 offset="+0.0007,+0.0095" z=0.050 tint="ink" tracking=-0.045 path="line" per="word" stagger=0.07 shadow-blur=0.016 shadow-alpha=0.55 at="b02+0.050s" until="b02+2.340s" out="fade-blur" {
+        wiggle prop="position" freq=0.32 amp=0.0025
+        wiggle prop="rotation" freq=0.22 amp=0.07
+        animate prop="scale" to=1.035 curve="glide" over="1.450s" at="b02+0.550s"
+    }
+    text "b02.w2" role="tall-display" slot="I USE" anchor="frame.center" side="front" size=0.2000 offset="-0.0000,-0.1181" z=0.051 tint="ink" tracking=0.004 path="line" per="word" stagger=0.07 glow=0.60 bloom-tint="gold" shadow-blur=0.016 shadow-alpha=0.55 at="b02+0.350s" out="blur-pop" {
+        animate prop="glow" from=2.5 to=0 curve="expo-out" over="0.6s"
+        wiggle prop="position" freq=0.32 amp=0.0025
+        wiggle prop="rotation" freq=0.22 amp=0.07
+        animate prop="scale" to=1.035 curve="glide" over="1.150s" at="b02+0.850s"
+    }
+    group "b02.deck" arrange="cascade" spread=0.50 stagger="0.11s" over="0.55s" curve="smart-overshoot" anchor="frame.center" offset="+0.1740,+0.1887" z=0.03 at="b02+0.288s" {
+        prop "b02.c1" res="@res:cards/c3" shadow="auto" anchor="frame.center" offset="+0.1740,+0.1887" size=0.157 glow=0.15 z=0.030 {
+            wiggle prop="position" freq=0.32 amp=0.0040
+            wiggle prop="rotation" freq=0.22 amp=0.07
+            animate prop="glow" to=2.20 curve="expo-out" over="0.07s" at="b02+0.673s"
+            animate prop="glow" to=-2.20 curve="glide" over="0.45s" at="b02+0.743s"
+            animate prop="spin" to=40.0 curve="expo-in-out" over="0.36s" at="b02+0.840s"
+            animate prop="blur" to=0.5 curve="expo-in" over="0.30s" at="b02+0.880s"
+            animate prop="position" to="+0.550,+0.110" curve="expo-in-out" over="0.36s" at="b02+0.840s"
+            animate prop="rotation" to=-30.0 curve="expo-in-out" over="0.36s" at="b02+0.840s"
+            animate prop="tilt" to=35 curve="expo-in-out" over="0.36s" at="b02+0.840s"
+            animate prop="opacity" to=0 curve="expo-in-out" over="0.30s" at="b02+0.900s"
+        }
+        prop "b02.c2" res="@res:cards/c5" shadow="auto" anchor="frame.center" offset="+0.1740,+0.1887" size=0.157 glow=0.15 z=0.031 {
+            wiggle prop="position" freq=0.32 amp=0.0040
+            wiggle prop="rotation" freq=0.22 amp=0.07
+            animate prop="glow" to=2.20 curve="expo-out" over="0.07s" at="b02+0.783s"
+            animate prop="glow" to=-2.20 curve="glide" over="0.45s" at="b02+0.853s"
+            animate prop="spin" to=40.0 curve="expo-in-out" over="0.36s" at="b02+0.780s"
+            animate prop="blur" to=0.5 curve="expo-in" over="0.30s" at="b02+0.820s"
+            animate prop="position" to="+0.550,+0.110" curve="expo-in-out" over="0.36s" at="b02+0.780s"
+            animate prop="rotation" to=-30.0 curve="expo-in-out" over="0.36s" at="b02+0.780s"
+            animate prop="tilt" to=35 curve="expo-in-out" over="0.36s" at="b02+0.780s"
+            animate prop="opacity" to=0 curve="expo-in-out" over="0.30s" at="b02+0.840s"
+        }
+        prop "b02.c3" res="@res:cards/c7" shadow="auto" anchor="frame.center" offset="+0.1740,+0.1887" size=0.157 glow=0.15 z=0.032 {
+            wiggle prop="position" freq=0.32 amp=0.0040
+            wiggle prop="rotation" freq=0.22 amp=0.07
+            animate prop="glow" to=2.20 curve="expo-out" over="0.07s" at="b02+0.893s"
+            animate prop="glow" to=-2.20 curve="glide" over="0.45s" at="b02+0.963s"
+            animate prop="spin" to=40.0 curve="expo-in-out" over="0.36s" at="b02+0.720s"
+            animate prop="blur" to=0.5 curve="expo-in" over="0.30s" at="b02+0.760s"
+            animate prop="position" to="+0.550,+0.110" curve="expo-in-out" over="0.36s" at="b02+0.720s"
+            animate prop="rotation" to=-30.0 curve="expo-in-out" over="0.36s" at="b02+0.720s"
+            animate prop="tilt" to=35 curve="expo-in-out" over="0.36s" at="b02+0.720s"
+            animate prop="opacity" to=0 curve="expo-in-out" over="0.30s" at="b02+0.780s"
+        }
+        prop "b02.c4" res="@res:cards/c2" shadow="auto" anchor="frame.center" offset="+0.1740,+0.1887" size=0.157 glow=0.15 z=0.033 {
+            wiggle prop="position" freq=0.32 amp=0.0040
+            wiggle prop="rotation" freq=0.22 amp=0.07
+            animate prop="glow" to=2.20 curve="expo-out" over="0.07s" at="b02+1.003s"
+            animate prop="glow" to=-2.20 curve="glide" over="0.45s" at="b02+1.073s"
+            animate prop="spin" to=40.0 curve="expo-in-out" over="0.36s" at="b02+0.660s"
+            animate prop="blur" to=0.5 curve="expo-in" over="0.30s" at="b02+0.700s"
+            animate prop="position" to="+0.550,+0.110" curve="expo-in-out" over="0.36s" at="b02+0.660s"
+            animate prop="rotation" to=-30.0 curve="expo-in-out" over="0.36s" at="b02+0.660s"
+            animate prop="tilt" to=35 curve="expo-in-out" over="0.36s" at="b02+0.660s"
+            animate prop="opacity" to=0 curve="expo-in-out" over="0.30s" at="b02+0.720s"
+        }
+    }
+    prop "b02.big" res="@res:cards/c3" shadow="auto" anchor="frame.center" offset="+0.1734,+0.1687" size=0.210 rotation=-4.0 glow=0.05 z=0.045 at="b02+1.220s" {
+        animate prop="scale" from=0.6 to=1 curve="smart-overshoot" over="0.45s"
+        animate prop="position" from="+0.300,+0.250" to="+0.000,+0.000" curve="expo-out" over="0.45s"
+        animate prop="rotation" from=-18.0 to=0 curve="expo-out" over="0.45s"
+        animate prop="opacity" from=0 to=1 curve="expo-out" over="0.1s"
+        animate prop="glow" to=3.00 curve="expo-out" over="0.07s" at="b02+1.580s"
+        animate prop="glow" to=-3.00 curve="glide" over="0.45s" at="b02+1.650s"
+        wiggle prop="position" freq=0.32 amp=0.0035
+        wiggle prop="rotation" freq=0.22 amp=0.07
+        animate prop="spin" to=40.0 curve="expo-in-out" over="0.36s" at="b02+1.980s"
+        animate prop="blur" to=0.5 curve="expo-in" over="0.30s" at="b02+2.020s"
+        animate prop="position" to="+0.550,+0.110" curve="expo-in-out" over="0.36s" at="b02+1.980s"
+        animate prop="rotation" to=-30.0 curve="expo-in-out" over="0.36s" at="b02+1.980s"
+        animate prop="tilt" to=35 curve="expo-in-out" over="0.36s" at="b02+1.980s"
+        animate prop="opacity" to=0 curve="expo-in-out" over="0.30s" at="b02+2.040s"
+    }
+}
+transition "b02.in" kind="whip" from="b01" to="b02" motive="camera"
+
+beat "b03" archetype="body-wrap-arc" {
+    camera "b03.cam" rig="tilt-settle" deg=6 spring="settle" drift="breath"
+    text "b03.w1" role="sans-bold" slot="the part nobody films" anchor="frame.center" offset="-0.0246,+0.3814" path="arc" radius=0.32 sweep=80 per="word" stagger=0.07 size=0.0405 tint="ink" tracking=-0.045 z=0.300 shadow-blur=0.018 shadow-alpha=0.55 out="fade-blur" at="b03+0.100s" {
+        wiggle prop="position" freq=0.32 amp=0.0025
+        wiggle prop="rotation" freq=0.22 amp=0.07
+    }
+    text "b03.w2" role="tall-display" slot="WHERE IT HAPPENS" anchor="frame.center" side="front" size=0.0846 offset="+0.0002,+0.0080" z=0.051 tint="ink" tracking=0.004 path="line" per="word" stagger=0.07 glow=0.50 bloom-tint="gold" shadow-blur=0.016 shadow-alpha=0.55 at="b03+0.800s" out="blur-pop" {
+        animate prop="glow" from=2.5 to=0 curve="expo-out" over="0.6s"
+        wiggle prop="position" freq=0.32 amp=0.0025
+        wiggle prop="rotation" freq=0.22 amp=0.07
+        animate prop="scale" to=1.035 curve="glide" over="0.667s" at="b03+1.300s"
+    }
+    shape "b03.spark" import="@res:doodles/spark" stroke="ink" width=9.20 anchor="frame.center" offset="-0.2535,+0.0497" size=0.055 z=0.5 glow=0.8 out="blur-pop" at="b03+1.050s" {
+        animate prop="scale" from=0.2 to=1 curve="smart-overshoot" over="0.45s"
+        animate prop="rotation" from=-40 to=0 curve="expo-out" over="0.5s"
+        animate prop="reveal" from=0 to=1 curve="expo-out" over="0.3s"
+    }
+}
+transition "b03.in" kind="zoom-blur" from="b02" to="b03" motive="camera"
+
+beat "b04" archetype="kinetic-graphic-card" {
+    camera "b04.cam" rig="pull" amount=0.08 curve="glide" drift="breath"
+    shape "b04.card" generator="rect" length=0.5426 radius=0.9804 fill="cream" anchor="frame.center" offset="+0.0000,+0.0000" size=0.9741 z=0.400 {
+        animate prop="position" from="+0.950,+0.060" to="+0.000,+0.000" curve="expo-out" over="0.34s"
+        animate prop="rotation" from=-8.0 to=0 curve="smart-overshoot" over="0.5s"
+        animate prop="tilt" from=24 to=0 curve="expo-out" over="0.45s"
+        wiggle prop="rotation" freq=0.2 amp=0.04
+        animate prop="tilt" to=-18 curve="expo-in" over="0.30s" at="b04+2.060s"
+        animate prop="position" to="-1.050,+0.040" curve="expo-in" over="0.30s" at="b04+2.060s"
+        animate prop="rotation" to=9.0 curve="expo-in" over="0.30s" at="b04+2.060s"
+        animate prop="blur" to=0.6 curve="expo-in" over="0.26s" at="b04+2.100s"
+        animate prop="glow" to=0.80 curve="expo-out" over="0.07s" at="b04+0.300s"
+        animate prop="glow" to=-0.80 curve="glide" over="0.45s" at="b04+0.370s"
+    }
+    text "b04.w1" role="sans-bold" slot="keep it" anchor="frame.center" side="front" size=0.0506 offset="-0.0008,+0.1594" z=0.450 tint="dark" tracking=-0.045 path="line" per="word" stagger=0.07 at="b04+0.280s" until="b04+2.420s" out="fade-blur" {
+        animate prop="position" to="-1.050,+0.040" curve="expo-in" over="0.30s" at="b04+2.060s"
+        animate prop="rotation" to=9.0 curve="expo-in" over="0.30s" at="b04+2.060s"
+        animate prop="blur" to=0.6 curve="expo-in" over="0.26s" at="b04+2.100s"
+    }
+    text "b04.w2" role="condensed" slot="MESSY" anchor="frame.center" side="front" size=0.1613 offset="-0.0044,+0.0541" z=0.452 tint="dark" tracking=-0.020 path="line" per="glyph" stagger=0.035 at="b04+0.400s" until="b04+2.420s" out="scale-drop" {
+        animate prop="position" to="-1.050,+0.040" curve="expo-in" over="0.30s" at="b04+2.060s"
+        animate prop="rotation" to=9.0 curve="expo-in" over="0.30s" at="b04+2.060s"
+        animate prop="blur" to=0.6 curve="expo-in" over="0.26s" at="b04+2.100s"
+        animate prop="scale" to=1.04 curve="glide" over="1.620s" at="b04+0.800s"
+    }
+    text "b04.w3" role="luxury-script" slot="on purpose" anchor="frame.center" side="front" size=0.1168 offset="-0.0029,-0.0577" z=0.454 tint="accent" tracking=0.000 at="b04+0.900s" until="b04+2.420s" out="fade-blur" {
+        animate prop="position" to="-1.050,+0.040" curve="expo-in" over="0.30s" at="b04+2.060s"
+        animate prop="rotation" to=9.0 curve="expo-in" over="0.30s" at="b04+2.060s"
+        animate prop="blur" to=0.6 curve="expo-in" over="0.26s" at="b04+2.100s"
+        animate prop="reveal" from=0 to=1 curve="expo-in-out" over="0.6s"
+    }
+    shape "b04.bar" generator="rect" length=0.9615 radius=0.0918 fill="accent" anchor="frame.center" offset="-0.1481,+0.2084" size=0.1198 z=0.440 at="b04+0.280s" until="b04+2.420s" out="fade-blur" {
+        animate prop="position" to="-1.050,+0.040" curve="expo-in" over="0.30s" at="b04+2.060s"
+        animate prop="rotation" to=9.0 curve="expo-in" over="0.30s" at="b04+2.060s"
+        animate prop="blur" to=0.6 curve="expo-in" over="0.26s" at="b04+2.100s"
+        animate prop="position" from="-0.092,+0.000" to="+0.000,+0.000" curve="expo-out" over="0.42s"
+        animate prop="opacity" from=0 to=1 curve="expo-out" over="0.12s"
+    }
+}
+transition "b04.in" kind="whip" from="b03" to="b04" motive="camera"
+
+beat "b05" archetype="depth-3d-extrude" {
+    camera "b05.cam" rig="rack" from="b05.w1" to="b05.w2" aperture=2.8 drift="breath"
+    text "b05.w1" role="tall-display" slot="DAY 1" anchor="frame.center" side="front" size=0.1942 offset="-0.0281,-0.0024" z=-0.400 tint="muted" tracking=0.004 path="line" per="word" stagger=0.07 shadow-blur=0.016 shadow-alpha=0.55 at="b05+0.050s" until="b05+2.307s" out="fade-blur" {
+        wiggle prop="position" freq=0.32 amp=0.0025
+        wiggle prop="rotation" freq=0.22 amp=0.07
+        animate prop="scale" to=1.035 curve="glide" over="1.417s" at="b05+0.550s"
+    }
+    text "b05.w2" role="condensed" slot="SHIP IT" anchor="frame.center" side="front" size=0.1619 offset="+0.0144,-0.1456" z=0.350 tint="ink" tracking=-0.020 path="plane" per="word" stagger=0.07 finish="extrude" glow=0.40 bloom-tint="gold" shadow-blur=0.016 shadow-alpha=0.55 at="b05+0.350s" out="blur-pop" {
+        animate prop="glow" from=2.5 to=0 curve="expo-out" over="0.6s"
+        wiggle prop="position" freq=0.32 amp=0.0025
+        wiggle prop="rotation" freq=0.22 amp=0.07
+        animate prop="scale" to=1.035 curve="glide" over="1.117s" at="b05+0.850s"
+    }
+}
+transition "b05.in" kind="bloom-flash" from="b04" to="b05" motive="exposure"
+
+beat "b06" archetype="silhouette-redact" {
+    camera "b06.cam" rig="push" amount=0.10 curve="expo-out" drift="breath"
+    fx "b06.mono" kind="bw-grain" amount=1.0 on="background" z=0.05
+    fx "b06.rim" kind="silhouette-glow" amount=0.8 params="1 0.96 0.88 2.2 0.55 0.35" z=0.1
+    text "b06.w1" role="tall-display" slot="NOBODY" anchor="frame.center" side="front" size=0.1654 offset="-0.0021,+0.0033" z=0.300 tint="ink" tracking=0.004 path="line" per="glyph" stagger=0.035 shadow-blur=0.016 shadow-alpha=0.55 at="b06+0.150s" until="b06+2.280s" out="blur-pop" {
+        animate prop="opacity" from=0 to=1 curve="expo-out" over="0.04s" at="b06+0.600s"
+        animate prop="glow" to=2.50 curve="expo-out" over="0.07s" at="b06+0.900s"
+        animate prop="glow" to=-2.50 curve="glide" over="0.45s" at="b06+0.970s"
+        wiggle prop="position" freq=0.32 amp=0.0025
+        wiggle prop="rotation" freq=0.22 amp=0.07
+        animate prop="scale" to=1.035 curve="glide" over="1.350s" at="b06+0.650s"
+    }
+    shape "b06.bar1" generator="rect" length=0.9615 radius=0.3333 fill="shadow" anchor="frame.center" offset="+0.0000,+0.0033" size=0.3961 z=0.310 at="b06+0.150s" {
+        animate prop="position" to="+0.75,+0.00" curve="expo-in-out" over="0.45s" at="b06+0.600s"
+    }
+    text "b06.w2" role="tall-display" slot="WILL" anchor="frame.center" side="front" size=0.1654 offset="-0.0008,-0.1370" z=0.302 tint="ink" tracking=0.004 path="line" per="glyph" stagger=0.035 shadow-blur=0.016 shadow-alpha=0.55 at="b06+0.150s" until="b06+2.340s" out="fade-blur" {
+        animate prop="opacity" from=0 to=1 curve="expo-out" over="0.04s" at="b06+0.900s"
+        wiggle prop="position" freq=0.32 amp=0.0025
+        wiggle prop="rotation" freq=0.22 amp=0.07
+        animate prop="scale" to=1.035 curve="glide" over="1.350s" at="b06+0.650s"
+    }
+    shape "b06.bar2" generator="rect" length=0.9615 radius=0.5346 fill="shadow" anchor="frame.center" offset="+0.0000,-0.1370" size=0.2439 z=0.312 at="b06+0.150s" {
+        animate prop="position" to="-0.75,+0.00" curve="expo-in-out" over="0.45s" at="b06+0.900s"
+    }
+    text "b06.w3" role="tall-display" slot="CARE" anchor="frame.center" side="front" size=0.1929 offset="+0.0005,-0.2877" z=0.304 tint="accent" tracking=0.004 path="line" per="glyph" stagger=0.035 glow=0.60 bloom-tint="accent" shadow-blur=0.016 shadow-alpha=0.55 at="b06+0.150s" out="fade-blur" {
+        animate prop="opacity" from=0 to=1 curve="expo-out" over="0.04s" at="b06+1.200s"
+        animate prop="glow" from=-0.60 to=0 curve="expo-out" over="0.1s" at="b06+1.500s"
+        wiggle prop="position" freq=0.32 amp=0.0025
+        wiggle prop="rotation" freq=0.22 amp=0.07
+        animate prop="scale" to=1.035 curve="glide" over="1.350s" at="b06+0.650s"
+    }
+    shape "b06.bar3" generator="rect" length=0.9615 radius=0.5128 fill="shadow" anchor="frame.center" offset="+0.0000,-0.2877" size=0.2978 z=0.314 at="b06+0.150s" {
+        animate prop="position" to="+0.75,+0.00" curve="expo-in-out" over="0.45s" at="b06+1.200s"
+    }
+}
+transition "b06.in" kind="whip" from="b05" to="b06" motive="camera"
+
+beat "b07" archetype="object-orbit" {
+    camera "b07.cam" rig="push" amount=0.06 curve="expo-out" drift="breath"
+    text "b07.w1" role="condensed" slot="BUILD IN PUBLIC · SHIP DAILY ·" anchor="frame.center" offset="-0.0412,+0.3742" path="orbit" radius=0.181 lean=9.8 per="glyph" stagger=0.03 size=0.0400 tint="ink" tracking=0.060 z=0.000 out="fade-blur" glow=0.40 bloom-tint="gold" at="b07+0.100s"
+    text "b07.w2" role="luxury-script" slot="start today" anchor="frame.center" side="front" size=0.1290 offset="-0.0019,-0.0129" z=0.051 tint="ink" tracking=0.000 glow=0.70 bloom-tint="gold" shadow-blur=0.016 shadow-alpha=0.55 at="b07+0.400s" out="blur-pop" {
+        animate prop="reveal" from=0 to=1 curve="expo-in-out" over="0.7s"
+        animate prop="glow" from=2.2 to=0 curve="glide" over="1.1s"
+        wiggle prop="position" freq=0.32 amp=0.0025
+        wiggle prop="rotation" freq=0.22 amp=0.07
+        animate prop="scale" to=1.035 curve="glide" over="1.067s" at="b07+0.900s"
+    }
+}
+transition "b07.in" kind="zoom-blur" from="b06" to="b07" motive="camera"

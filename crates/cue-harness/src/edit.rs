@@ -549,7 +549,18 @@ fn graphic_card(
     let sq = w.max(h) * 1.02;
     let mut out = format!("\nbeat \"{b}\" archetype=\"{}\" {{\n", pb.arch);
     out.push_str(&camera(b, "pull", side, None, pb.ramp));
-    let exit = len - 0.30;
+    let exit = len - 0.34;
+    // the card's whip-off, which the type and the kicker bar ride too (printed on the paper,
+    // they leave with it: never a blank sheet standing before the cut)
+    let ride = |extra: &[String]| -> Vec<String> {
+        let mut v = vec![
+            format!("animate prop=\"position\" to=\"{:+.3},+0.040\" curve=\"expo-in\" over=\"0.30s\" at=\"{b}+{}\"", -s * 1.05, secs(exit)),
+            format!("animate prop=\"rotation\" to={:.1} curve=\"expo-in\" over=\"0.30s\" at=\"{b}+{}\"", s * 9.0, secs(exit)),
+            format!("animate prop=\"blur\" to=0.6 curve=\"expo-in\" over=\"0.26s\" at=\"{b}+{}\"", secs(exit + 0.04)),
+        ];
+        v.extend(extra.iter().cloned());
+        v
+    };
     let card = format!(
         "    shape \"{b}.card\" generator=\"rect\" length={:.4} radius={:.4} fill=\"cream\" anchor=\"frame.center\" offset=\"+0.0000,+0.0000\" size={sq:.4} z=0.400",
         w / sq,
@@ -560,10 +571,12 @@ fn graphic_card(
         format!("animate prop=\"rotation\" from={:.1} to=0 curve=\"smart-overshoot\" over=\"0.5s\"", -s * 8.0),
         "animate prop=\"tilt\" from=24 to=0 curve=\"expo-out\" over=\"0.45s\"".to_owned(),
         "wiggle prop=\"rotation\" freq=0.2 amp=0.04".to_owned(),
-        format!("animate prop=\"scale\" to=1.22 curve=\"expo-in\" over=\"0.30s\" at=\"{b}+{}\"", secs(exit)),
-        format!("animate prop=\"opacity\" to=0 curve=\"expo-in\" over=\"0.14s\" at=\"{b}+{}\"", secs(exit + 0.14)),
+        // out: the card whips off the far side, turning and motion-blurred, handing its
+        // momentum to the cut (no blank paper frame, no white-out)
+        format!("animate prop=\"tilt\" to=-18 curve=\"expo-in\" over=\"0.30s\" at=\"{b}+{}\"", secs(exit)),
     ];
-    kids.extend(impact(b, exit + 0.08, 3.0));
+    kids.extend(ride(&[]));
+    kids.extend(impact(b, 0.30, 0.8));
     out.push_str(&with_kids(card, &kids));
     // the type, solved on the card's own band (no face to clear: the card covers it)
     let inner = Frame { aspect: frame.aspect, side: (frame.aspect - w) / 2.0 + 0.05, top: h / 2.0 - 0.12, bottom: -h / 2.0 + 0.12 };
@@ -581,6 +594,48 @@ fn graphic_card(
     }
     let none = Subject { face: None, head: None, body: None };
     let mut solved = lockup::solve(fonts, &runs_in, Mode::MixedStack, &none, &inner).map_err(|e| format!("{b}: {e}"))?;
+    // the type owns the card, like a magazine cover line: the hero line grows to span the
+    // paper's width, the lines round it grow by the square root of that (hierarchy kept), each
+    // centred, restacked top to bottom in reading order and fitted to the card's height
+    let span_w = frame.aspect - 2.0 * inner.side;
+    let band_h = (inner.top - inner.bottom) * 0.82;
+    // the hero is the plan's biggest run (a wide script line is not the hero)
+    if let Some(hi) = pb.runs.iter().enumerate().max_by(|a, c| a.1.s.total_cmp(&c.1.s)).map(|(i, _)| i).filter(|i| *i < solved.runs.len()) {
+        let wid = |o: &lockup::RunOut| (o.ink[2] - o.ink[0]).max(1e-6);
+        let kh = (span_w * 0.96 / wid(&solved.runs[hi])).clamp(1.0, 3.2);
+        let mut ks: Vec<f64> = solved
+            .runs
+            .iter()
+            .enumerate()
+            .map(|(i, o)| if i == hi { kh } else { kh.sqrt().min(span_w * 0.92 / wid(o)).max(1.0) })
+            .collect();
+        let mut order: Vec<usize> = (0..solved.runs.len()).collect();
+        order.sort_by(|a, c| solved.runs[*c].ink[3].total_cmp(&solved.runs[*a].ink[3]));
+        let gap = 0.022;
+        let hs: Vec<f64> = solved.runs.iter().map(|o| o.ink[3] - o.ink[1]).collect();
+        let gaps = gap * order.len().saturating_sub(1) as f64;
+        let total = |ks: &[f64]| -> f64 { order.iter().map(|&i| hs[i] * ks[i]).sum::<f64>() + gaps };
+        let t = total(&ks);
+        if t > band_h {
+            let f = (band_h - gaps) / (t - gaps);
+            ks.iter_mut().for_each(|k| *k *= f);
+        }
+        let mut y = total(&ks) / 2.0;
+        for &i in &order {
+            let o = &mut solved.runs[i];
+            let k = ks[i];
+            let c = [(o.ink[0] + o.ink[2]) / 2.0, (o.ink[1] + o.ink[3]) / 2.0];
+            let (w2, h) = ((o.ink[2] - o.ink[0]) * k / 2.0, (o.ink[3] - o.ink[1]) * k);
+            let nc = [0.0, y - h / 2.0];
+            o.offset = [nc[0] + (o.offset[0] - c[0]) * k, nc[1] + (o.offset[1] - c[1]) * k];
+            o.size *= k;
+            o.ink = [nc[0] - w2, y - h, nc[0] + w2, y];
+            y -= h + gap;
+        }
+        if std::env::var_os("CUE_EDIT_DEBUG").is_some() {
+            eprintln!("card {b}: hero x{kh:.2}, block {:.3} tall", total(&ks));
+        }
+    }
     // the block sits on the card's optical centre (a hair above the middle), not its foot
     let (top, bot) = solved.runs.iter().fold((f64::MIN, f64::MAX), |(t, b), o| (t.max(o.ink[3]), b.min(o.ink[1])));
     if top > bot {
@@ -592,7 +647,6 @@ fn graphic_card(
         }
     }
     let hero = solved.runs.iter().enumerate().max_by(|a, c| area(a.1.ink).total_cmp(&area(c.1.ink))).map(|(i, _)| i);
-    let n = pb.runs.len();
     for (i, (r, o)) in pb.runs.iter().zip(&solved.runs).enumerate() {
         let tint = match r.c.as_deref().unwrap_or("ink") {
             "ink" | "muted" => "dark",
@@ -601,7 +655,7 @@ fn graphic_card(
         // the type lands once the card has
         let at = ats[i].max(0.28 + 0.12 * i as f64);
         // the type rides the card's punch-out: nothing leaves the paper standing empty
-        let leave = exit + 0.10 - 0.05 * (n - 1 - i) as f64;
+        let leave = len + 0.02;
         let words = r.w.split_whitespace().count();
         let script = r.r == "script" || r.r == "luxury-script";
         let mut line = format!(
@@ -615,7 +669,7 @@ fn graphic_card(
             0.45 + 0.002 * i as f64,
             tracking_of(&r.r)
         );
-        let mut kids = Vec::new();
+        let mut kids = ride(&[]);
         if script {
             kids.push("animate prop=\"reveal\" from=0 to=1 curve=\"expo-in-out\" over=\"0.6s\"".to_owned());
         } else {
@@ -649,7 +703,7 @@ fn graphic_card(
         let (bw, bh) = (((o.ink[2] - o.ink[0]) * 0.28).clamp(0.06, 0.16), 0.011);
         let bs = bw * 1.04;
         let at = ats.first().copied().unwrap_or(0.0).max(0.28);
-        let leave = exit + 0.10 - 0.05 * n as f64;
+        let leave = len + 0.02;
         let bar = format!(
             "    shape \"{b}.bar\" generator=\"rect\" length={:.4} radius={:.4} fill=\"accent\" anchor=\"frame.center\" offset=\"{:+.4},{:+.4}\" size={bs:.4} z=0.440 at=\"{b}+{}\" until=\"{b}+{}\" out=\"fade-blur\"",
             bw / bs,
@@ -661,10 +715,10 @@ fn graphic_card(
         );
         out.push_str(&with_kids(
             bar,
-            &[
+            &ride(&[
                 format!("animate prop=\"position\" from=\"{:+.3},+0.000\" to=\"+0.000,+0.000\" curve=\"expo-out\" over=\"0.42s\"", -bw * 0.8),
                 "animate prop=\"opacity\" from=0 to=1 curve=\"expo-out\" over=\"0.12s\"".to_owned(),
-            ],
+            ]),
         ));
     }
     out.push_str("}\n");
@@ -769,6 +823,20 @@ fn column(side: Side, subject: &Subject, frame: &Frame) -> (f64, f64, [f64; 4]) 
     (edge, free, head)
 }
 
+/// The column a card deck may use on `side`: from just outside the face (cards may overlap the
+/// hair's edge, never the features) to a hair inside the frame edge (cards are not type: they
+/// may use the side margin). Returns its outer edge, its width, and the head box.
+fn card_column(side: Side, subject: &Subject, frame: &Frame) -> (f64, f64, [f64; 4]) {
+    let head = subject.head.or(subject.face).unwrap_or([-0.12, -0.05, 0.12, 0.25]);
+    let near = subject.face.unwrap_or(head);
+    let edge = side.sign() * (frame.aspect / 2.0 - 0.012);
+    let inner = match side {
+        Side::Left => near[0] - 0.012,
+        Side::Right => near[2] + 0.012,
+    };
+    ((edge), ((edge - inner) * side.sign()).max(0.0), head)
+}
+
 /// A peel-out exit: the card lifts at its corner, turns and flies off past the frame edge.
 fn peel(b: &str, side: Side, at: f64) -> [String; 6] {
     let s = side.sign();
@@ -799,7 +867,7 @@ fn impact(b: &str, at: f64, peak: f64) -> [String; 2] {
 /// deck's box.
 #[allow(clippy::too_many_arguments)]
 fn deck(b: &str, n: usize, seed: usize, side: Side, subject: &Subject, frame: &Frame, floor: f64, start: f64, until: f64) -> (String, [f64; 4]) {
-    let (edge, free, head) = column(side, subject, frame);
+    let (edge, free, head) = card_column(side, subject, frame);
     // big enough to read as photographs (the references' featured card is a quarter of the
     // frame's width), and the whole cascade (each card's bow and step included) inside the
     // free column and above the type: a narrow column deals a tighter cascade before it deals
@@ -807,10 +875,13 @@ fn deck(b: &str, n: usize, seed: usize, side: Side, subject: &Subject, frame: &F
     let fit = |spread: f64| {
         let across = (free - 0.01) / (0.8 + 0.57 * spread);
         let down = (frame.top - floor) / (1.0 + 0.35 * spread * n.saturating_sub(1) as f64);
-        across.min(down).min(0.19)
+        across.min(down).min(0.24)
     };
-    let spread = [1.3, 1.0, 0.7, 0.5].into_iter().find(|sp| fit(*sp) >= 0.13).unwrap_or(0.5);
+    let spread = [1.3, 1.0, 0.7, 0.5, 0.35].into_iter().find(|sp| fit(*sp) >= 0.15).unwrap_or(0.35);
     let h = fit(spread).max(0.08);
+    if std::env::var_os("CUE_EDIT_DEBUG").is_some() {
+        eprintln!("deck {b}: free {free:.3} floor {floor:.3} spread {spread} h {h:.3}");
+    }
     let k = h / 0.3;
     let w = h * 0.8;
     // the cascade's outermost card reaches past the deck centre by its step and its bow
@@ -853,9 +924,9 @@ fn deck(b: &str, n: usize, seed: usize, side: Side, subject: &Subject, frame: &F
 /// the cut.
 #[allow(clippy::too_many_arguments)]
 fn big_card(b: &str, seed: usize, side: Side, subject: &Subject, frame: &Frame, at: f64, len: f64) -> String {
-    let (edge, free, head) = column(side, subject, frame);
+    let (edge, free, head) = card_column(side, subject, frame);
     let s = side.sign();
-    let mut h = (free / 0.8 * 1.15).clamp(0.14, 0.24);
+    let mut h = (free / 0.8 * 1.15).clamp(0.16, 0.30);
     // never over the features: shrink until the inner edge clears them
     if let Some(f) = subject.face {
         let lim = match side {
@@ -1063,10 +1134,10 @@ fn behind_hero(
     // over it. The head track's own box runs loose above the hair (and clamps at the frame top)
     let crown = subject.head.map_or(head[3], |f| head[3].min(f[3] + (f[3] - f[1]) * 0.12));
     let head = [head[0], head[1], head[2], crown];
-    // the hero may climb above the title-safe line (it is the back layer, behind the head),
-    // never to the frame edge; about 30% of it sits below the crown, hidden by the head
-    // (0.44: the beat's camera push carries it a little further up)
-    let ceiling = 0.44;
+    // the hero stays under the title-safe line with room for the beat's camera push (about 7%
+    // outward at its peak), so its ink never reaches the frame edge; up to 45% of it may sink
+    // below the crown, hidden by the head
+    let ceiling = frame.top - 0.02;
     if std::env::var_os("CUE_EDIT_DEBUG").is_some() {
         eprintln!("behind: hair {hair:?} det {:?} feat {:?} crown {crown:.3}", subject.head, subject.face);
     }
@@ -1074,8 +1145,8 @@ fn behind_hero(
     // room above the crown (about 40% of it may sink behind the head)
     let one = lockup::solve(fonts, std::slice::from_ref(&runs[hero]), Mode::BehindHero, subject, frame)?;
     let Some(mut h) = one.runs.into_iter().next() else { return Ok(None) };
-    let room = (ceiling - crown) / 0.6;
-    if room < 0.08 {
+    let room = (ceiling - crown) / 0.55;
+    if room < 0.07 {
         return Ok(None);
     }
     let ih0 = h.ink[3] - h.ink[1];
@@ -1537,7 +1608,7 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
         if pb.cards > 0 {
             let start = (len * 0.12).clamp(0.15, 0.5);
             // the deck stays above any type standing in its column
-            let (edge, free, _) = column(side, &around, &frame);
+            let (edge, free, _) = card_column(side, &around, &frame);
             let (c0, c1) = if edge < 0.0 { (edge, edge + free) } else { (edge - free, edge) };
             let floor = placed
                 .iter()
