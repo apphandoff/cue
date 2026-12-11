@@ -1,5 +1,7 @@
 Copyright 2022 The Instrument Serif Project Authors (https://github.com/Instrument/instrument-serif)
 Copyright 2014 The Caveat Project Authors (https://github.com/googlefonts/caveat)
+Copyright 2020 The League Gothic Project Authors (https://github.com/theleagueof/league-gothic)
+Copyright 2010 The Allura Project Authors (https://github.com/googlefonts/allura)
 Copyright 2021 Google Inc. All Rights Reserved. (Noto Color Emoji)
   NotoColorEmoji-COLRv1.ttf is NotoColorEmoji-Regular.ttf from github.com/google/fonts
   (ofl/notocoloremoji) with its SVG table removed; the COLRv1 glyphs are unmodified.

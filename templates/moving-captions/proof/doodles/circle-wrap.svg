@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 160">
+  <!-- a hand-drawn loop round a word: one stroke, overshooting where it closes -->
+  <path d="M232 22 C140 6 40 26 22 78 C6 126 120 150 214 142 C318 134 392 112 380 66 C370 28 290 14 190 20 C160 22 140 26 128 32" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
+</svg>

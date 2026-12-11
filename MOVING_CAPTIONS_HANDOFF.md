@@ -220,6 +220,83 @@ their opening beats; it needs a shot with headroom (or a reframe that lowers the
 show. Clip 3 and 4 by those names are not in `ref/test-onto/` (only clip (1), clip (2),
 `IBl0wFSfAHpIyb7P.mp4` and `Man_working_in_coffee_shop_c2b7a449.mp4`).
 
+## Proof v4: the 8-recipe compiler (on `main`)
+
+`cue-edit` now compiles eight named recipes. A plan names one per beat (`arch`) and the
+compiler fills in the rest: the base staging, the camera, the exits, the marks, the cards.
+The proofs use all eight across the two test clips and compile 100% from the JSON plans
+(`proof-clip1.plan.json` 26 lines, `proof-clip2.plan.json` 26 lines, no coordinates).
+
+| recipe | what the compiler stages | clip |
+|---|---|---|
+| `hero-behind-bloom` | tall-display word scaled to the room above the crown, behind the head, white glow with gold bloom tint, light wrap 0.55 onto the hair | 1 (b01), 2 (b01 falls forward, see below) |
+| `card-cascade` | 4 rounded glass-rim photo cards deal on a curved flight (bend + 22° tilt, motion blur, impact flash), drift, peel out in turn; then a big card | 1 (b02), 2 (b07) |
+| `body-wrap-arc` | the smallest run bends round the head, a spark mark | 1 (b03) |
+| `editorial-selection` | hairline selection frame (1.8 px, 7 px handles, draw-on with glow) on the biggest run, circle-wrap and spark doodles | 2 (b02) |
+| `depth-3d-extrude` | the nearest run gets a depth-shaded extrude (lit face, ambient-occluded walls, bevel highlight) | 1 (b05), 2 (b03) |
+| `silhouette-redact` | mono grain, glowing silhouette rim, ink-tight bars slide off line by line; each word shows only as its bar starts to move | 1 (b06), 2 (b05) |
+| `kinetic-graphic-card` | a cream paper card whips in, dark type sets on it centred with an accent kicker bar, type leaves top line first, card punches out through a bloom flash | 1 (b04), 2 (b04) |
+| `object-orbit` | a ring of type round the crown: near side sharp, far side dimmed and soft; the ring leans flatter when the head leaves little headroom | 1 (b07), 2 (b06) |
+
+Engine work under it:
+- Cards: photo cards (all four corners opaque) get rounded SDF corners (7% of the card
+  height), a 1.8 px glass rim (key light from the top-left plus a top gloss) and a feathered
+  drop shadow; cascades fly a curved path with 22° tilt. Decks are sized so the whole cascade
+  stays inside the free column and above any type in it (a narrow column deals a tighter
+  cascade before it deals smaller cards).
+- Type: `tall-display` (League Gothic) and `luxury-script` (Allura) roles, OFL. Glowing
+  type gets a diagonal HDR sheen sweep and a soft top-to-bottom gradient that feeds the bloom.
+  A front line never stands taller than 0.15 frame heights over a speaker (no limit on a
+  paper card).
+- Extrude shader: 32 samples, ambient occlusion and falloff down the wall, top-lit face,
+  bevel highlight.
+- Exits `blur-pop`, `scale-drop`, `peel`, `fade-blur` and the `expo-in` curve; the hero
+  blur-pops, others fade-blur, staggered top line first.
+- Orbit: the far side defocuses; new `lean=` dial (contracts 1.12.0).
+- Silhouette rim: despeckled as before, and it now fades out near the frame's left, right
+  and top edges (a body leaving frame is a crop, not an outline) and over the lowest third.
+- Doodles: `circle` (circle-wrap) and `spark` join underline, burst, arrow, brackets.
+
+Agents: the template's archetype list now carries all eight recipes, so a storyboard written
+over MCP can name them (test `the_template_lists_every_recipe`). The plan → `cue-edit
+compile` step itself is still a harness command, not one of the 11 verbs.
+
+```bash
+. env.sh && export CUE_RES=/path/to/res     # env.sh lives outside the repo
+P=templates/moving-captions/proof
+target/release/cue-edit export "ref/test-onto/clip (1).mp4" $P/proof-clip1.plan.json target/portfolio-proof/proof-clip1.mp4
+target/release/cue-edit export "ref/test-onto/clip (2).mp4" $P/proof-clip2.plan.json target/portfolio-proof/proof-clip2.mp4
+ffmpeg -i target/portfolio-proof/proof-clip1.mp4 -vf "fps=4,scale=180:-1,tile=12x6" -frames:v 1 proof-clip1-sheet.jpg
+```
+
+Outputs: `proof-clip1.mp4` (16.7 s, about 165 s to export on Lavapipe), `proof-clip2.mp4`
+(17.9 s, about 130 s), `proof-clip{1,2}-sheet.jpg` every 0.25 s, `video1-compare.jpg`
+(0.20 s strips: `ref/easily-able-to-make/video1.mp4` over our b01 hero and b02 cards).
+
+Kill-switch, checked on the rendered frames:
+1. Squish: 1080×1920, square pixels, cover crop (fixed in v2, unchanged).
+2. Cards rounded, rimmed, tilted, curved blurred flight, peel-out, beside the head: pass.
+3. Tall-display behind the head with light wrap: pass on clip 1. Clip 2's opening shot has
+   no headroom (crown at 0.40 of a 0.43 top), so the hero falls forward there.
+4. Luxury script with sheen: pass.
+5. Hairline doodles and selection frame: pass.
+6. Redact bars cover the whole word until they move: pass (words are held invisible under
+   the bar while their entrance runs).
+7. Silhouette rim without blobs: pass after the edge and seat fades.
+8. Depth-shaded extrude: pass.
+9. Reading order top to bottom, nothing on the frame edge: pass; the orbit ring's far side
+   runs close to the top margin on clip 1.
+10. Everything compiled from JSON: pass.
+
+Honest gaps against the reference (`video1-compare.jpg`): its cards are bigger and fill the
+side of a wide shot; our talking-head crops leave a narrow column beside the head, so our
+cascades are smaller. Clip 2's orbit is nearly flat (3° lean) because the head almost fills
+the frame height. The graphic card's type is smaller than the card could hold.
+
+Checks: `cargo clippy --workspace --all-targets -- -D warnings` clean; cue-core 35/35,
+cue-contracts 26/26, cue-doc 7/7 (+ integration), cue-harness lib 17/17; `cargo xtask
+contracts --check` 58 match after the 1.12.0 amendment.
+
 ## Footage
 
 `ref/test-onto/IBl0wFSfAHpIyb7P.mp4` (the speech clip, already in the repo) is third-party

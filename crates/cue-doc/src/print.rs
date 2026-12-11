@@ -412,7 +412,7 @@ pub fn node(n: &Node, indent: usize, out: &mut String) {
             if let Some(x) = glyphs.per {
                 p.push(format!("per={}", q(&kebab(&x))));
             }
-            for (k, v) in [("stagger", glyphs.stagger), ("radius", glyphs.radius), ("sweep", glyphs.sweep)] {
+            for (k, v) in [("stagger", glyphs.stagger), ("radius", glyphs.radius), ("sweep", glyphs.sweep), ("lean", glyphs.lean)] {
                 if let Some(v) = v {
                     p.push(format!("{k}={}", num(v)));
                 }

@@ -1,0 +1,9 @@
+# a soft start that leaves hard; the moving-captions exit, handing momentum to the cut
+[curve]
+name = "expo-in"
+doc = "a soft start that leaves hard; the moving-captions exit, handing momentum to the cut"
+
+[[curve.segment]]
+c1 = [0.7, 0.0]
+c2 = [0.84, 0.0]
+to = [1, 1]

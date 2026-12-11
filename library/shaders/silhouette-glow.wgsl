@@ -33,7 +33,11 @@ fn effect(uv: vec2<f32>, px: vec2<f32>) -> vec4<f32> {
     let base = scene(uv).rgb * (1.0 - param(5u) * (1.0 - m));
     // the frame cuts the body off below the waist: a tube there traces the desk's noisy matte, not
     // the subject, so the rim fades out over the lowest quarter of the frame
-    let seat = 1.0 - smoothstep(0.7, 0.92, uv.y);
-    let light = (col * (edge * 3.2 + halo * 1.6 * g) * flicker + vec3(1.0) * edge * edge * 1.2) * seat;
+    let seat = 1.0 - smoothstep(0.62, 0.74, uv.y);
+    // where the body leaves the frame the matte meets the frame's own edge: that is a crop, not
+    // a silhouette, so the tube fades out within a few widths of the left, right and top edges
+    let reach = wpx * 10.0 * r;
+    let crop = smoothstep(0.0, reach.x, uv.x) * smoothstep(0.0, reach.x, 1.0 - uv.x) * smoothstep(0.0, reach.y, uv.y);
+    let light = (col * (edge * 3.2 + halo * 1.6 * g) * flicker + vec3(1.0) * edge * edge * 1.2) * seat * crop;
     return vec4(base + light * (1.0 + audio_energy() * 0.5), 1.0);
 }

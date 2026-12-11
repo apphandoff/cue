@@ -382,6 +382,8 @@ pub struct IrGlyphs {
     pub radius: Option<f64>,
     /// Arc sweep, degrees.
     pub sweep: f64,
+    /// Orbit lean, degrees above the ring's plane.
+    pub lean: f64,
     pub finish: GlyphFinish,
 }
 

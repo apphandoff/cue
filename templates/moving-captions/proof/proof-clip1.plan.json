@@ -1,24 +1,26 @@
 {"template":"moving-captions","beats":[
- {"beat":"b01","arch":"hero-behind","marks":["burst"],"runs":[
+ {"beat":"b01","arch":"hero-behind-bloom","marks":["arrow"],"runs":[
    {"w":"nobody shows you","r":"sans-bold","s":0.55,"at":"0.10s"},
-   {"w":"BUILT","r":"condensed","s":2.6,"g":0.5,"c":"gold","at":"0.45s"},
-   {"w":"in public","r":"script","s":1.0,"c":"gold","g":0.4,"at":"0.95s"}]},
- {"beat":"b02","arch":"mixed-stack","tr":"whip","cards":4,"big":true,"runs":[
+   {"w":"BUILT","r":"tall-display","s":2.8,"g":0.9,"at":"0.40s"},
+   {"w":"in public","r":"luxury-script","s":1.3,"g":0.6,"at":"0.95s"}]},
+ {"beat":"b02","arch":"card-cascade","tr":"whip","big":true,"runs":[
    {"w":"every tool","r":"sans-bold","s":0.6,"at":"0.05s"},
-   {"w":"I USE","r":"condensed","s":1.3,"c":"accent","g":0.5,"at":"0.35s"}]},
- {"beat":"b03","arch":"mixed-stack","tr":"zoom-blur","cam":"tilt","marks":["brackets","burst"],"runs":[
-   {"w":"the part nobody films","r":"sans-bold","p":"arc-head","at":"0.10s"},
-   {"w":"WHERE IT HAPPENS","r":"condensed","s":1.0,"c":"gold","g":0.4,"at":"0.80s"}]},
- {"beat":"b04","arch":"impact-cut","ramp":3,"runs":[
-   {"w":"MESSY","r":"condensed","s":1.3,"c":"accent","g":0.6,"x":"selection","at":"0.20s"},
-   {"w":"on purpose","r":"script","s":0.9,"at":"1.00s"}]},
- {"beat":"b05","arch":"depth-3d","tr":"whip","runs":[
-   {"w":"DAY 1","r":"condensed","s":1.6,"c":"muted","z":-0.4,"at":"0.05s"},
-   {"w":"SHIP IT","r":"condensed","s":1.5,"c":"gold","g":0.4,"z":0.35,"p":"plane","x":"extrude","at":"0.35s"}]},
- {"beat":"b06","arch":"mixed-stack","tr":"bloom-flash","cam":"push-hard","look":"mono","redact":true,"runs":[
-   {"w":"NOBODY","r":"condensed","s":1.0,"at":"0.15s"},
-   {"w":"WILL","r":"condensed","s":1.0,"at":"0.15s"},
-   {"w":"CARE","r":"condensed","s":1.2,"c":"accent","g":0.6,"at":"0.15s"}]},
- {"beat":"b07","arch":"breathe","tr":"whip","marks":["underline"],"runs":[
-   {"w":"start today","r":"script","s":1.6,"c":"gold","g":0.5,"at":"0.05s"}]}
+   {"w":"I USE","r":"tall-display","s":1.6,"g":0.6,"at":"0.35s"}]},
+ {"beat":"b03","arch":"body-wrap-arc","tr":"zoom-blur","marks":["spark"],"runs":[
+   {"w":"the part nobody films","r":"sans-bold","s":0.9,"at":"0.10s"},
+   {"w":"WHERE IT HAPPENS","r":"tall-display","s":1.4,"g":0.5,"at":"0.80s"}]},
+ {"beat":"b04","arch":"kinetic-graphic-card","tr":"whip","runs":[
+   {"w":"keep it","r":"sans-bold","s":0.7,"at":"0.25s"},
+   {"w":"MESSY","r":"condensed","s":2.0,"at":"0.40s"},
+   {"w":"on purpose","r":"luxury-script","s":1.8,"c":"accent","at":"0.90s"}]},
+ {"beat":"b05","arch":"depth-3d-extrude","tr":"bloom-flash","runs":[
+   {"w":"DAY 1","r":"tall-display","s":1.8,"c":"muted","z":-0.4,"at":"0.05s"},
+   {"w":"SHIP IT","r":"condensed","s":1.5,"g":0.4,"z":0.35,"p":"plane","at":"0.35s"}]},
+ {"beat":"b06","arch":"silhouette-redact","tr":"whip","runs":[
+   {"w":"NOBODY","r":"tall-display","s":1.2,"at":"0.15s"},
+   {"w":"WILL","r":"tall-display","s":1.2,"at":"0.15s"},
+   {"w":"CARE","r":"tall-display","s":1.4,"c":"accent","g":0.6,"at":"0.15s"}]},
+ {"beat":"b07","arch":"object-orbit","tr":"zoom-blur","runs":[
+   {"w":"BUILD IN PUBLIC · SHIP DAILY ·","r":"condensed","s":0.8,"g":0.4,"at":"0.10s"},
+   {"w":"start today","r":"luxury-script","s":1.8,"g":0.7,"at":"0.40s"}]}
 ]}

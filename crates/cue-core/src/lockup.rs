@@ -191,6 +191,9 @@ fn overlap(a: &[f64; 4], b: &[f64; 4], pad: f64) -> bool {
 ///
 /// # Errors
 /// A run does not shape or has no ink.
+/// The tallest a front line's ink may stand, frame heights.
+const FRONT_LINE_MAX: f64 = 0.15;
+
 pub fn solve(lib: &FontLibrary, runs: &[RunIn], mode: Mode, subject: &Subject, frame: &Frame) -> Result<Solved, LockupError> {
     let inks: Vec<Ink> = runs.iter().map(|r| measure(lib, r)).collect::<Result<_, _>>()?;
     // per-em ink sizes (frame heights per unit of node size)
@@ -270,6 +273,15 @@ pub fn solve(lib: &FontLibrary, runs: &[RunIn], mode: Mode, subject: &Subject, f
                 behind = true;
                 let h = head.unwrap_or([-0.1, 0.0, 0.1, 0.3]);
                 (band_top, band_bot, centre_y) = (frame.top + 0.04, frame.bottom, h[3]);
+            }
+            // a front line never towers: a compressed display set to the frame's width would stand
+            // a third of the frame tall and bury the speaker's chest (with no speaker, as on a
+            // paper card, the type may fill the frame)
+            if !behind && head.is_some() {
+                let tallest = (0..lines).map(line_h).fold(0.0, f64::max);
+                if tallest * base > FRONT_LINE_MAX {
+                    base = FRONT_LINE_MAX / tallest.max(1e-6);
+                }
             }
             let avail = (band_top - band_bot).max(0.05);
             if total_h(base) > avail {

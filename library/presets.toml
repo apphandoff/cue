@@ -72,3 +72,24 @@ props = { dy = [0.0, 0.05], opacity = [1.0, 0.0] }
 frames = 10
 curve = "signature"
 props = { scale = [1.0, 0.9], opacity = [1.0, 0.0] }
+
+# exits with momentum (moving-captions v4): every held element leaves with a motion arc
+[out.blur-pop]
+frames = 7
+curve = "expo-in"
+props = { blur = [0.0, 0.6], scale = [1.0, 1.12], opacity = [1.0, 0.0] }
+
+[out.scale-drop]
+frames = 9
+curve = "expo-in"
+props = { scale = [1.0, 0.82], dy = [0.0, 0.05], blur = [0.0, 0.3], opacity = [1.0, 0.0] }
+
+[out.peel]
+frames = 10
+curve = "expo-in-out"
+props = { tilt = [0.0, 40.0], dx = [0.0, 0.08], dy = [0.0, -0.03], blur = [0.0, 0.35], opacity = [1.0, 0.0] }
+
+[out.fade-blur]
+frames = 10
+curve = "glide"
+props = { blur = [0.0, 0.8], opacity = [1.0, 0.0] }

@@ -932,7 +932,7 @@ pub fn kind_keys(kind: NodeKind) -> &'static [&'static str] {
         NodeKind::Prop => &["res", "shadow", "reason", "light"],
         NodeKind::Part => &["set", "name"],
         NodeKind::Text => {
-            &["role", "slot", "highlight", "case", "path", "around", "per", "stagger", "radius", "sweep", "finish"]
+            &["role", "slot", "highlight", "case", "path", "around", "per", "stagger", "radius", "sweep", "lean", "finish"]
         }
         NodeKind::Shape => &[
             "generator",
@@ -2343,6 +2343,11 @@ pub struct Glyphs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub sweep: Option<f64>,
+    /// Orbit lean in degrees: how far above the ring's plane it is seen (a low lean flattens the
+    /// ring so it fits a thin band of headroom).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub lean: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub finish: Option<GlyphFinish>,
@@ -2409,6 +2414,7 @@ fn parse_glyphs(cx: &mut Cx<'_>, r: &mut NodeReader<'_>) -> Glyphs {
         stagger: r.num_in(cx, "stagger", 0.0, 2.0),
         radius: r.num_in(cx, "radius", 0.01, 2.0),
         sweep: r.num_in(cx, "sweep", 5.0, 360.0),
+        lean: r.num_in(cx, "lean", 2.0, 60.0),
         finish: if r.has("finish") { r.one_of(cx, "finish", &GlyphFinish::ALL) } else { None },
     }
 }

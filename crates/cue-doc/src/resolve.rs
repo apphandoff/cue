@@ -1009,6 +1009,7 @@ impl R<'_, '_> {
             stagger: g.stagger.unwrap_or(0.035),
             radius: g.radius,
             sweep: g.sweep.unwrap_or(150.0),
+            lean: g.lean.unwrap_or(17.5),
             finish: g.finish.unwrap_or(GlyphFinish::Ink),
         })
     }

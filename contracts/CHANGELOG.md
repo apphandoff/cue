@@ -5,6 +5,13 @@ change set: bump `cue-contracts`'s version, regenerate this folder (`cargo xtask
 update the golden fixtures, update every dependent crate, re-run every affected acceptance suite,
 and record it here and in `STATE.md`.
 
+## 1.12.0 — orbit lean
+
+- Text glyph paths gain `lean=` (degrees, 2..=60, default 17.5): how far above an `orbit` ring's
+  plane it is seen. A low lean flattens the ring so a halo fits the thin band of headroom above
+  a tall head instead of crossing the eyes or leaving the frame. Other paths ignore it.
+- Regenerated node schema plus TypeScript bindings.
+
 ## 1.11.0 — moving captions
 
 - Node styling gains `blend=` (normal, add, screen, multiply, overlay), track mattes

@@ -903,6 +903,14 @@
           ],
           "format": "double"
         },
+        "lean": {
+          "description": "Orbit lean in degrees: how far above the ring's plane it is seen (a low lean flattens the\nring so it fits a thin band of headroom).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
         "finish": {
           "anyOf": [
             {

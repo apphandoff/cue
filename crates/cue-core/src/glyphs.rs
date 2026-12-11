@@ -66,6 +66,8 @@ pub struct PathSpec {
     pub radius: Option<f64>,
     /// `sweep`, degrees: the widest an arc may bend.
     pub sweep: f64,
+    /// `lean`, degrees: how far above an orbit's plane the ring is seen.
+    pub lean: f64,
     /// The line height of the type, frame heights.
     pub line_h: f64,
     /// Seconds into the node.
@@ -290,7 +292,7 @@ pub fn place(spec: &PathSpec, extents: &[(f64, f64)], width: f64, stagger: f64) 
             for (i, (s, _)) in extents.iter().enumerate() {
                 let a = (s - width / 2.0) * spacing / r - turn;
                 let (sa, ca) = a.sin_cos();
-                let pos = [c[0] + r * sa, c[1] - r * 0.3 * ca, spec.z + r * 0.9 * ca];
+                let pos = [c[0] + r * sa, c[1] - r * spec.lean.to_radians().sin() * ca, spec.z + r * 0.9 * ca];
                 let p = Placed {
                     unit: i,
                     pos,
@@ -299,8 +301,9 @@ pub fn place(spec: &PathSpec, extents: &[(f64, f64)], width: f64, stagger: f64) 
                     tilt: 0.0,
                     scale: 1.0,
                     // the far side reads as the back of the type: dimmer
-                    opacity: if ca >= 0.0 { 1.0 } else { 0.55 + 0.45 * (1.0 + ca) },
-                    blur: 0.0,
+                    opacity: if ca >= 0.0 { 1.0 } else { 0.4 + 0.6 * (1.0 + ca) },
+                    // and out of the focal plane: the far side defocuses as it swings away
+                    blur: if ca >= 0.0 { 0.0 } else { 0.16 * -ca },
                 };
                 out.push(enter(i, p));
             }
@@ -322,6 +325,7 @@ mod tests {
             shoulders: None,
             radius: None,
             sweep: 150.0,
+            lean: 17.5,
             line_h: 0.08,
             t: 10.0,
             half: [0.28, 0.5],

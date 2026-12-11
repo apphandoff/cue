@@ -374,7 +374,7 @@ mod tests {
     #[test]
     fn library_loads() {
         let l = lib();
-        assert_eq!(l.curves.len(), 12);
+        assert_eq!(l.curves.len(), 13);
         assert!(l.looks.len() >= 9);
         assert!(l.lights.contains_key("gallery-cone"));
     }

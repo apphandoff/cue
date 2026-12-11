@@ -66,6 +66,10 @@ pub struct PlanRun {
     /// A finish: selection (hairline brackets with corner handles) or extrude (depth-shaded).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x: Option<String>,
+    /// Exit: blur-pop, scale-drop, peel, fade-blur (the runs of a beat leave on a stagger, top
+    /// line first); by default the beat's hero blur-pops out and the rest fade-blur.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub o: Option<String>,
 }
 
 impl PlanRun {
@@ -82,7 +86,10 @@ impl PlanRun {
 pub struct PlanBeat {
     /// The index beat (`b07`).
     pub beat: String,
-    /// hero-behind, mixed-stack, 3d-depth, word-flash, detail-cutouts, impact-cut, breathe.
+    /// One of the eight recipes: hero-behind-bloom, card-cascade, body-wrap-arc,
+    /// editorial-selection, depth-3d-extrude, silhouette-redact, kinetic-graphic-card,
+    /// object-orbit (or a base archetype: hero-behind, mixed-stack, depth-3d, word-flash,
+    /// detail-cutouts, impact-cut, breathe).
     pub arch: String,
     #[serde(default)]
     pub runs: Vec<PlanRun>,
@@ -105,7 +112,8 @@ pub struct PlanBeat {
     /// A big hero card slammed into the free side (after the cascade peels out, if any).
     #[serde(default, skip_serializing_if = "is_false")]
     pub big: bool,
-    /// Hairline marks set from the hero run's ink: underline, burst, arrow, brackets.
+    /// Hairline marks set from the hero run's ink: underline, burst, arrow, brackets, circle,
+    /// spark.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<String>,
     /// A look: mono (the background to grained black and white, the speaker rim-lit).
@@ -207,14 +215,16 @@ pub fn sheet(smoke: &Smoke, window: Option<(f64, f64)>) -> serde_json::Value {
     serde_json::json!({
         "duration": round2(smoke.duration()),
         "canvas": "1080x1920",
-        "archetypes": ["hero-behind", "mixed-stack", "depth-3d", "word-flash", "detail-cutouts", "impact-cut", "breathe"],
-        "roles": ["display", "condensed", "sans-bold", "serif-italic", "script"],
+        "archetypes": RECIPES,
+        "base_archetypes": ["hero-behind", "mixed-stack", "depth-3d", "word-flash", "detail-cutouts", "impact-cut", "breathe"],
+        "roles": ["tall-display", "luxury-script", "display", "condensed", "sans-bold", "serif-italic", "script"],
         "colors": ["ink", "accent", "gold", "blue", "muted"],
         "transitions": ["zoom-blur", "whip", "bloom-flash"],
-        "paths": ["line", "arc", "arc-head", "wrap", "spine", "plane"],
+        "paths": ["line", "arc", "arc-head", "wrap", "spine", "plane", "orbit"],
         "finishes": ["selection", "extrude"],
-        "cams": ["push", "push-hard", "slam", "pull", "truck", "tilt", "rack"],
-        "beat_extras": {"cards": "0..6", "big": "bool", "marks": ["underline", "burst", "arrow", "brackets"], "look": ["mono"], "redact": "bool"},
+        "exits": EXITS,
+        "cams": RIGS,
+        "beat_extras": {"cards": "0..6", "big": "bool", "marks": MARKS, "look": ["mono"], "redact": "bool"},
         "beats": beats,
     })
 }
@@ -340,7 +350,73 @@ fn free_side(head: Option<[f64; 4]>, face: Option<[f64; 4]>, frame: &Frame, i: u
 /// A head-track gap narrower than this cannot hold a card: use the face's lead room instead.
 const NARROW: f64 = 0.09;
 
-const RIGS: [&str; 7] = ["push", "push-hard", "slam", "pull", "truck", "tilt", "rack"];
+const RIGS: [&str; 8] = ["push", "push-hard", "slam", "pull", "truck", "tilt", "rack", "orbit"];
+
+/// The eight recipes a plan names, each compiled onto a base archetype with its defaults.
+pub const RECIPES: [&str; 8] = [
+    "hero-behind-bloom",
+    "card-cascade",
+    "body-wrap-arc",
+    "editorial-selection",
+    "depth-3d-extrude",
+    "silhouette-redact",
+    "kinetic-graphic-card",
+    "object-orbit",
+];
+
+const BASES: [&str; 8] = ["hero-behind", "mixed-stack", "depth-3d", "3d-depth", "word-flash", "detail-cutouts", "impact-cut", "breathe"];
+
+/// The base archetype a recipe stages on.
+fn base(arch: &str) -> &str {
+    match arch {
+        "hero-behind-bloom" => "hero-behind",
+        "card-cascade" | "body-wrap-arc" | "editorial-selection" | "silhouette-redact" | "object-orbit" => "mixed-stack",
+        "depth-3d-extrude" => "depth-3d",
+        "kinetic-graphic-card" => "graphic-card",
+        a => a,
+    }
+}
+
+/// A recipe's defaults filled into its beat (whatever the plan already says wins).
+fn expand(pb: &PlanBeat) -> PlanBeat {
+    let mut p = pb.clone();
+    let biggest = |p: &PlanBeat| p.runs.iter().enumerate().max_by(|a, b| a.1.s.total_cmp(&b.1.s)).map(|(i, _)| i);
+    let smallest = |p: &PlanBeat| p.runs.iter().enumerate().min_by(|a, b| a.1.s.total_cmp(&b.1.s)).map(|(i, _)| i);
+    match pb.arch.as_str() {
+        "card-cascade" if p.cards == 0 => p.cards = 4,
+        "body-wrap-arc" if !p.runs.iter().any(|r| matches!(r.p.as_deref(), Some("wrap" | "arc-head"))) => {
+            if let Some(i) = smallest(&p) {
+                p.runs[i].p = Some("wrap".into());
+            }
+        }
+        "editorial-selection" => {
+            if let Some(i) = biggest(&p)
+                && p.runs[i].x.is_none()
+            {
+                p.runs[i].x = Some("selection".into());
+            }
+        }
+        "depth-3d-extrude" => {
+            let near = p.runs.iter().enumerate().max_by(|a, b| a.1.z.unwrap_or(0.0).total_cmp(&b.1.z.unwrap_or(0.0))).map(|(i, _)| i);
+            if let Some(i) = near
+                && !p.runs.iter().any(|r| r.x.as_deref() == Some("extrude"))
+            {
+                p.runs[i].x = Some("extrude".into());
+            }
+        }
+        "silhouette-redact" => {
+            p.look.get_or_insert_with(|| "mono".into());
+            p.redact = true;
+        }
+        "object-orbit" if !p.runs.iter().any(|r| r.p.as_deref() == Some("orbit")) => {
+            if let Some(i) = smallest(&p) {
+                p.runs[i].p = Some("orbit".into());
+            }
+        }
+        _ => {}
+    }
+    p
+}
 
 /// The camera move a beat runs: the plan's, or its archetype's. Every beat moves.
 fn rig_of(pb: &PlanBeat) -> Result<&str, String> {
@@ -352,6 +428,13 @@ fn rig_of(pb: &PlanBeat) -> Result<&str, String> {
         };
     }
     Ok(match pb.arch.as_str() {
+        "hero-behind-bloom" | "editorial-selection" => "push",
+        "card-cascade" => "truck",
+        "body-wrap-arc" => "tilt",
+        "depth-3d-extrude" => "rack",
+        "silhouette-redact" => "push-hard",
+        "kinetic-graphic-card" => "pull",
+        "object-orbit" => "push",
         "hero-behind" => "push",
         "mixed-stack" => "truck",
         "depth-3d" | "3d-depth" => "rack",
@@ -372,6 +455,7 @@ fn camera(b: &str, rig: &str, free: Side, rack: Option<(&str, &str)>, ramp: Opti
         ("slam", _) => "rig=\"push\" amount=0.14 curve=\"snap-settle\"".to_owned(),
         ("pull", _) => "rig=\"pull\" amount=0.08 curve=\"glide\"".to_owned(),
         ("truck", _) => format!("rig=\"truck\" dir=\"{}\" amount=0.04 curve=\"glide\"", free.name()),
+        ("orbit", _) => "rig=\"orbit\" target=\"subject.head\" deg=6 curve=\"glide\"".to_owned(),
         _ => "rig=\"tilt-settle\" deg=6 spring=\"settle\"".to_owned(),
     };
     let mut s = format!("    camera \"{b}.cam\" {body} drift=\"breath\"");
@@ -390,19 +474,222 @@ fn hairline(px: f64, frame_px: f64, size: f64, view: [f64; 2]) -> f64 {
     (px * 900.0 / (frame_px * k)).clamp(0.5, 64.0)
 }
 
+/// Tracking per role: the compressed display opens a hair, the heavy sans closes up.
+fn tracking_of(role: &str) -> f64 {
+    match role {
+        "display" | "sans-bold" => -0.045,
+        "condensed" => -0.02,
+        "tall-display" => 0.004,
+        "luxury-script" => 0.0,
+        _ => -0.01,
+    }
+}
+
+/// object-orbit: the run rides a 3D ring round the speaker's head, seen from a little above, the
+/// near half passing in front of the chin and chest, the far half behind the head (dimmer and
+/// out of focus, the units depth-sorted against the subject). The ring is sized to stay inside
+/// the title-safe sides.
+#[allow(clippy::too_many_arguments)]
+fn orbit(b: &str, id: &str, r: &PlanRun, role: &str, tint: &str, at: f64, head: Option<[f64; 4]>, crown: f64, feat_top: Option<f64>, frame: &Frame) -> String {
+    let head = head.unwrap_or([-0.12, -0.05, 0.12, 0.25]);
+    let size = 0.05 * r.s.clamp(0.55, 2.0);
+    let cx = ((head[0] + head[2]) / 2.0).clamp(-frame.aspect / 2.0 + 0.2, frame.aspect / 2.0 - 0.2);
+    let room = frame.aspect / 2.0 - frame.side - cx.abs() - size * 0.6;
+    let radius = ((head[2] - head[0]) * 0.62 + 0.05).min(room).max(0.12);
+    // a halo round the crown: the near half sweeps across the hairline above the brows, the far
+    // half passes behind the head, and the whole ring stays under the frame's top margin. The
+    // band between the brows and the margin sets how far the ring may lean toward the camera:
+    // a head that nearly fills the frame gets a flatter ring, never one across the eyes or off
+    // the top edge.
+    let floor = feat_top.map_or(crown - 0.02, |f| f + 0.012);
+    let ceiling = frame.top - 0.005;
+    let band = (ceiling - floor - size).max(0.0);
+    // the ring's height is 2·r·sin(lean): 17.5° (a classic three-quarter view) where it fits
+    let lean = (band / (2.0 * radius)).clamp(0.0, 0.30).asin().to_degrees().max(3.0);
+    let half = radius * lean.to_radians().sin();
+    let cy = (crown + 0.03).min(ceiling - half - size * 0.5).max(floor + half + size * 0.5);
+    if std::env::var_os("CUE_EDIT_DEBUG").is_some() {
+        eprintln!("orbit {b}: crown {crown:.3} floor {floor:.3} radius {radius:.3} lean {lean:.1} cy {cy:.3}");
+    }
+    let mut line = format!(
+        "    text \"{id}\" role=\"{role}\" slot=\"{}\" anchor=\"frame.center\" offset=\"{cx:+.4},{cy:+.4}\" path=\"orbit\" radius={radius:.3} lean={lean:.1} per=\"glyph\" stagger=0.03 size={size:.4} tint=\"{tint}\" tracking={:.3} z=0.000 out=\"{}\"",
+        r.w.replace('"', ""),
+        tracking_of(role) + 0.08,
+        r.o.as_deref().unwrap_or("fade-blur")
+    );
+    if let Some(g) = r.g.filter(|g| *g > 0.0) {
+        line.push_str(&format!(" glow={g:.2} bloom-tint=\"{}\"", if tint == "ink" { "gold" } else { tint }));
+    }
+    if at > 0.0 {
+        line.push_str(&format!(" at=\"{b}+{}\"", secs(at)));
+    }
+    line.push('\n');
+    line
+}
+
+/// kinetic-graphic-card: a full-frame editorial paper card whips in over the footage (curved,
+/// tilted, motion-blurred), bold dark type sets itself on it word by word with an accent bar
+/// sliding under the hero, the type leaves top line first, and the card punches out through a
+/// bloom flash into the cut back to the speaker.
+#[allow(clippy::too_many_arguments)]
+fn graphic_card(
+    b: &str,
+    pb: &PlanBeat,
+    ats: &[f64],
+    len: f64,
+    side: Side,
+    style: &StyleCue,
+    fonts: &cue_core::fonts::FontLibrary,
+    frame: &Frame,
+    frame_px: f64,
+) -> Result<(String, lockup::Solved), String> {
+    let s = side.sign();
+    let portrait = frame.aspect < 1.0;
+    let (w, h) = (frame.aspect - if portrait { 0.034 } else { 0.06 }, if portrait { 0.955 } else { 0.93 });
+    let sq = w.max(h) * 1.02;
+    let mut out = format!("\nbeat \"{b}\" archetype=\"{}\" {{\n", pb.arch);
+    out.push_str(&camera(b, "pull", side, None, pb.ramp));
+    let exit = len - 0.30;
+    let card = format!(
+        "    shape \"{b}.card\" generator=\"rect\" length={:.4} radius={:.4} fill=\"cream\" anchor=\"frame.center\" offset=\"+0.0000,+0.0000\" size={sq:.4} z=0.400",
+        w / sq,
+        h / sq
+    );
+    let mut kids = vec![
+        format!("animate prop=\"position\" from=\"{:+.3},+0.060\" to=\"+0.000,+0.000\" curve=\"expo-out\" over=\"0.34s\"", s * 0.95),
+        format!("animate prop=\"rotation\" from={:.1} to=0 curve=\"smart-overshoot\" over=\"0.5s\"", -s * 8.0),
+        "animate prop=\"tilt\" from=24 to=0 curve=\"expo-out\" over=\"0.45s\"".to_owned(),
+        "wiggle prop=\"rotation\" freq=0.2 amp=0.04".to_owned(),
+        format!("animate prop=\"scale\" to=1.22 curve=\"expo-in\" over=\"0.30s\" at=\"{b}+{}\"", secs(exit)),
+        format!("animate prop=\"opacity\" to=0 curve=\"expo-in\" over=\"0.14s\" at=\"{b}+{}\"", secs(exit + 0.14)),
+    ];
+    kids.extend(impact(b, exit + 0.08, 3.0));
+    out.push_str(&with_kids(card, &kids));
+    // the type, solved on the card's own band (no face to clear: the card covers it)
+    let inner = Frame { aspect: frame.aspect, side: (frame.aspect - w) / 2.0 + 0.05, top: h / 2.0 - 0.12, bottom: -h / 2.0 + 0.12 };
+    let mut runs_in = Vec::with_capacity(pb.runs.len());
+    for (i, r) in pb.runs.iter().enumerate() {
+        runs_in.push(RunIn {
+            text: r.w.clone(),
+            font: role_font(style, &r.r)?,
+            fallbacks: vec![],
+            scale: r.s.clamp(0.55, 3.2),
+            tracking: tracking_of(&r.r),
+            line: r.l.unwrap_or(i),
+            z: 0.0,
+        });
+    }
+    let none = Subject { face: None, head: None, body: None };
+    let mut solved = lockup::solve(fonts, &runs_in, Mode::MixedStack, &none, &inner).map_err(|e| format!("{b}: {e}"))?;
+    // the block sits on the card's optical centre (a hair above the middle), not its foot
+    let (top, bot) = solved.runs.iter().fold((f64::MIN, f64::MAX), |(t, b), o| (t.max(o.ink[3]), b.min(o.ink[1])));
+    if top > bot {
+        let dy = 0.03 - (top + bot) / 2.0;
+        for o in &mut solved.runs {
+            o.offset[1] += dy;
+            o.ink[1] += dy;
+            o.ink[3] += dy;
+        }
+    }
+    let hero = solved.runs.iter().enumerate().max_by(|a, c| area(a.1.ink).total_cmp(&area(c.1.ink))).map(|(i, _)| i);
+    let n = pb.runs.len();
+    for (i, (r, o)) in pb.runs.iter().zip(&solved.runs).enumerate() {
+        let tint = match r.c.as_deref().unwrap_or("ink") {
+            "ink" | "muted" => "dark",
+            t => t,
+        };
+        // the type lands once the card has
+        let at = ats[i].max(0.28 + 0.12 * i as f64);
+        // the type rides the card's punch-out: nothing leaves the paper standing empty
+        let leave = exit + 0.10 - 0.05 * (n - 1 - i) as f64;
+        let words = r.w.split_whitespace().count();
+        let script = r.r == "script" || r.r == "luxury-script";
+        let mut line = format!(
+            "    text \"{b}.w{}\" role=\"{}\" slot=\"{}\" anchor=\"frame.center\" side=\"front\" size={:.4} offset=\"{:+.4},{:+.4}\" z={:.3} tint=\"{tint}\" tracking={:.3}",
+            i + 1,
+            r.r,
+            r.w.replace('"', ""),
+            o.size,
+            o.offset[0],
+            o.offset[1],
+            0.45 + 0.002 * i as f64,
+            tracking_of(&r.r)
+        );
+        let mut kids = Vec::new();
+        if script {
+            kids.push("animate prop=\"reveal\" from=0 to=1 curve=\"expo-in-out\" over=\"0.6s\"".to_owned());
+        } else {
+            let (per, stagger) = if words > 1 { ("word", 0.07) } else { ("glyph", 0.035) };
+            line.push_str(&format!(" path=\"line\" per=\"{per}\" stagger={stagger}"));
+            if let Some(x) = r.x.as_deref() {
+                line.push_str(&format!(" finish=\"{x}\""));
+            }
+        }
+        if let Some(g) = r.g.filter(|g| *g > 0.0) {
+            line.push_str(&format!(" glow={g:.2} bloom-tint=\"{tint}\""));
+        }
+        line.push_str(&format!(
+            " at=\"{b}+{}\" until=\"{b}+{}\" out=\"{}\"",
+            secs(at),
+            secs(leave),
+            r.o.as_deref().unwrap_or(if Some(i) == hero { "scale-drop" } else { "fade-blur" })
+        ));
+        if Some(i) == hero {
+            kids.push(format!("animate prop=\"scale\" to=1.04 curve=\"glide\" over=\"{}\" at=\"{b}+{}\"", secs((leave - at - 0.4).max(0.3)), secs(at + 0.4)));
+        }
+        out.push_str(&with_kids(line, &kids));
+        if Some(i) == hero {
+            out.push_str(&marks(b, &pb.marks, o.ink, "accent", at, &inner, frame_px));
+        }
+    }
+    // the editorial kicker bar: a short accent rule over the top line, flush with the hero's
+    // left edge, sliding in as the first word lands
+    if let (Some(hi), Some(first)) = (hero, solved.runs.first()) {
+        let o = &solved.runs[hi];
+        let (bw, bh) = (((o.ink[2] - o.ink[0]) * 0.28).clamp(0.06, 0.16), 0.011);
+        let bs = bw * 1.04;
+        let at = ats.first().copied().unwrap_or(0.0).max(0.28);
+        let leave = exit + 0.10 - 0.05 * n as f64;
+        let bar = format!(
+            "    shape \"{b}.bar\" generator=\"rect\" length={:.4} radius={:.4} fill=\"accent\" anchor=\"frame.center\" offset=\"{:+.4},{:+.4}\" size={bs:.4} z=0.440 at=\"{b}+{}\" until=\"{b}+{}\" out=\"fade-blur\"",
+            bw / bs,
+            bh / bs,
+            o.ink[0].min(first.ink[0]) + bw / 2.0,
+            first.ink[3] + 0.03,
+            secs(at),
+            secs(leave)
+        );
+        out.push_str(&with_kids(
+            bar,
+            &[
+                format!("animate prop=\"position\" from=\"{:+.3},+0.000\" to=\"+0.000,+0.000\" curve=\"expo-out\" over=\"0.42s\"", -bw * 0.8),
+                "animate prop=\"opacity\" from=0 to=1 curve=\"expo-out\" over=\"0.12s\"".to_owned(),
+            ],
+        ));
+    }
+    out.push_str("}\n");
+    Ok((out, solved))
+}
+
 fn secs(x: f64) -> String {
     format!("{:.3}s", x.max(0.0))
 }
 
+const MARKS: [&str; 6] = ["underline", "burst", "arrow", "brackets", "circle", "spark"];
+const EXITS: [&str; 4] = ["blur-pop", "scale-drop", "peel", "fade-blur"];
+
 /// Validate a plan's vocabulary before anything is solved.
 fn check(pb: &PlanBeat) -> Result<(), String> {
     let b = &pb.beat;
+    if !RECIPES.contains(&pb.arch.as_str()) && !BASES.contains(&pb.arch.as_str()) {
+        return Err(format!("{b}: no archetype `{}` (one of {})", pb.arch, RECIPES.join(", ")));
+    }
     if pb.cards > 6 {
         return Err(format!("{b}: at most 6 cards"));
     }
     for m in &pb.marks {
-        if !["underline", "burst", "arrow", "brackets"].contains(&m.as_str()) {
-            return Err(format!("{b}: no mark `{m}` (underline, burst, arrow, brackets)"));
+        if !MARKS.contains(&m.as_str()) {
+            return Err(format!("{b}: no mark `{m}` ({})", MARKS.join(", ")));
         }
     }
     if let Some(l) = pb.look.as_deref()
@@ -417,7 +704,7 @@ fn check(pb: &PlanBeat) -> Result<(), String> {
     }
     for r in &pb.runs {
         if let Some(p) = r.p.as_deref()
-            && !["line", "arc", "arc-head", "wrap", "spine", "plane"].contains(&p)
+            && !["line", "arc", "arc-head", "wrap", "spine", "plane", "orbit"].contains(&p)
         {
             return Err(format!("{b}: `{}` has no path `{p}`", r.w));
         }
@@ -425,6 +712,11 @@ fn check(pb: &PlanBeat) -> Result<(), String> {
             && !["selection", "extrude"].contains(&x)
         {
             return Err(format!("{b}: `{}` has no finish `{x}`", r.w));
+        }
+        if let Some(o) = r.o.as_deref()
+            && !EXITS.contains(&o)
+        {
+            return Err(format!("{b}: `{}` has no exit `{o}` ({})", r.w, EXITS.join(", ")));
         }
     }
     Ok(())
@@ -478,9 +770,11 @@ fn column(side: Side, subject: &Subject, frame: &Frame) -> (f64, f64, [f64; 4]) 
 }
 
 /// A peel-out exit: the card lifts at its corner, turns and flies off past the frame edge.
-fn peel(b: &str, side: Side, at: f64) -> [String; 4] {
+fn peel(b: &str, side: Side, at: f64) -> [String; 6] {
     let s = side.sign();
     [
+        format!("animate prop=\"spin\" to={:.1} curve=\"expo-in-out\" over=\"0.36s\" at=\"{b}+{}\"", s * 40.0, secs(at)),
+        format!("animate prop=\"blur\" to=0.5 curve=\"expo-in\" over=\"0.30s\" at=\"{b}+{}\"", secs(at + 0.04)),
         format!(
             "animate prop=\"position\" to=\"{:+.3},+0.110\" curve=\"expo-in-out\" over=\"0.36s\" at=\"{b}+{}\"",
             s * 0.55,
@@ -504,10 +798,19 @@ fn impact(b: &str, at: f64, peak: f64) -> [String; 2] {
 /// held, peeling out in turn so the deck is gone by `until`. Returns the scene lines and the
 /// deck's box.
 #[allow(clippy::too_many_arguments)]
-fn deck(b: &str, n: usize, seed: usize, side: Side, subject: &Subject, frame: &Frame, start: f64, until: f64) -> (String, [f64; 4]) {
+fn deck(b: &str, n: usize, seed: usize, side: Side, subject: &Subject, frame: &Frame, floor: f64, start: f64, until: f64) -> (String, [f64; 4]) {
     let (edge, free, head) = column(side, subject, frame);
-    let spread = 1.3;
-    let h = (free / 0.8 * 0.9).clamp(0.085, 0.15);
+    // big enough to read as photographs (the references' featured card is a quarter of the
+    // frame's width), and the whole cascade (each card's bow and step included) inside the
+    // free column and above the type: a narrow column deals a tighter cascade before it deals
+    // smaller cards
+    let fit = |spread: f64| {
+        let across = (free - 0.01) / (0.8 + 0.57 * spread);
+        let down = (frame.top - floor) / (1.0 + 0.35 * spread * n.saturating_sub(1) as f64);
+        across.min(down).min(0.19)
+    };
+    let spread = [1.3, 1.0, 0.7, 0.5].into_iter().find(|sp| fit(*sp) >= 0.13).unwrap_or(0.5);
+    let h = fit(spread).max(0.08);
     let k = h / 0.3;
     let w = h * 0.8;
     // the cascade's outermost card reaches past the deck centre by its step and its bow
@@ -515,10 +818,11 @@ fn deck(b: &str, n: usize, seed: usize, side: Side, subject: &Subject, frame: &F
     let cx = edge - side.sign() * (w / 2.0 + reach + 0.01);
     let step = 0.105 * spread * k;
     let span = step * (n.saturating_sub(1)) as f64;
-    let cy = ((head[1] + head[3]) / 2.0 - 0.03).clamp(frame.bottom + span / 2.0 + h / 2.0, frame.top - span / 2.0 - h / 2.0);
+    let lo = (frame.bottom.max(floor)) + span / 2.0 + h / 2.0;
+    let cy = ((head[1] + head[3]) / 2.0 - 0.03).max(lo).min(frame.top - span / 2.0 - h / 2.0);
     let (stagger, over) = (0.11, 0.55);
     let mut s = format!(
-        "    group \"{b}.deck\" arrange=\"cascade\" spread={spread:.2} stagger=\"{stagger}s\" over=\"{over}s\" curve=\"smart-overshoot\" anchor=\"frame.center\" offset=\"{cx:+.4},{cy:+.4}\" z=0.2 at=\"{b}+{}\" {{\n",
+        "    group \"{b}.deck\" arrange=\"cascade\" spread={spread:.2} stagger=\"{stagger}s\" over=\"{over}s\" curve=\"smart-overshoot\" anchor=\"frame.center\" offset=\"{cx:+.4},{cy:+.4}\" z=0.03 at=\"{b}+{}\" {{\n",
         secs(start)
     );
     for i in 0..n {
@@ -531,7 +835,7 @@ fn deck(b: &str, n: usize, seed: usize, side: Side, subject: &Subject, frame: &F
         let line = format!(
             "    prop \"{b}.c{}\" res=\"@res:cards/c{res}\" shadow=\"auto\" anchor=\"frame.center\" offset=\"{cx:+.4},{cy:+.4}\" size={h:.3} glow=0.15 z={:.3}",
             i + 1,
-            0.2 + 0.002 * i as f64
+            0.03 + 0.001 * i as f64
         );
         // nested one level deeper than a beat's own nodes
         for l in with_kids(line, &kids).lines() {
@@ -576,7 +880,7 @@ fn big_card(b: &str, seed: usize, side: Side, subject: &Subject, frame: &Frame, 
     kids.extend(drift(0.0035));
     kids.extend(peel(b, side, len - 0.42));
     let line = format!(
-        "    prop \"{b}.big\" res=\"@res:cards/c{res}\" shadow=\"auto\" anchor=\"frame.center\" offset=\"{x:+.4},{y:+.4}\" size={h:.3} rotation={:.1} glow=0.05 z=0.45 at=\"{b}+{}\"",
+        "    prop \"{b}.big\" res=\"@res:cards/c{res}\" shadow=\"auto\" anchor=\"frame.center\" offset=\"{x:+.4},{y:+.4}\" size={h:.3} rotation={:.1} glow=0.05 z=0.045 at=\"{b}+{}\"",
         -s * 4.0,
         secs(at)
     );
@@ -668,6 +972,38 @@ fn marks(b: &str, marks: &[String], ink: [f64; 4], color: &str, at: f64, frame: 
                 );
                 s.push_str(&with_kids(line, &["animate prop=\"reveal\" from=0 to=1 curve=\"expo-in-out\" over=\"0.5s\"".to_owned()]));
             }
+            "circle" => {
+                // a hand-drawn loop round the word, drawn on in one stroke
+                let w = (ink[2] - ink[0]) * 1.22;
+                let size = (w * 160.0 / 400.0).max((ink[3] - ink[1]) * 1.5);
+                let width = hairline(2.0, frame_px, size, [400.0, 160.0]);
+                let line = format!(
+                    "    shape \"{b}.circle\" import=\"@res:doodles/circle-wrap\" stroke=\"{color}\" width={width:.2} anchor=\"frame.center\" offset=\"{:+.4},{:+.4}\" size={size:.4} rotation=-3 z=0.5 out=\"fade-blur\" at=\"{b}+{}\"",
+                    (ink[0] + ink[2]) / 2.0,
+                    (ink[1] + ink[3]) / 2.0,
+                    secs(at + 0.3)
+                );
+                s.push_str(&with_kids(line, &["animate prop=\"reveal\" from=0 to=1 curve=\"expo-in-out\" over=\"0.55s\"".to_owned()]));
+            }
+            "spark" => {
+                // a glint off the word's top corner, popping and turning a little
+                let size = 0.055;
+                let width = hairline(1.8, frame_px, size, [200.0, 200.0]);
+                let x = if right_room > 0.06 { ink[2] + 0.022 } else { ink[0] - 0.022 };
+                let line = format!(
+                    "    shape \"{b}.spark\" import=\"@res:doodles/spark\" stroke=\"{color}\" width={width:.2} anchor=\"frame.center\" offset=\"{x:+.4},{:+.4}\" size={size} z=0.5 glow=0.8 out=\"blur-pop\" at=\"{b}+{}\"",
+                    ink[3] + 0.01,
+                    secs(at + 0.25)
+                );
+                s.push_str(&with_kids(
+                    line,
+                    &[
+                        "animate prop=\"scale\" from=0.2 to=1 curve=\"smart-overshoot\" over=\"0.45s\"".to_owned(),
+                        "animate prop=\"rotation\" from=-40 to=0 curve=\"expo-out\" over=\"0.5s\"".to_owned(),
+                        "animate prop=\"reveal\" from=0 to=1 curve=\"expo-out\" over=\"0.3s\"".to_owned(),
+                    ],
+                ));
+            }
             _ => {} // brackets are the hero's own selection finish
         }
     }
@@ -722,15 +1058,42 @@ fn behind_hero(
         .enumerate()
         .max_by(|a, b| a.1.scale.total_cmp(&b.1.scale))
         .map_or(0, |(i, _)| i);
+    let Some(head) = hair.or(subject.head) else { return Ok(None) };
+    // the crown: the detector's face box tops out at the hairline; the skull rises a little
+    // over it. The head track's own box runs loose above the hair (and clamps at the frame top)
+    let crown = subject.head.map_or(head[3], |f| head[3].min(f[3] + (f[3] - f[1]) * 0.12));
+    let head = [head[0], head[1], head[2], crown];
+    // the hero may climb above the title-safe line (it is the back layer, behind the head),
+    // never to the frame edge; about 30% of it sits below the crown, hidden by the head
+    // (0.44: the beat's camera push carries it a little further up)
+    let ceiling = 0.44;
+    if std::env::var_os("CUE_EDIT_DEBUG").is_some() {
+        eprintln!("behind: hair {hair:?} det {:?} feat {:?} crown {crown:.3}", subject.head, subject.face);
+    }
+    // the solver sets a lone hero across the frame's width; a tall face scales it down to the
+    // room above the crown (about 40% of it may sink behind the head)
     let one = lockup::solve(fonts, std::slice::from_ref(&runs[hero]), Mode::BehindHero, subject, frame)?;
     let Some(mut h) = one.runs.into_iter().next() else { return Ok(None) };
-    let Some(head) = hair.or(subject.head) else { return Ok(None) };
+    let room = (ceiling - crown) / 0.6;
+    if room < 0.08 {
+        return Ok(None);
+    }
+    let ih0 = h.ink[3] - h.ink[1];
+    if ih0 > room {
+        let k = room / ih0;
+        let c = [(h.ink[0] + h.ink[2]) / 2.0, (h.ink[1] + h.ink[3]) / 2.0];
+        h.offset = [c[0] - (c[0] - h.offset[0]) * k, c[1] - (c[1] - h.offset[1]) * k];
+        h.size *= k;
+        h.ink = [c[0] + (h.ink[0] - c[0]) * k, c[1] + (h.ink[1] - c[1]) * k, c[0] + (h.ink[2] - c[0]) * k, c[1] + (h.ink[3] - c[1]) * k];
+    }
+    // centred on the head, not the frame
+    let dx = ((head[0] + head[2]) / 2.0 - (h.ink[0] + h.ink[2]) / 2.0)
+        .clamp(-frame.aspect / 2.0 + frame.side - h.ink[0], frame.aspect / 2.0 - frame.side - h.ink[2]);
+    h.offset[0] += dx;
+    h.ink[0] += dx;
+    h.ink[2] += dx;
     let ih = h.ink[3] - h.ink[1];
-    // the crown: the head track's box runs loose above the hair (and clamps at the frame top),
-    // so take the face's box up by a third of its height when that is lower
-    let crown = subject.face.map_or(head[3], |f| head[3].min(f[3] + (f[3] - f[1]) * 0.34));
-    let head = [head[0], head[1], head[2], crown];
-    let cy = crown.min(frame.top - ih / 2.0 - 0.005);
+    let cy = (crown + ih * 0.1).min(ceiling - ih / 2.0);
     let dy = cy - (h.ink[1] + h.ink[3]) / 2.0;
     h.offset[1] += dy;
     h.ink[1] += dy;
@@ -739,6 +1102,9 @@ fn behind_hero(
     let iw = h.ink[2] - h.ink[0];
     let xs = ((h.ink[2].min(head[2]) - h.ink[0].max(head[0])).max(0.0)) / iw.max(1e-6);
     let ys = ((head[3].min(h.ink[3]) - h.ink[1]).max(0.0)) / ih.max(1e-6);
+    if std::env::var_os("CUE_EDIT_DEBUG").is_some() {
+        eprintln!("behind: ink {:?} ih {ih:.3} xs {xs:.2} ys {ys:.2}", h.ink);
+    }
     if xs * ys > 0.5 {
         return Ok(None);
     }
@@ -787,22 +1153,24 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
         }
         check(b)?;
     }
-    let keep: Vec<&str> = plan.beats.iter().map(|b| b.beat.as_str()).collect();
+    // each recipe's defaults filled in: from here on a beat is staged on its base archetype
+    let beats: Vec<PlanBeat> = plan.beats.iter().map(expand).collect();
+    let keep: Vec<&str> = beats.iter().map(|b| b.beat.as_str()).collect();
     let header = smoke.header_keep(&keep);
     let tracks = smoke.tracks();
     let find = |ir: &cue_doc::ir::Ir, b: &str| -> Result<cue_doc::ir::IrBeat, String> {
         ir.beats.iter().find(|x| x.id.as_str() == b).cloned().ok_or_else(|| format!("{b} fell out of the cut"))
     };
     // pass 0, the bare cut: which side each beat leaves free (the truck heads that way)
-    let bare: String = plan.beats.iter().map(|b| format!("beat \"{}\" {{\n}}\n", b.beat)).collect();
+    let bare: String = beats.iter().map(|b| format!("beat \"{}\" {{\n}}\n", b.beat)).collect();
     let ir0 = smoke.compile_scene(&format!("{header}{bare}"))?;
     let aspect = f64::from(ir0.canvas[0]) / f64::from(ir0.canvas[1]);
     let frame_px = f64::from(ir0.canvas[1]);
     let solver = Solver { lib: smoke.library(), aspect };
     let frame = Frame::reels(aspect);
-    let mut sides = Vec::with_capacity(plan.beats.len());
-    let mut rigs = Vec::with_capacity(plan.beats.len());
-    for (i, pb) in plan.beats.iter().enumerate() {
+    let mut sides = Vec::with_capacity(beats.len());
+    let mut rigs = Vec::with_capacity(beats.len());
+    for (i, pb) in beats.iter().enumerate() {
         let irb = find(&ir0, &pb.beat)?;
         let bare_subject = subject_in(&solver, &irb, tracks, aspect, 0.0);
         let head = track_box(&solver, &irb, tracks, aspect, 0.0, "subject.head").or(bare_subject.head);
@@ -811,8 +1179,7 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
     }
     // pass 1, each beat's camera move: the solver sees the face where the camera puts it (a
     // rack moves no plate, and its runs do not exist yet)
-    let framing: String = plan
-        .beats
+    let framing: String = beats
         .iter()
         .enumerate()
         .map(|(i, b)| {
@@ -825,7 +1192,7 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
     let mut body = String::new();
     let mut report = Report::default();
     let mut prev: Option<&str> = None;
-    for (bi, pb) in plan.beats.iter().enumerate() {
+    for (bi, pb) in beats.iter().enumerate() {
         let rec = recs[pb.beat.as_str()];
         let irb = find(&ir1, &pb.beat)?;
         let len = (irb.span.end - irb.span.start).as_secs_f64();
@@ -863,13 +1230,35 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
         // the whole head (hair, the back of the head): what cards and arcs must clear
         let hair = track_box(&solver, &irb, tracks, aspect, from, "subject.head").or(subject.head);
         let around = Subject { head: hair, ..subject };
-        let mut mode = mode_of(&pb.arch);
-        let breathe = pb.arch == "breathe";
+        if base(&pb.arch) == "graphic-card" {
+            let (kdl, solved) = graphic_card(b, pb, &ats, len, side, style, fonts, &frame, frame_px)?;
+            body.push_str(&kdl);
+            if let (Some(p), Some(tr)) = (prev, pb.tr.as_deref()) {
+                let motive = if tr == "bloom-flash" { "exposure" } else { "camera" };
+                body.push_str(&format!("transition \"{b}.in\" kind=\"{tr}\" from=\"{p}\" to=\"{b}\" motive=\"{motive}\"\n"));
+            }
+            prev = Some(b);
+            report.beats.push(BeatReport {
+                beat: b.to_owned(),
+                mode: "GraphicCard".to_owned(),
+                camera: rigs[bi].to_owned(),
+                side: side.name().to_owned(),
+                collisions: solved.collisions.len(),
+                face_hits: 0,
+                out_of_frame: solved.out_of_frame.len(),
+                unmatched,
+                face: None,
+                head: None,
+            });
+            continue;
+        }
+        let mut mode = mode_of(base(&pb.arch));
+        let breathe = base(&pb.arch) == "breathe";
         let role_of = |r: &PlanRun| -> String {
             if breathe && r.r == "display" { "sans-bold".to_owned() } else { r.r.clone() }
         };
         // runs bound to the head ride its tracked box; the rest go to the lockup solver
-        let on_head = |r: &PlanRun| matches!(r.p.as_deref(), Some("arc-head" | "wrap"));
+        let on_head = |r: &PlanRun| matches!(r.p.as_deref(), Some("arc-head" | "wrap" | "orbit"));
         let mut solve_ix = Vec::new();
         let mut runs_in = Vec::new();
         for (i, r) in pb.runs.iter().enumerate() {
@@ -882,11 +1271,7 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
                 font: role_font(style, &role)?,
                 fallbacks: vec![],
                 scale: r.s.clamp(0.55, 3.2) * if breathe { 0.5 } else { 1.0 },
-                tracking: match role.as_str() {
-                    "display" | "sans-bold" => -0.045,
-                    "condensed" => -0.02,
-                    _ => -0.01,
-                },
+                tracking: tracking_of(&role),
                 line: r.l.unwrap_or(i),
                 z: r.z.unwrap_or(0.0),
             });
@@ -942,7 +1327,7 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
             // fx stack by z under the type: the background greys first, then the rim lights
             body.push_str(&format!("    fx \"{b}.mono\" kind=\"bw-grain\" amount=1.0 on=\"background\" z=0.05\n"));
             body.push_str(&format!("    fx \"{b}.rim\" kind=\"silhouette-glow\" amount=0.8 params=\"1 0.96 0.88 2.2 0.55 0.35\" z=0.1\n"));
-        } else if pb.arch == "impact-cut" {
+        } else if base(&pb.arch) == "impact-cut" {
             body.push_str(&format!("    fx \"{b}.bw\" kind=\"bw-grain\" amount=1 z=0.02\n"));
         }
         // the hero: the biggest front run set by the solver
@@ -960,14 +1345,19 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
             let at = ats[i];
             let until = if flash { ats.get(i + 1).copied().filter(|n| *n > at) } else { None };
             let words = r.w.split_whitespace().count();
-            let script = role == "script";
+            let script = role == "script" || role == "luxury-script";
             let finish = r.x.as_deref().or((Some(i) == hero && pb.marks.iter().any(|m| m == "brackets")).then_some("selection"));
-            let tracking = match role.as_str() {
-                "display" | "sans-bold" => -0.045,
-                "condensed" => -0.02,
-                _ => -0.01,
-            };
+            let tracking = tracking_of(&role);
             let mut kids: Vec<String> = Vec::new();
+            if r.p.as_deref() == Some("orbit") {
+                // the crown, as the behind hero measures it (the hairline and a little over)
+                let crown = match (hair, subject.head) {
+                    (Some(h), Some(f)) => h[3].min(f[3] + (f[3] - f[1]) * 0.12),
+                    (h, f) => h.or(f).map_or(0.3, |b| b[3]),
+                };
+                body.push_str(&orbit(b, id, r, &role, tint, at, hair.or(subject.head), crown, subject.face.map(|f| f[3]), &frame));
+                continue;
+            }
             let Some(o) = placed[i].as_ref() else {
                 // round the head (or, when the head sits too high for the crown, a free arc
                 // over it, inside the title-safe band)
@@ -991,7 +1381,7 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
                     )
                 };
                 let mut line = format!(
-                    "    text \"{id}\" role=\"{role}\" slot=\"{}\" {geo} per=\"word\" stagger=0.07 size={size:.4} tint=\"{tint}\" tracking={tracking:.3} z=0.300 shadow-blur=0.018 shadow-alpha=0.55 out=\"float\"",
+                    "    text \"{id}\" role=\"{role}\" slot=\"{}\" {geo} per=\"word\" stagger=0.07 size={size:.4} tint=\"{tint}\" tracking={tracking:.3} z=0.300 shadow-blur=0.018 shadow-alpha=0.55 out=\"fade-blur\"",
                     r.w.replace('"', "")
                 );
                 if let Some(g) = r.g.filter(|g| *g > 0.0) {
@@ -1052,10 +1442,9 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
                 line.push_str(&format!(" rotation={:.1}", o.rotation));
             }
             if glow > 0.0 {
-                line.push_str(&format!(" glow={glow:.2}"));
-                if tint != "ink" {
-                    line.push_str(&format!(" bloom-tint=\"{tint}\""));
-                }
+                // white type blooms warm (the references' hero: white, with a golden flare)
+                let bloom = if tint == "ink" { "gold" } else { tint };
+                line.push_str(&format!(" glow={glow:.2} bloom-tint=\"{bloom}\""));
             }
             if !behind {
                 line.push_str(" shadow-blur=0.016 shadow-alpha=0.55");
@@ -1065,8 +1454,23 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
             }
             match until {
                 Some(next) => line.push_str(&format!(" until=\"{b}+{}\"", secs(next))),
-                // everything held leaves before the cut
-                None if !flash => line.push_str(if behind { " out=\"rack-focus\"" } else { " out=\"float\"" }),
+                // everything held leaves before the cut, top line first: the hero blur-pops
+                // out, the rest fade through a defocus
+                None if !flash => {
+                    let exit = r.o.as_deref().unwrap_or(if behind {
+                        "rack-focus"
+                    } else if Some(i) == hero {
+                        "blur-pop"
+                    } else {
+                        "fade-blur"
+                    });
+                    let n = pb.runs.len();
+                    let leave = len - 0.06 * (n - 1 - i) as f64;
+                    if n > 1 && leave - at > 0.8 && leave < len {
+                        line.push_str(&format!(" until=\"{b}+{}\"", secs(leave)));
+                    }
+                    line.push_str(&format!(" out=\"{exit}\""));
+                }
                 None => {}
             }
             if behind {
@@ -1085,6 +1489,12 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
                 // under a redact bar the glow would bleed past it: hold it dark until the bar
                 // has slid off, then flare as the word is revealed
                 let reveal = at + 0.45 + redacted as f64 * 0.3 + 0.3;
+                // the word sets itself under the bar unseen (its entrance drops and blurs past
+                // the ink box) and shows the instant its bar starts to slide: nothing peeks
+                kids.push(format!(
+                    "animate prop=\"opacity\" from=0 to=1 curve=\"expo-out\" over=\"0.04s\" at=\"{b}+{}\"",
+                    secs(reveal - 0.3)
+                ));
                 if glow > 0.0 {
                     kids.push(format!(
                         "animate prop=\"glow\" from={:.2} to=0 curve=\"expo-out\" over=\"0.1s\" at=\"{b}+{}\"",
@@ -1119,14 +1529,23 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
             && let Some(o) = &placed[h]
         {
             let tint = pb.runs[h].c.as_deref().unwrap_or("ink");
-            let color = if ["accent", "gold", "blue"].contains(&tint) { tint } else { "gold" };
+            let color = if ["accent", "gold", "blue"].contains(&tint) { tint } else { "ink" };
             body.push_str(&marks(b, &pb.marks, o.ink, color, ats[h], &frame, frame_px));
         }
         // cards into the free column: the deck deals, peels out, and the big card slams in
         let deck_until = if pb.big { len * 0.5 } else { len };
         if pb.cards > 0 {
             let start = (len * 0.12).clamp(0.15, 0.5);
-            body.push_str(&deck(b, pb.cards, seed, side, &around, &frame, start, deck_until).0);
+            // the deck stays above any type standing in its column
+            let (edge, free, _) = column(side, &around, &frame);
+            let (c0, c1) = if edge < 0.0 { (edge, edge + free) } else { (edge - free, edge) };
+            let floor = placed
+                .iter()
+                .flatten()
+                .filter(|o| o.ink[0] < c1 && o.ink[2] > c0)
+                .map(|o| o.ink[3] + 0.025)
+                .fold(frame.bottom, f64::max);
+            body.push_str(&deck(b, pb.cards, seed, side, &around, &frame, floor, start, deck_until).0);
         }
         if pb.big {
             let at = if pb.cards > 0 { deck_until + 0.02 } else { (len * 0.3).clamp(0.3, 0.9) };
@@ -1173,7 +1592,8 @@ mod tests {
 
     #[test]
     fn every_archetype_moves_the_camera() {
-        for arch in ["hero-behind", "mixed-stack", "depth-3d", "word-flash", "impact-cut", "breathe", "detail-cutouts"] {
+        let bases = ["hero-behind", "mixed-stack", "depth-3d", "word-flash", "impact-cut", "breathe", "detail-cutouts"];
+        for arch in bases.into_iter().chain(RECIPES.iter().copied()) {
             let pb = PlanBeat {
                 beat: "b01".into(),
                 arch: arch.into(),
@@ -1192,6 +1612,20 @@ mod tests {
             let line = camera("b01", rig, Side::Left, None, None);
             assert!(!line.contains("follow"), "{arch}: {line}");
             assert!(line.contains("rig=\"push\"") || line.contains("pull") || line.contains("truck") || line.contains("tilt"), "{arch}: {line}");
+        }
+    }
+
+    #[test]
+    fn the_template_lists_every_recipe() {
+        // agents storyboard against the template's archetype list: every recipe a plan can name
+        // must be one of them, so a storyboard and a plan speak the same words
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../templates/moving-captions/style.cue")).unwrap();
+        let style = crate::templates::load_style(&src, "style.cue").unwrap();
+        let ids: Vec<String> = style.header.archetypes.iter().map(|a| a.id.to_string()).collect();
+        for r in RECIPES {
+            assert!(ids.iter().any(|i| i == r), "{r} missing from the template's archetypes");
+            // the paper card is cue-edit's own staging, not a template base
+            assert!(base(r) == "graphic-card" || ids.iter().any(|i| i == base(r)), "{r}'s base {} missing", base(r));
         }
     }
 

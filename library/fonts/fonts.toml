@@ -64,3 +64,17 @@ name = "Caveat"
 class = "script"
 files = { regular = "Caveat[wght].ttf" }
 scripts = ["Latin", "Cyrillic", "Common"]
+
+# The tall-display role (moving-captions): an ultra-tall compressed grotesque for hero words
+# set huge behind the speaker.
+[[family]]
+name = "League Gothic"
+class = "condensed"
+files = { regular = "LeagueGothic[wdth].ttf" }
+
+# The luxury-script role: a fine pointed-pen script for editorial sub-lines (Caveat stays the
+# casual hand-note script).
+[[family]]
+name = "Allura"
+class = "script"
+files = { regular = "Allura-Regular.ttf" }

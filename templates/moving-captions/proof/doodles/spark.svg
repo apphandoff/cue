@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <!-- a four-point spark with two short ticks: an editorial glint -->
+  <path d="M100 20 C104 78 122 96 180 100 C122 104 104 122 100 180 C96 122 78 104 20 100 C78 96 96 78 100 20 Z" fill="none" stroke="#fff" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M160 30 L172 18" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
+  <path d="M168 52 L186 48" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
+</svg>

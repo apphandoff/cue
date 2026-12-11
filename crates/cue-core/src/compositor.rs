@@ -250,6 +250,10 @@ struct Surf {
     radius: f64,
     border_w: f64,
     border: Option<[f32; 3]>,
+    /// The border is a specular glass rim (lit along the top edge, translucent), not card stock.
+    rim: bool,
+    /// A traveling diagonal light sweep across the type as it lands (strength, 0 = none).
+    sheen: f64,
     back: Option<[f32; 3]>,
     /// The texture holds premultiplied linear colour (a layer shader's output).
     lin: bool,
@@ -467,6 +471,8 @@ pub struct Engine {
     glue_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     images: HashMap<ContentHash, (Lease, u32, u32)>,
+    /// Images with every corner opaque: photo cards, drawn with rounded corners and a rim.
+    photo: std::collections::HashSet<ContentHash>,
     /// Template LUTs by content hash, and the identity bound when a template has none.
     luts: HashMap<ContentHash, GpuLut>,
     identity_lut: GpuLut,
@@ -1081,6 +1087,7 @@ impl Engine {
             glue_bgl,
             sampler,
             images: HashMap::new(),
+            photo: std::collections::HashSet::new(),
             luts: HashMap::new(),
             identity_lut,
             matte_refine,
@@ -1156,6 +1163,11 @@ impl Engine {
         }
         let f = load_png(Path::new(path))?;
         let (w, h) = (f.desc.w, f.desc.h);
+        // a photo (every corner opaque) is card stock; a cutout keeps its own silhouette
+        let corner = |x: u32, y: u32| f.data.get(((y * f.stride + x * 4) + 3) as usize).copied().unwrap_or(0);
+        if w > 2 && h > 2 && [corner(0, 0), corner(w - 1, 0), corner(0, h - 1), corner(w - 1, h - 1)].iter().all(|&a| a > 250) {
+            self.photo.insert(hash.clone());
+        }
         let lease = self.upload(&f, true);
         self.images.insert(hash.clone(), (lease, w, h));
         self.image_used.insert(hash.clone(), self.clock);
@@ -1626,6 +1638,12 @@ impl Engine {
                     back: n.surface.deform.map(|_| palette("stock").map_or([0.80, 0.77, 0.71], |c| [c.0[0], c.0[1], c.0[2]])),
                     blend: n.comp.blend.unwrap_or_default(),
                     glow_tint: n.comp.bloom_tint.map(|c| [c.0[0], c.0[1], c.0[2]]),
+                    // glowing type catches a specular sweep as it lands (it feeds the bloom)
+                    sheen: if matches!(n.kind, IrKind::Text { .. }) && (st.glow > 0.05 || n.comp.bloom_tint.is_some()) {
+                        1.0
+                    } else {
+                        0.0
+                    },
                     track: n.comp.matte.as_ref().map(|(id, m)| (id.to_string(), *m)),
                     matte_src: matte_srcs
                         .iter()
@@ -2010,6 +2028,7 @@ impl Engine {
                         shoulders,
                         radius: g.radius,
                         sweep: g.sweep,
+                        lean: g.lean,
                         line_h,
                         t: lt,
                         half: [aspect / 2.0, 0.5],
@@ -2185,16 +2204,24 @@ impl Engine {
                             let col = palette("accent-2").or_else(|| palette("accent")).map_or([61, 123, 242], |c| {
                                 srgb(c).map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8)
                             });
-                            let (stroke, handle) = (2.0 * s1080, 11.0 * s1080);
+                            // a razor hairline (1.8 px on a 1920-high frame) with tiny crisp handles
+                            let (stroke, handle) = (1.8 * s1080 * 1080.0 / 1920.0, 7.0 * s1080 * 1080.0 / 1920.0);
                             let sk = ContentHash::of(format!("selection|{wpx}|{hpx}|{col:?}|{stroke}|{handle}").as_bytes());
                             let reach = (handle / 2.0 + stroke).ceil();
                             let (sel_hash, _, _) =
                                 self.raster_cached(sk, move || raster::selection(wpx, hpx, stroke, handle, col).0);
                             let grow = 2.0 * reach / f64::from(h);
+                            // drawn on as the type lands: the frame closes in from a hair wide
+                            // and fades up, with a faint glow so the hairline reads on footage
+                            let e = ((base.surf.phase - 0.12) / 0.3).clamp(0.0, 1.0);
+                            let e = 1.0 - (1.0 - e).powi(3);
+                            let open = 1.0 + 0.08 * (1.0 - e);
                             draws.push(CardDraw {
                                 tex: Tex::Cached(sel_hash),
                                 center: [centre[0], centre[1], n.z + 0.002],
-                                size: [sw + grow, sh + grow],
+                                size: [(sw + grow) * open, (sh + grow) * open],
+                                opacity: base.opacity * e,
+                                glow: 0.6,
                                 premult: true,
                                 tint: None,
                                 light: None,
@@ -2351,7 +2378,28 @@ impl Engine {
                     let (iw, ih) = self.image(&image.hash, &image.path)?;
                     let s = st.size.unwrap_or(0.35) * st.scale;
                     let size = [s * f64::from(iw) / f64::from(ih), s];
-                    if matches!(shadow, cue_contracts::doc::values::Shadow::Auto) {
+                    let photo = self.photo.contains(&image.hash);
+                    if photo && matches!(shadow, cue_contracts::doc::values::Shadow::Auto) {
+                        // a photo card: a deep feathered drop shadow under rounded stock, offset
+                        // down-right as a soft key light throws it
+                        let mut sh = base.clone();
+                        sh.center = [st.pos[0] + 0.006, st.pos[1] - 0.014, n.z - 0.001];
+                        sh.size = [size[0] * 1.08, size[1] * 1.08];
+                        sh.shadow = true;
+                        sh.soft_rect = true;
+                        sh.blur = 0.0;
+                        sh.material = None;
+                        sh.tint = None;
+                        sh.light = None;
+                        sh.glow = 0.0;
+                        sh.premult = false;
+                        sh.order = (n.z - 0.001, format!("{}~shadow", n.id));
+                        sh.surf.radius = 0.0;
+                        sh.surf.border_w = 0.0;
+                        sh.surf.border = None;
+                        sh.surf.rim = false;
+                        draws.push(CardDraw { tex: Tex::Cached(image.hash.clone()), ..sh });
+                    } else if matches!(shadow, cue_contracts::doc::values::Shadow::Auto) {
                         // contact shadow: the alpha, offset along the light, softened (01 §5)
                         let dir = base.light.as_ref().map_or([0.0, -1.0], |l| {
                             let d = [l.aim[0] - l.pos[0], l.aim[1] - l.pos[1]];
@@ -2381,7 +2429,16 @@ impl Engine {
                             surf: base.surf.clone(),
                         });
                     }
-                    draws.push(CardDraw { tex: Tex::Cached(image.hash.clone()), size, ..base });
+                    let mut card = CardDraw { tex: Tex::Cached(image.hash.clone()), size, ..base };
+                    if photo {
+                        // rounded stock (an antialiased SDF corner) and a 1.5 px glass rim
+                        // (radius and rim width in frame heights: 7% of the card's height, 1.8 px)
+                        card.surf.radius = card.surf.radius.max(size[1] * 0.07);
+                        card.surf.border_w = 1.8 / f64::from(h);
+                        card.surf.border = Some([1.0, 1.0, 1.0]);
+                        card.surf.rim = true;
+                    }
+                    draws.push(card);
                 }
                 IrKind::Part { set, texture, z_in_set, .. } => {
                     let Some(f) = media.part_texture(set, texture) else {
@@ -4048,7 +4105,7 @@ fn card_uniform(
         (d.surf.border_w / card_h) as f32,
         if has_matte { 1.0 } else { 0.0 },
     ];
-    v[16] = d.surf.border.map_or([0.0; 4], |c| [c[0], c[1], c[2], 1.0]);
+    v[16] = d.surf.border.map_or([0.0; 4], |c| [c[0], c[1], c[2], if d.surf.rim { 2.0 } else { 1.0 }]);
     v[17] = d.surf.back.map_or([0.0; 4], |c| [c[0], c[1], c[2], 1.0]);
     let zoom = cam.plate[3] / (1.0 - cam.dolly).max(0.2);
     v[18] = [
@@ -4071,6 +4128,15 @@ fn card_uniform(
         0.0,
         if d.surf.blend == BlendMode::Overlay && !d.shadow { 1.0 } else { 0.0 },
     ];
+    // the sweep: a diagonal band crossing the whole frame from 0.2 s to 1.1 s into the node, in
+    // output pixels along x + 0.35·y, so every glyph of a word sees the same band
+    let sweep = (d.surf.phase - 0.2) / 0.9;
+    if d.surf.sheen > 0.0 && !d.surf.decor && (0.0..=1.0).contains(&sweep) {
+        let span = f64::from(w) + 0.35 * f64::from(h);
+        let half = f64::from(h) * 0.05;
+        v[22][1] = (d.surf.sheen * (1.0 - (2.0 * sweep - 1.0).powi(4))) as f32;
+        v[22][2] = (-half * 2.0 + sweep * (span + half * 4.0)) as f32;
+    }
     Some(CardU { clip, world, v })
 }
 

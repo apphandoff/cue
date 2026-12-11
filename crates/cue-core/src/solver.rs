@@ -167,11 +167,14 @@ fn deal(st: &mut NodeState, kind: ArrangeKind, i: u32, n: u32, spread: f64, p: f
             let target = [m * (c * 0.03 * spread * k - bow), -c * 0.105 * spread * k];
             let from = [target[0] - m * 0.32 * k, target[1] + 0.42 * k];
             let q = 1.0 - p;
-            st.pos[0] += target[0] + (from[0] - target[0]) * q;
-            st.pos[1] += target[1] + (from[1] - target[1]) * q;
+            // the flight bows outward on a curve (a quadratic Bezier through a control point
+            // past the outside edge), never a straight slide
+            let bend = (std::f64::consts::PI * q).sin();
+            st.pos[0] += target[0] + (from[0] - target[0]) * q - m * 0.10 * k * bend;
+            st.pos[1] += target[1] + (from[1] - target[1]) * q + 0.03 * k * bend;
             st.rotation += m * (c * 3.5 + 28.0 * q);
             st.spin += m * 16.0 * spread.min(1.5) * (0.4 + 0.6 * q);
-            st.tilt += 8.0 * q;
+            st.tilt += 22.0 * q;
             st.opacity *= (raw * 4.0).clamp(0.0, 1.0);
         }
         ArrangeKind::Tumble => {

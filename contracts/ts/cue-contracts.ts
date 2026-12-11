@@ -1362,6 +1362,11 @@ export type Glyphs = {
 	radius?: number | null,
 	/**  Arc sweep in degrees. */
 	sweep?: number | null,
+	/**
+	 *  Orbit lean in degrees: how far above the ring's plane it is seen (a low lean flattens the
+	 *  ring so it fits a thin band of headroom).
+	 */
+	lean?: number | null,
 	finish?: GlyphFinish | null,
 };
 

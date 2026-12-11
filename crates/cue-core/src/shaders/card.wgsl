@@ -361,8 +361,15 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     } else if (card.p0.z >= 1.5) {
         rgb = select(c.rgb / max(c.a, 1e-5), vec3(0.0), c.a <= 0.0);
     }
-    // a frame's border is opaque card stock over the picture
-    if (card.border.w > 0.5 && fr.y > 0.0) {
+    // a frame's border is opaque card stock over the picture; a glass rim (border.w 2) is a
+    // specular edge, brightest along the top-left where the key light rakes it, over a faint
+    // gloss falling down the card
+    if (card.border.w > 1.5) {
+        let key = clamp(1.15 - 0.9 * in.luv.y - 0.35 * in.luv.x, 0.25, 1.15);
+        rgb = rgb * (1.0 + 0.10 * clamp(0.6 - in.luv.y, 0.0, 1.0));
+        rgb = mix(rgb, card.border.rgb * (0.7 + 1.1 * key), fr.y * (0.55 + 0.4 * key));
+        a = max(a, fr.y * fr.x * card.p0.x * mk.x * 0.9);
+    } else if (card.border.w > 0.5 && fr.y > 0.0) {
         rgb = mix(rgb, card.border.rgb, fr.y);
         a = max(a, fr.y * fr.x * card.p0.x * mk.x);
     }
@@ -419,6 +426,14 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     }
     if (card.tint.w > 0.5) {
         rgb = card.tint.rgb * dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+    }
+    // sheen: a soft diagonal band of specular light crossing the type as it lands, above
+    // white so the bloom pyramid catches it, over a gentle top-lit vertical gradient
+    if (card.track.y > 0.0) {
+        let dd = (in.pos.x + 0.35 * in.pos.y - card.track.z) / max(card.misc.y * 0.05, 1.0);
+        rgb = rgb * (1.04 - 0.10 * clamp(in.luv.y, 0.0, 1.0));
+        let band = exp(-dd * dd * 2.2) * card.track.y;
+        rgb = rgb + vec3(1.0, 0.96, 0.88) * band * 1.6 * (0.35 + max(dot(rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0));
     }
     // glow: HDR emission above white, so the bloom picks it up; tinted when asked
     if (card.glowtint.w > 0.5) {
