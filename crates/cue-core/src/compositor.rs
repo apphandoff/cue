@@ -218,6 +218,9 @@ struct CardDraw {
     vel: [[f64; 2]; 4],
     premult: bool,
     shadow: bool,
+    /// A shadow pass drawn as a feathered rectangle (a borderless crop's drop shadow): the quad
+    /// is grown by the feather and the alpha falls off to its edge, instead of the card's alpha.
+    soft_rect: bool,
     tint: Option<Rgba>,
     material: Option<Material>,
     light: Option<LightPreset>,
@@ -1579,6 +1582,7 @@ impl Engine {
                 vel: [[0.0; 2]; 4],
                 premult: false,
                 shadow: false,
+                soft_rect: false,
                 tint: n.tint,
                 material: mat,
                 light: beat_light.clone(),
@@ -2281,6 +2285,7 @@ impl Engine {
                             center: [st.pos[0] + dir[0] * 0.012, st.pos[1] + dir[1] * 0.012, n.z - 0.001],
                             size,
                             shadow: true,
+                            soft_rect: false,
                             blur: 0.2,
                             vel: [[0.0; 2]; 4],
                             order: (n.z - 0.001, format!("{}~shadow", n.id)),
@@ -2389,13 +2394,17 @@ impl Engine {
                             .then(|| border.or_else(|| palette("paper")).map_or([0.95, 0.94, 0.91], |c| [c.0[0], c.0[1], c.0[2]])),
                         ..base.surf.clone()
                     };
-                    // a framed picture lifts off the frame: a soft drop shadow under it
+                    // a framed picture lifts off the frame: a soft drop shadow under it; a
+                    // borderless crop gets a wide feathered one, so it floats without an outline
+                    let raw = *radius <= 0.0 && *border_width <= 0.0;
+                    let feather = if raw { hgt * 0.16 } else { 0.0 };
                     draws.push(CardDraw {
                         tex: Tex::Temp(fi),
-                        center: [st.pos[0] + 0.004, st.pos[1] - 0.008, n.z - 0.001],
-                        size,
+                        center: [st.pos[0] + if raw { 0.006 } else { 0.004 }, st.pos[1] - if raw { 0.014 } else { 0.008 }, n.z - 0.001],
+                        size: [size[0] + 2.0 * feather, size[1] + 2.0 * feather],
                         shadow: true,
-                        blur: 0.45,
+                        soft_rect: raw,
+                        blur: if raw { 0.0 } else { 0.45 },
                         order: (n.z - 0.001, format!("{}~shadow", n.id)),
                         material: None,
                         tint: None,
@@ -3597,6 +3606,7 @@ fn footage_card(tex: Tex, zoom: f64, roll: f64, material: Option<Material>, z: f
         vel: [[0.0; 2]; 4],
         premult: false,
         shadow: false,
+        soft_rect: false,
         tint: None,
         material,
         light: None,
@@ -3796,6 +3806,7 @@ fn velocity(
             vel: [[0.0; 2]; 4],
             premult: d.premult,
             shadow: d.shadow,
+            soft_rect: d.soft_rect,
             tint: None,
             material: None,
             light: None,
@@ -3860,7 +3871,16 @@ fn card_uniform(d: &CardDraw, cam: &CameraState, aspect: f64, w: u32, h: u32, ha
     } else {
         0.0
     };
-    v[1] = [d.opacity as f32, radius as f32, input, if d.shadow { 1.0 } else { 0.0 }];
+    v[1] = [
+        d.opacity as f32,
+        radius as f32,
+        input,
+        match (d.shadow, d.soft_rect) {
+            (true, true) => 2.0,
+            (true, false) => 1.0,
+            _ => 0.0,
+        },
+    ];
     v[2] = match d.tint {
         Some(Rgba(c)) => [c[0], c[1], c[2], 1.0],
         None => [0.0; 4],
@@ -4085,6 +4105,7 @@ mod tests {
             vel: [[0.0; 2]; 4],
             premult: true,
             shadow: false,
+            soft_rect: false,
             tint: None,
             material: None,
             light: None,

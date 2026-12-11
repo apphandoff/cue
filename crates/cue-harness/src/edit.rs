@@ -105,6 +105,8 @@ pub struct BeatReport {
     pub out_of_frame: usize,
     /// Runs whose `at` word was not found in the beat (entered at the beat's start).
     pub unmatched: Vec<String>,
+    /// The face box the solver avoided (scene units), rounded.
+    pub face: Option<[f64; 4]>,
 }
 
 impl Report {
@@ -174,18 +176,19 @@ fn mode_of(arch: &str) -> Mode {
         "hero-behind" => Mode::BehindHero,
         "depth-3d" | "3d-depth" => Mode::DepthCluster,
         "word-flash" => Mode::WordFlash,
-        "detail-cutouts" => Mode::AroundSubject,
         _ => Mode::MixedStack,
     }
 }
 
 /// Where the speaker's face and head land on the output frame over a beat (union of samples),
 /// with the beat's camera framing applied.
-fn subject_in(solver: &Solver<'_>, b: &cue_doc::ir::IrBeat, tracks: &dyn Tracks, aspect: f64) -> Subject {
+fn subject_in(solver: &Solver<'_>, b: &cue_doc::ir::IrBeat, tracks: &dyn Tracks, aspect: f64, from_secs: f64) -> Subject {
     let rect = |anchor: &str| -> Option<[f64; 4]> {
         let mut acc: Option<[f64; 4]> = None;
-        for k in 0..=6 {
-            let t = Ticks(b.span.start.0 + (b.span.end.0 - b.span.start.0) * k / 6);
+        let len = b.span.end.0 - b.span.start.0;
+        let skip = (Ticks::from_secs_f64(from_secs).0.max(0)).min(len);
+        for k in 0..=8 {
+            let t = Ticks(b.span.start.0 + skip + (len - skip) * k / 8);
             let src = b.src.start + (t - b.span.start);
             let Some(r) = tracks.rect(anchor, src) else { continue };
             let plate = solver.plate(b, t, tracks);
@@ -197,7 +200,24 @@ fn subject_in(solver: &Solver<'_>, b: &cue_doc::ir::IrBeat, tracks: &dyn Tracks,
         // a margin for drift and the matte's soft edge
         acc.map(|a| [a[0] - 0.015, a[1] - 0.015, a[2] + 0.015, a[3] + 0.015])
     };
-    Subject { face: rect("subject.face"), head: rect("subject.head"), body: rect("subject.silhouette") }
+    // the face type must never cover: the features, brows to lips and cheek to cheek (the
+    // detector's face box runs from the hairline to under the chin; type may cross the chin and
+    // the hair, as the references do, never the eyes or the mouth)
+    let features = match (rect("subject.eyes"), rect("subject.mouth")) {
+        (Some(e), Some(m)) => {
+            let u = [e[0].min(m[0]), e[1].min(m[1]), e[2].max(m[2]), e[3].max(m[3])];
+            let w = u[2] - u[0];
+            Some([u[0] - w * 0.12, u[1] - 0.02, u[2] + w * 0.12, u[3] + 0.045])
+        }
+        _ => None,
+    };
+    let face = rect("subject.face");
+    let features = match (features, face) {
+        // keep inside the detector's box
+        (Some(f), Some(b)) => Some([f[0].max(b[0]), f[1].max(b[1]), f[2].min(b[2]), f[3].min(b[3])]),
+        (f, b) => f.or(b),
+    };
+    Subject { face: features, head: face, body: rect("subject.silhouette") }
 }
 
 /// The camera every beat runs: an operator following the face (late, part way), breathing.
@@ -247,31 +267,6 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
         let Some(irb) = ir0.beats.iter().find(|x| x.id.as_str() == pb.beat) else {
             return Err(format!("{} fell out of the cut", pb.beat));
         };
-        let subject = subject_in(&solver, irb, smoke.tracks(), aspect);
-        let mode = mode_of(&pb.arch);
-        let b = pb.beat.as_str();
-        let mut runs_in = Vec::with_capacity(pb.runs.len());
-        for (i, r) in pb.runs.iter().enumerate() {
-            let role = if pb.arch == "breathe" && r.r == "display" { "sans-bold" } else { r.r.as_str() };
-            runs_in.push(RunIn {
-                text: r.w.clone(),
-                font: role_font(style, role)?,
-                fallbacks: vec![],
-                scale: r.s.clamp(0.55, 3.2) * if pb.arch == "breathe" { 0.5 } else { 1.0 },
-                tracking: match role {
-                    "display" | "sans-bold" => -0.045,
-                    "condensed" => -0.02,
-                    _ => -0.01,
-                },
-                line: r.l.unwrap_or(i),
-                z: r.z.unwrap_or(0.0),
-            });
-        }
-        let solved = if runs_in.is_empty() {
-            None
-        } else {
-            Some(lockup::solve(fonts, &runs_in, mode, &subject, &frame).map_err(|e| format!("{b}: {e}"))?)
-        };
         // entrance times: each run on its spoken word, in order through the beat
         let mut cursor = 0usize;
         let mut ats = Vec::with_capacity(pb.runs.len());
@@ -291,11 +286,39 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
             };
             ats.push(t);
         }
+        // the face only has to stay clear while type is up: from the first entrance on
+        let from = ats.iter().copied().fold(f64::INFINITY, f64::min);
+        let subject = subject_in(&solver, irb, smoke.tracks(), aspect, if from.is_finite() { from } else { 0.0 });
+        let mode = mode_of(&pb.arch);
+        let b = pb.beat.as_str();
+        let mut runs_in = Vec::with_capacity(pb.runs.len());
+        for (i, r) in pb.runs.iter().enumerate() {
+            let role = if pb.arch == "breathe" && r.r == "display" { "sans-bold" } else { r.r.as_str() };
+            runs_in.push(RunIn {
+                text: r.w.clone(),
+                font: role_font(style, role)?,
+                fallbacks: vec![],
+                scale: r.s.clamp(0.55, 3.2) * if pb.arch == "breathe" { 0.5 } else { 1.0 },
+                tracking: match role {
+                    "display" | "sans-bold" => -0.045,
+                    "condensed" => -0.02,
+                    _ => -0.01,
+                },
+                line: r.l.unwrap_or(i),
+                z: r.z.unwrap_or(0.0),
+            });
+        }
+        let face_box = subject.face.or(subject.head);
+        let solved = if runs_in.is_empty() {
+            None
+        } else {
+            Some(lockup::solve(fonts, &runs_in, mode, &subject, &frame).map_err(|e| format!("{b}: {e}"))?)
+        };
         body.push_str(&format!("\nbeat \"{b}\" archetype=\"{}\" {{\n", pb.arch));
         let focus_id = (pb.arch == "depth-3d").then(|| format!("{b}.w1"));
         body.push_str(&camera(b, &pb.arch, focus_id.as_deref()));
-        let behind = mode == Mode::BehindHero;
-        if behind {
+        let any_behind = solved.as_ref().is_some_and(|s| s.runs.iter().any(|o| o.behind));
+        if any_behind {
             body.push_str(&format!("    matte \"{b}.subject\" of=\"clip.person\" z=0\n"));
         }
         if pb.arch == "impact-cut" {
@@ -305,6 +328,7 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
             for (i, (r, o)) in pb.runs.iter().zip(&s.runs).enumerate() {
                 let role = &runs_in[i];
                 let role_name = if pb.arch == "breathe" && r.r == "display" { "sans-bold" } else { r.r.as_str() };
+                let behind = o.behind;
                 let tint = r.c.as_deref().unwrap_or("ink");
                 let enter = r.e.as_deref().unwrap_or("blur-pop");
                 let glow = r.g.unwrap_or(if behind { 0.9 } else { 0.0 });
@@ -316,7 +340,13 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
                     o.size,
                     o.offset[0],
                     o.offset[1],
-                    if o.z == 0.0 { 0.05 + 0.001 * i as f64 } else { o.z },
+                    match (behind, o.z == 0.0) {
+                        // behind the subject's matte (z 0): the type has to sit deeper than it
+                        (true, true) => -0.05 - 0.001 * i as f64,
+                        (true, false) => o.z.min(-0.02),
+                        (false, true) => 0.05 + 0.001 * i as f64,
+                        (false, false) => if any_behind { o.z.max(0.02) } else { o.z },
+                    },
                     role.tracking,
                 );
                 if o.rotation != 0.0 {
@@ -365,6 +395,7 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
             face_hits: solved.as_ref().map_or(0, |s| s.face_hits.len()),
             out_of_frame: solved.as_ref().map_or(0, |s| s.out_of_frame.len()),
             unmatched,
+            face: face_box.map(|f| f.map(|v| (v * 1000.0).round() / 1000.0)),
         });
     }
     Ok((format!("{header}{body}"), report))
@@ -374,17 +405,24 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
 /// shadow (the view's own) and a slow float.
 fn cutouts(b: &str, cut: &[String], subject: &Subject, frame: &Frame) -> String {
     let f = subject.face.unwrap_or([-0.1, 0.0, 0.1, 0.25]);
+    let cy = (f[1] + f[3]) / 2.0;
     let mut s = String::new();
     for (i, c) in cut.iter().enumerate() {
+        // live crops pinned to the frame edges at eye and mouth height, overlapping the face's
+        // edge a little, like prints laid on the shot; each its own depth, drifting
         let left = i % 2 == 0;
-        let room = if left { f[0] + frame.aspect / 2.0 } else { frame.aspect / 2.0 - f[2] };
-        let h = (room * 0.9).clamp(0.10, 0.20);
-        let x = if left { -frame.aspect / 2.0 + frame.side + h * 0.6 } else { frame.aspect / 2.0 - frame.side - h * 0.6 };
-        let y = f[1] - 0.06 - (i / 2) as f64 * (h + 0.03);
+        let h = 0.105;
+        let w = h * 1.9;
+        let x = if left { -frame.aspect / 2.0 + frame.side + w / 2.0 } else { frame.aspect / 2.0 - frame.side - w / 2.0 };
+        let y = match c.as_str() {
+            "mouth" => cy - 0.09,
+            "eye.l" | "eye.r" | "eyes" => cy + 0.10,
+            _ => cy - (i as f64) * 0.13,
+        };
         let zoom = match c.as_str() {
-            "eye.l" | "eye.r" => 3.2,
-            "eyes" => 2.0,
-            "mouth" => 2.4,
+            "eye.l" | "eye.r" => 2.6,
+            "eyes" => 1.6,
+            "mouth" => 2.2,
             "face" => 1.2,
             _ => 1.8,
         };

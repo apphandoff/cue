@@ -341,6 +341,15 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         a = a * g;
     }
     // shadow pass: the card's alpha, dark, projected along the light (01 §5)
+    if (card.p0.w > 1.5) {
+        // a feathered rectangle: full inside, falling to nothing at the grown quad's edge
+        let asp = card.frame.y;
+        let q = abs((in.luv - 0.5) * vec2(asp, 1.0)) - vec2(0.5 * asp, 0.5);
+        let sd = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0);
+        let f = 0.12;
+        let soft = 1.0 - smoothstep(-2.0 * f, 0.0, sd);
+        return vec4(0.0, 0.0, 0.0, soft * soft * card.p0.x * mk.x * 0.62);
+    }
     if (card.p0.w > 0.5) {
         return vec4(0.0, 0.0, 0.0, a * 0.55);
     }

@@ -91,7 +91,7 @@ impl Frame {
     #[must_use]
     pub fn reels(aspect: f64) -> Frame {
         if aspect < 1.0 {
-            Frame { aspect, side: 0.035, top: 0.40, bottom: -0.30 }
+            Frame { aspect, side: 0.035, top: 0.43, bottom: -0.36 }
         } else {
             Frame { aspect, side: 0.06, top: 0.40, bottom: -0.36 }
         }
@@ -233,7 +233,7 @@ pub fn solve(lib: &FontLibrary, runs: &[RunIn], mode: Mode, subject: &Subject, f
             let line_h = |l: usize| -> f64 {
                 (0..runs.len()).filter(|&i| runs[i].line == l).map(|i| em(i).1 * runs[i].scale).fold(0.0, f64::max)
             };
-            let behind = mode == Mode::BehindHero;
+            let mut behind = mode == Mode::BehindHero;
             let widest = (0..lines).map(line_w).fold(0.0, f64::max).max(1e-6);
             // stack spacing: a tight gap, a share of the smaller neighbour's cap height
             let gap_k = if behind { 0.10 } else { 0.14 };
@@ -246,9 +246,9 @@ pub fn solve(lib: &FontLibrary, runs: &[RunIn], mode: Mode, subject: &Subject, f
             let mut base = target_w / widest;
             // where the block may go: behind the head, or the larger free band above/below the face
             let (band_top, band_bot, centre_y) = if behind {
+                // the crown: the face box's top (the head track runs tall over the hair)
                 let h = head.unwrap_or([-0.1, 0.0, 0.1, 0.3]);
-                let cy = (h[1] + h[3]) / 2.0 + (h[3] - h[1]) * 0.25;
-                (frame.top + 0.08, frame.bottom, cy)
+                (frame.top + 0.04, frame.bottom, h[3])
             } else {
                 match face {
                     Some(f) => {
@@ -263,14 +263,35 @@ pub fn solve(lib: &FontLibrary, runs: &[RunIn], mode: Mode, subject: &Subject, f
                     None => (frame.top, frame.bottom, f64::NAN),
                 }
             };
+            let (mut band_top, mut band_bot, mut centre_y) = (band_top, band_bot, centre_y);
+            // a tight shot leaves no room in front: the stack goes behind the head instead, set
+            // big above it and sinking behind the crown, the way an editor would lock it up
+            if !behind && band_top - band_bot < 0.10 && head.is_some() {
+                behind = true;
+                let h = head.unwrap_or([-0.1, 0.0, 0.1, 0.3]);
+                (band_top, band_bot, centre_y) = (frame.top + 0.04, frame.bottom, h[3]);
+            }
             let avail = (band_top - band_bot).max(0.05);
             if total_h(base) > avail {
                 base *= avail / total_h(base);
             }
+            // a behind stack: only the last line may sink behind the crown, by under half its
+            // height, so every word stays readable; the rest stands in the band above the head
+            let stack_behind = behind && lines > 1;
+            if stack_behind {
+                let room = (band_top - centre_y).max(0.04);
+                let need = total_h(base) - 0.45 * line_h(lines - 1) * base;
+                if need > room {
+                    base *= room / need;
+                }
+            }
             let th = total_h(base);
             // front stacks hug the face side of their band; the hero centres on the head
-            let top = if behind {
-                (centre_y + th / 2.0).min(band_top)
+            let top = if stack_behind {
+                centre_y + th - 0.45 * line_h(lines - 1) * base
+            } else if behind {
+                // the block's lower third sinks behind the crown; the rest stands clear above it
+                (centre_y + th * 0.58).min(band_top).max(centre_y + th * 0.4)
             } else if band_top < 0.2 && face.is_some_and(|f| band_top <= f[1]) {
                 band_top
             } else {
@@ -321,23 +342,23 @@ pub fn solve(lib: &FontLibrary, runs: &[RunIn], mode: Mode, subject: &Subject, f
             }
         }
         Mode::DepthCluster => {
-            let f = face.unwrap_or([-0.08, 0.02, 0.08, 0.22]);
-            // slots: above the head, beside the face, across the chest, low
-            let slots = [
-                ([0.0, f[3] + 0.09], 0.92, -0.30),
-                ([0.0, f[1] - 0.10], 0.94, 0.20),
-                ([0.0, f[1] - 0.24], 0.80, -0.10),
-                ([0.0, f[3] + 0.20], 0.70, -0.35),
-                ([0.0, f[1] - 0.36], 0.70, 0.25),
-            ];
-            for (i, r) in runs.iter().enumerate() {
-                let (c, wk, z) = slots[i % slots.len()];
-                let (ew, eh) = em(i);
-                let s = (frame.width() * wk / ew).min(0.20 * r.scale / eh.max(1e-6) * 0.6).max(0.02);
-                let z = if r.z == 0.0 { z } else { r.z };
-                let mut c = c;
-                c[1] = c[1].clamp(frame.bottom + eh * s / 2.0, frame.top - eh * s / 2.0);
-                out.push(put(i, s, c, 0.0, z, false));
+            // the stack's layout, then each line pushed to its own depth and stepped sideways, so
+            // the camera's parallax and the lens's focus pull the cluster apart in Z
+            let flat = solve(lib, runs, Mode::MixedStack, subject, frame)?;
+            let depths = [0.20, -0.30, 0.05, -0.15, 0.30];
+            let steps = [-0.05, 0.06, -0.02, 0.04, -0.06];
+            for (i, mut o) in flat.runs.into_iter().enumerate() {
+                let z = if runs[i].z == 0.0 { depths[i % depths.len()] } else { runs[i].z };
+                let half = (o.ink[2] - o.ink[0]) / 2.0;
+                let room = (frame.x1() - half).max(0.0);
+                let cx = (o.ink[0] + o.ink[2]) / 2.0;
+                let nx = (cx + steps[i % steps.len()] * frame.aspect).clamp(-room, room);
+                let dx = nx - cx;
+                o.offset[0] += dx;
+                o.ink[0] += dx;
+                o.ink[2] += dx;
+                o.z = z;
+                out.push(o);
             }
         }
         Mode::EdgeWrap => {
