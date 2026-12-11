@@ -322,7 +322,7 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
             body.push_str(&format!("    matte \"{b}.subject\" of=\"clip.person\" z=0\n"));
         }
         if pb.arch == "impact-cut" {
-            body.push_str(&format!("    fx \"{b}.bw\" kind=\"bw-grain\" amount=1 z=0.5\n"));
+            body.push_str(&format!("    fx \"{b}.bw\" kind=\"bw-grain\" amount=1 z=0.02\n"));
         }
         if let Some(s) = &solved {
             for (i, (r, o)) in pb.runs.iter().zip(&s.runs).enumerate() {

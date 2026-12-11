@@ -291,7 +291,7 @@ pub fn solve(lib: &FontLibrary, runs: &[RunIn], mode: Mode, subject: &Subject, f
                 centre_y + th - 0.45 * line_h(lines - 1) * base
             } else if behind {
                 // the block's lower third sinks behind the crown; the rest stands clear above it
-                (centre_y + th * 0.58).min(band_top).max(centre_y + th * 0.4)
+                (centre_y + th * 0.72).min(band_top).max(centre_y + th * 0.5)
             } else if band_top < 0.2 && face.is_some_and(|f| band_top <= f[1]) {
                 band_top
             } else {
