@@ -388,7 +388,7 @@ fn open_video_encoder(
     init();
     let names: &[&str] = match s.codec {
         VideoCodec::H264 => &H264_ENCODERS,
-        VideoCodec::Hevc => &["hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_mf"],
+        VideoCodec::Hevc => &["hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_mf", "libx265"],
         VideoCodec::ProRes => &["prores_ks"],
         VideoCodec::Av1 => &["av1_nvenc", "av1_qsv", "av1_amf"],
     };
@@ -446,11 +446,20 @@ fn open_video_encoder(
         if s.closed_gop {
             opts.set("forced-idr", "1");
         }
+        let software = name.starts_with("lib");
+        if software {
+            // x264/x265: a fast preset (CUE_X264_PRESET overrides); constant QP keeps the GOP
+            // splice guarantee above
+            opts.set("preset", &std::env::var("CUE_X264_PRESET").unwrap_or_else(|_| "veryfast".into()));
+            if let RateControl::Cq { q } = s.rate {
+                opts.set("qp", &q.to_string());
+            }
+        }
         if s.low_latency {
             // no reordering, no lookahead: a packet per frame, as soon as it is encoded
             opts.set("delay", "0");
             opts.set("zerolatency", "1");
-            opts.set("tune", "ull");
+            opts.set("tune", if software { "zerolatency" } else { "ull" });
             opts.set("rc-lookahead", "0");
         }
         match enc.open_as_with(codec, opts) {
@@ -464,8 +473,9 @@ fn open_video_encoder(
     opened.map(|(v, b, c)| (v, b, c, vtb)).ok_or_else(|| MediaError::Encode(format!("no encoder opened ({last_err})")))
 }
 
-/// The hardware encoders tried in order, then the MediaFoundation fallback.
-pub const H264_ENCODERS: [&str; 4] = ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf"];
+/// The hardware encoders tried in order, then the MediaFoundation fallback, then libx264 (the
+/// software encoder of a Linux box with no hardware encoder: a cloud runner, Lavapipe).
+pub const H264_ENCODERS: [&str; 5] = ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"];
 
 /// An MP4 writer with a hardware H.264/HEVC encoder and AAC audio.
 pub struct Mp4Writer {
@@ -1007,8 +1017,8 @@ impl PacketEncoder {
 pub fn working_encoders() -> Vec<(VideoCodec, &'static str)> {
     let mut out = Vec::new();
     for (codec, names) in [
-        (VideoCodec::H264, &["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf"][..]),
-        (VideoCodec::Hevc, &["hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_mf"][..]),
+        (VideoCodec::H264, &H264_ENCODERS[..]),
+        (VideoCodec::Hevc, &["hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_mf", "libx265"][..]),
         (VideoCodec::Av1, &["av1_nvenc", "av1_qsv", "av1_amf"][..]),
     ] {
         for name in names {
