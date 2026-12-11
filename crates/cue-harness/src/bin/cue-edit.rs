@@ -7,6 +7,9 @@
 //! cue-edit sheet-motion <clip> <plan.json> <out.jpg> [height]   every beat as a row of 5 frames
 //! cue-edit strip-kdl <clip> <scene.kdl> <out.jpg> <height> <beat:secs,...>   a hand-written scene
 //! cue-edit export  <clip> <plan.json> <out.mp4>            1080x1920 H.264 with the source audio
+//! cue-edit export-kdl <clip> <scene.kdl> <out.mp4>         a hand-written scene, exported
+//! cue-edit sheet-kdl  <clip> <scene.kdl> <out.jpg> [height] [step] [cols]   a frame every `step`
+//!                                                          seconds (default 0.25) in a grid
 //! ```
 //!
 //! The index root is `CUE_INDEX_DIR`, the library `CUE_LIBRARY` (default `library`), the
@@ -182,6 +185,51 @@ fn main() {
             smoke.export(&ir, Path::new(&a[3])).unwrap_or_else(|e| die(format!("export: {e}")));
             eprintln!("cue-edit: exported {} in {:.1}s", a[3], t0.elapsed().as_secs_f64());
         }
-        _ => die("usage: cue-edit sheet|compile|strip|strip-kdl|sheet-motion|export ..."),
+        "export-kdl" => {
+            need(4);
+            let mut smoke = open(Path::new(&a[1]));
+            let src = std::fs::read_to_string(&a[2]).unwrap_or_else(|e| die(format!("{}: {e}", a[2])));
+            let ir = smoke.compile_scene(&src).unwrap_or_else(|e| die(e));
+            let t0 = Instant::now();
+            smoke.export(&ir, Path::new(&a[3])).unwrap_or_else(|e| die(format!("export: {e}")));
+            eprintln!("cue-edit: exported {} in {:.1}s", a[3], t0.elapsed().as_secs_f64());
+        }
+        "sheet-kdl" => {
+            // the whole timeline sampled every `step` seconds: what a reviewer scrubs through
+            need(4);
+            let mut smoke = open(Path::new(&a[1]));
+            let src = std::fs::read_to_string(&a[2]).unwrap_or_else(|e| die(format!("{}: {e}", a[2])));
+            let ir = smoke.compile_scene(&src).unwrap_or_else(|e| die(e));
+            let height = a.get(4).and_then(|h| h.parse().ok()).unwrap_or(320u32);
+            let step: f64 = a.get(5).and_then(|h| h.parse().ok()).unwrap_or(0.25);
+            let cols: usize = a.get(6).and_then(|h| h.parse().ok()).unwrap_or(12);
+            let sec = |t: cue_contracts::time::Ticks| t.as_secs_f64();
+            let end = ir.beats.last().map_or(0.0, |b| sec(b.span.end));
+            let mut frames: Vec<(String, f64)> = Vec::new();
+            let mut t = 0.0;
+            while t < end - 1e-6 {
+                if let Some(b) = ir.beats.iter().find(|b| sec(b.span.start) <= t + 1e-9 && t < sec(b.span.end)) {
+                    frames.push((b.id.as_str().to_owned(), t - sec(b.span.start)));
+                }
+                t += step;
+            }
+            let t0 = Instant::now();
+            let mut rows = Vec::new();
+            for chunk in frames.chunks(cols.max(1)) {
+                rows.push(smoke.strip(&ir, chunk, height).unwrap_or_else(|e| die(e)));
+            }
+            let w = rows.iter().map(image::RgbaImage::width).max().unwrap_or(1);
+            let gap = 4u32;
+            let h = rows.iter().map(|r| r.height() + gap).sum::<u32>();
+            let mut out = image::RgbaImage::from_pixel(w, h.max(1), image::Rgba([12, 12, 14, 255]));
+            let mut y = 0i64;
+            for r in &rows {
+                image::imageops::overlay(&mut out, r, 0, y);
+                y += i64::from(r.height() + gap);
+            }
+            save_jpg(&out, &a[3]);
+            eprintln!("cue-edit: {} frames every {step}s in {:.1}s", frames.len(), t0.elapsed().as_secs_f64());
+        }
+        _ => die("usage: cue-edit sheet|compile|strip|strip-kdl|sheet-motion|sheet-kdl|export|export-kdl ..."),
     }
 }

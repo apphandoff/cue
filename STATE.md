@@ -1,5 +1,5 @@
 # STATE
-updated: 2026-12-11 · by: Claude (branch duet/moving-captions) · commit: see `git log -1`
+updated: 2026-12-11 · by: Claude (branch main) · commit: see `git log -1`
 
 ## phase board
 | phase | status | acceptance | last result |
@@ -16,7 +16,17 @@ updated: 2026-12-11 · by: Claude (branch duet/moving-captions) · commit: see `
 - Built: HDR bloom pyramid + blend modes + track mattes; mixed-run typography, tracking, soft shadows, blur-pop, expo curves; lockup solver (`cue-core/src/lockup.rs`); camera speed-ramps, zoom-blur / whip / bloom-flash, raw live crops; `@moving-captions` template; `cue-edit` harness (sheet → plan → compile → strip / sheet-motion / export).
 - Proof on Linux Lavapipe (no GPU): `target/portfolio-proof/reel-1.mp4` (17.5 s) and `reel-2.mp4` (22.3 s), real speech, plans 33 / 41 lines (≈ 510 / 630 tokens); regression renders on `clip (1)` portrait and `clip (2)` landscape. Every beat compiled with 0 collisions, 0 face hits, 0 out of frame.
 - Plans: `templates/moving-captions/proof/`.
-- Open: ramp keeps the authored audio span; glyph-engine text path lacks the new shadow/tracking; real-clip integration suites (arthur, canvas, verbs) still to run on the GPU machine.
+- Open: ramp keeps the authored audio span; real-clip integration suites (arthur, canvas, verbs) still to run on the GPU machine.
+
+## Moving captions proof v2 (on `main`, 2026-12-11)
+- Squish fix: the earlier landscape renders (`regression-clip2-landscape.mp4`, reel-2 frames from 16:9 sources) were horizontally squished, because the engine mapped source uv with the frame's aspect. Fixed end to end: `Tracks::source_aspect`, `solver::source_aspect`, rest plate, footage card shader, plugin `footage_uv` (fx `on="subject|background"` splits), glyph and zone rects, critic. Measured on `proof-clip2.mp4` against a true cover crop: best match at x/y 1.00 ± 0.01.
+- Landscape reframe: `Solver::beat_rest` slides the kept 9:16 window across a wider source to the speaker's mean head position over the beat, clamped inside the picture. No bars, no stretch. Test: `a_wide_source_keeps_the_subject_in_the_kept_window`.
+- Glyph path (`per="word|glyph"`, arc/spine/plane paths) now gets tracking, soft contact+ambient shadows, blur-pop entrances (drop + scale + 1.4 px blur to sharp) and per-unit shutter motion blur. Cascade arrange is a curved flying run.
+- Three recipes on both test clips, as plain KDL: `templates/moving-captions/proof/proof-clip1.kdl` (portrait) and `proof-clip2.kdl` (landscape). Kinetic stack + card cascade + hero behind head + script write-on + arrow draw-on; body-wrapped arc/spine type + selection + bursts; push/truck/tilt/rack/whip/zoom-blur, extruded plane type, mono cut with silhouette rim and redaction bars sliding off. Timing is beat/word timestamps from the index; no audio gating.
+- Assets: `templates/moving-captions/proof/make-res.sh <out>` makes the photo cards and copies the doodle SVGs; set `CUE_RES=<out>`.
+- New harness commands: `cue-edit export-kdl <clip> <scene.kdl> <out.mp4>`, `cue-edit sheet-kdl <clip> <scene.kdl> <out.jpg> [height] [step] [cols]`.
+- Outputs (Lavapipe): `target/portfolio-proof/proof-clip1.mp4` (16.7 s, 147 s to export), `proof-clip2.mp4` (15.85 s, 153 s), `proof-clip{1,2}-frames.jpg` every 0.25 s. Copied to `/mnt/project-files/cue-proof/`.
+- Checks: `cargo clippy --workspace -- -D warnings` clean; `cue-core` lib 35/35, `cue-critic` 0, `cue-doc` 7/7, `cue-contracts` 26/26, `cue-harness` 13/13 lib tests pass; `cargo xtask contracts --check` matches. Integration suites still need the GPU box.
 
 ## P3 results (GTX 1050 Ti, local fallback path because no Groq key on this machine)
 - full 60 s index: 24 beats, 177 words, 19/19 subject+face, eyes on 24 beats — **95 s** (was 393 s before lazy mattes)

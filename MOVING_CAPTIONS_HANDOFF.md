@@ -73,7 +73,9 @@ The whole sheet for the 99.6 s speech clip is 7.1 KB (≈ 2 000 tokens).
   track-matte fill + screen blend; cross-cut zoom-blur / whip / bloom-flash / b&w snap;
   speed-ramp into the cut (frames at +1.10 / 1.40 / 1.52 / 1.60 / 1.65 s then the next beat).
 - `regression-clip1-portrait.mp4` + motion sheet, `regression-clip2-landscape.mp4` + motion
-  sheet — the founder's silent clips (portrait and 1280×720 landscape, cover-scaled, no bars).
+  sheet — the founder's silent clips. **Correction:** the landscape one (and any frame from a 16:9
+  source) was horizontally squished; it predates the cover-crop fix below. Use the v2 proofs.
+- `proof-clip1.mp4`, `proof-clip2.mp4`, `proof-clip{1,2}-frames.jpg` (v2, see "Proof v2").
 - `reel-*.kdl`, `regression-*.kdl` — the compiled scenes.
 
 Every compiled beat reported 0 collisions, 0 face hits, 0 out of frame.
@@ -130,6 +132,36 @@ Tests on this box: `cue-contracts` (26 + 3 goldens + 5 FSM), `cue-doc` (7 + 10),
 were not run here: they need the P3 fixture that `cargo xtask accept p3` cuts with `h264_nvenc`,
 which this GPU-less box cannot do. Run them on the Windows GPU machine.
 
+## Proof v2 (on `main`)
+
+The earlier landscape renders were squished: source uv was mapped with the frame's aspect.
+Fixed in the solver, the footage card shader, the effect prelude's `footage_uv` and the critic;
+a wider source is now cover-cropped at 1:1 pixel aspect, and `Solver::beat_rest` slides the kept
+window to the speaker for each beat. Measured x/y on `proof-clip2.mp4` vs a true crop: 1.00 ± 0.01.
+
+```bash
+source env.sh   # outside the repo: ORT_DYLIB_PATH, CUE_INDEX_DIR, optional GROQ_API_KEYS
+templates/moving-captions/proof/make-res.sh /path/to/res && export CUE_RES=/path/to/res
+P=templates/moving-captions/proof
+target/release/cue-edit sheet-kdl  "ref/test-onto/clip (1).mp4" $P/proof-clip1.kdl target/portfolio-proof/proof-clip1-frames.jpg 320 0.25 12
+target/release/cue-edit export-kdl "ref/test-onto/clip (1).mp4" $P/proof-clip1.kdl target/portfolio-proof/proof-clip1.mp4
+target/release/cue-edit sheet-kdl  "ref/test-onto/clip (2).mp4" $P/proof-clip2.kdl target/portfolio-proof/proof-clip2-frames.jpg 320 0.25 12
+target/release/cue-edit export-kdl "ref/test-onto/clip (2).mp4" $P/proof-clip2.kdl target/portfolio-proof/proof-clip2.mp4
+```
+
+Recipes, as written in those two scenes (copy a beat block to reuse one):
+1. Kinetic stack + card cascade: `per="word"` line with stagger and blur-pop; `group arrange="cascade"`
+   of `prop res="@res:cards/…"`; a big card flying in with a glow flash; a condensed hero
+   `side="behind"` with a subject matte, glow 4→0.5 and blur 1.6→0; script with `animate prop="reveal"`;
+   `shape import="@res:doodles/arrow-curve"` drawing on.
+2. Body-wrapped type: `path="arc"` (around `subject.head`, or a free arc with `radius`/`sweep`),
+   `path="spine"`; hero `per="glyph" finish="selection"` with burst doodles.
+3. Camera + graphic cut: push / truck / tilt-settle / rack / whip / zoom-blur; `path="plane"
+   finish="extrude"`; `fx bw-grain on="background"` + `fx silhouette-glow` under the text, and
+   `redact-bar` shapes sliding off each word; `bloom-flash` cut (`motive="exposure"`).
+
+Timing is the index's beat and word grid (`cut grid="words"`); nothing is gated on audio.
+
 ## Footage
 
 `ref/test-onto/IBl0wFSfAHpIyb7P.mp4` (the speech clip, already in the repo) is third-party
@@ -142,10 +174,8 @@ b19, b22, b31) and b38 were left out of the cuts.
 - The speed-ramp keeps the authored audio span, so the last 0.35 s of a ramped beat shows
   footage up to ≈ 0.26 s ahead of the sound (masked by the smear and the cut). An
   audio-following ramp (pitch-preserving stretch) is not built.
-- Text drawn through the glyph-engine path (orbit/arc glyph paths, `compositor.rs` glyph
-  branch) does not apply the new soft shadow or tracking; straight runs do.
 - `subject.head` from the index is an inflated box that reaches past the top of the frame;
   the solver uses the detector face box for behind placement and the eyes→mouth box as the
   no-go zone instead.
 - Lavapipe export runs at ≈ 0.08× realtime; numbers on a real GPU were not measured here.
-- Pushed to `origin/duet/moving-captions` on 2026-12-11.
+- Pushed to `origin/main` on 2026-12-11 (the branch was fast-forwarded into main).

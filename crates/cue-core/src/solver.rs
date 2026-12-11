@@ -157,12 +157,18 @@ fn deal(st: &mut NodeState, kind: ArrangeKind, i: u32, n: u32, spread: f64, p: f
             st.tilt += 4.0 * p;
         }
         ArrangeKind::Cascade => {
-            // a staircase stepping right and back; each card drops in from above
-            let target = [c * 0.085 * spread * k, -c * 0.05 * spread * k];
-            st.pos[0] += target[0] * p;
-            st.pos[1] += target[1] * p + 0.35 * k * (1.0 - p);
-            st.spin += 16.0 * spread.min(1.5);
-            st.tilt += 8.0;
+            // a curved run stepping down and bowing out: each card flies in from above and
+            // outside (the side the deck bows toward), turning as it lands, so the deck peels
+            // out along a curve beside the speaker (the reference reels' card cascades)
+            let bow = c * c * 0.018 * spread * k;
+            let target = [c * 0.03 * spread * k - bow, -c * 0.105 * spread * k];
+            let from = [target[0] - 0.32 * k, target[1] + 0.42 * k];
+            let q = 1.0 - p;
+            st.pos[0] += target[0] + (from[0] - target[0]) * q;
+            st.pos[1] += target[1] + (from[1] - target[1]) * q;
+            st.rotation += c * 3.5 + 28.0 * q;
+            st.spin += 16.0 * spread.min(1.5) * (0.4 + 0.6 * q);
+            st.tilt += 8.0 * q;
             st.opacity *= (raw * 4.0).clamp(0.0, 1.0);
         }
         ArrangeKind::Tumble => {
@@ -240,7 +246,8 @@ impl Solver<'_> {
         if let Some(z) = a.zone {
             // a free zone is measured on the source: it sits where the plate at rest puts it
             // (inside a letterbox's cover), and holds still while a rig reframes
-            return plate_point(self.rest_plate(tracks), to_scene([z[0] + z[2] / 2.0, z[1] + z[3] / 2.0], source_aspect(tracks, self.aspect)));
+            let rest = beat.map_or_else(|| self.rest_plate(tracks), |b| self.beat_rest(b, tracks));
+            return plate_point(rest, to_scene([z[0] + z[2] / 2.0, z[1] + z[3] / 2.0], source_aspect(tracks, self.aspect)));
         }
         let name = a.name.as_str();
         if name == "frame.center" {
@@ -268,13 +275,44 @@ impl Solver<'_> {
         [c[0], c[1], 0.0, (self.aspect / (cw * sa)).max(1.0 / ch)]
     }
 
+    /// The plate at rest for one beat. When the cover crop discards part of a wider source's
+    /// width (a 16:9 shot in a 9:16 frame), the kept window frames the subject: it slides
+    /// across the content box to the head's mean place over the beat, never past the picture.
+    /// A source that fits the frame's width keeps the content box's centre.
+    #[must_use]
+    pub fn beat_rest(&self, b: &IrBeat, tracks: &dyn Tracks) -> [f64; 4] {
+        let rest = self.rest_plate(tracks);
+        let [ox, oy, roll, scale] = rest;
+        let [_, _, cw, _] = tracks.content();
+        let sa = source_aspect(tracks, self.aspect);
+        // half the content box's width and half the frame's width, both in plate units
+        let (hx, fx) = (cw.clamp(0.2, 1.0) * sa / 2.0, self.aspect / 2.0 / scale);
+        let room = hx - fx;
+        if room <= 1e-6 {
+            return rest;
+        }
+        let span = (b.src.end - b.src.start).as_secs_f64().max(0.0);
+        let mut xs = Vec::with_capacity(5);
+        for i in 0..5 {
+            let st = b.src.start + Ticks::from_secs_f64(span * (0.1 + 0.2 * f64::from(i)));
+            if let Some(uv) = tracks.at("subject.head", st).or_else(|| tracks.at("subject.face", st)) {
+                xs.push(to_scene(uv, sa)[0]);
+            }
+        }
+        if xs.is_empty() {
+            return rest;
+        }
+        let mean = xs.iter().sum::<f64>() / xs.len() as f64;
+        [ox + (mean - ox).clamp(-room, room), oy, roll, scale]
+    }
+
     /// How a beat's camera reframes the source plate at `t`: pan x, pan y (scene units, the
     /// plate point that lands on the frame centre), roll (degrees) and scale. At rest the
     /// content box covers the frame; a follow or a headlock pans and turns inside it.
     #[must_use]
     pub fn plate(&self, b: &IrBeat, t: Ticks, tracks: &dyn Tracks) -> [f64; 4] {
-        let rest = self.rest_plate(tracks);
-        let [ox, oy, _, scale] = rest;
+        let rest = self.beat_rest(b, tracks);
+        let [ox, oy, _, scale] = self.rest_plate(tracks);
         let Some(cam) = &b.camera.authored else { return rest };
         let src = |t: Ticks| b.src.start + (t - b.span.start);
         let sa = source_aspect(tracks, self.aspect);
@@ -302,7 +340,7 @@ impl Solver<'_> {
                 // the plate point under the frame centre that puts the anchor back where it
                 // sat at rest when the beat began
                 let (s, c) = (-roll).to_radians().sin_cos();
-                let d0 = [a0[0] - ox, a0[1] - oy];
+                let d0 = [a0[0] - rest[0], a0[1] - rest[1]];
                 let r0 = [d0[0] * c - d0[1] * s, d0[0] * s + d0[1] * c];
                 (*amount, [a[0] - r0[0], a[1] - r0[1]], roll)
             }
@@ -738,6 +776,52 @@ mod tests {
         // a portrait frame of a portrait source is unchanged
         let p = Solver { lib: &lib, aspect: 9.0 / 16.0 }.rest_plate(&NoTracks);
         assert_eq!(p, [0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn a_wide_source_keeps_the_subject_in_the_kept_window() {
+        struct Wide(f64);
+        impl Tracks for Wide {
+            fn at(&self, a: &str, _: Ticks) -> Option<[f64; 2]> {
+                (a == "subject.head").then_some([self.0, 0.3])
+            }
+            fn fingerprint(&self) -> cue_contracts::ids::ContentHash {
+                cue_contracts::ids::ContentHash::of(b"wide-head")
+            }
+            fn content(&self) -> [f64; 4] {
+                [0.0, 0.0, 1.0, 1.0]
+            }
+            fn source_aspect(&self) -> Option<f64> {
+                Some(16.0 / 9.0)
+            }
+        }
+        let lib = Library::default();
+        let s = Solver { lib: &lib, aspect: 9.0 / 16.0 };
+        let b = IrBeat {
+            id: cue_contracts::ids::BeatId::parse("b01").expect("beat id"),
+            span: cue_doc::ir::Span { start: Ticks(0), end: Ticks(240_000) },
+            src: cue_doc::ir::Span { start: Ticks(0), end: Ticks(240_000) },
+            archetype: None,
+            camera: cue_doc::ir::IrCamera {
+                authored: None,
+                ease: None,
+                drift: Drift::Breath,
+                span: cue_doc::ir::Span { start: Ticks(0), end: Ticks(240_000) },
+                seed: 0,
+            },
+            hits: Vec::new(),
+        };
+        // a speaker left of centre: the window slides to them, scale unchanged (no stretch)
+        let r = s.beat_rest(&b, &Wide(0.3));
+        assert!((r[0] - (0.3 - 0.5) * 16.0 / 9.0).abs() < 1e-9, "{r:?}");
+        assert_eq!(r[3], s.rest_plate(&Wide(0.3))[3]);
+        // at the picture's edge the window stops before the frame would leave the source
+        let r = s.beat_rest(&b, &Wide(0.0));
+        let half_frame = 9.0 / 16.0 / 2.0 / r[3];
+        assert!((r[0] - half_frame - (-16.0 / 9.0 / 2.0)).abs() < 1e-9, "{r:?}");
+        // the head lands on the frame centre
+        let p = plate_point(s.beat_rest(&b, &Wide(0.4)), to_scene([0.4, 0.3], 16.0 / 9.0));
+        assert!(p[0].abs() < 1e-9, "{p:?}");
     }
 
     #[test]

@@ -51,7 +51,8 @@ pub struct CueU {
     pub layer: [f32; 4],
     /// the layer's source uv rect
     pub rect: [f32; 4],
-    /// the source plate's pan x, y (scene units) and the frame aspect
+    /// the source plate's pan x, y (scene units), the frame aspect and the source's own aspect
+    /// (0: the frame's), so a wider source maps 1:1 and never stretches
     pub plate: [f32; 4],
     pub params: [[f32; 4]; 4],
 }
@@ -107,7 +108,8 @@ fn footage_uv(uv: vec2<f32>) -> vec2<f32> {
     let s = vec2(ndc.x * asp, ndc.y) / (2.0 * max(cue.footage.x, 1e-3));
     let r = -cue.footage.y;
     let q = vec2(s.x * cos(r) - s.y * sin(r), s.x * sin(r) + s.y * cos(r)) + cue.plate.xy;
-    return vec2(q.x / asp + 0.5, 0.5 - q.y);
+    let sa = select(asp, cue.plate.w, cue.plate.w > 0.0);
+    return vec2(q.x / sa + 0.5, 0.5 - q.y);
 }
 fn matte(uv: vec2<f32>) -> f32 {
     if (cue.footage.z < 0.5) { return 0.0; }

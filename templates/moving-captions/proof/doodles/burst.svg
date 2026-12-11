@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <!-- hand-drawn burst: short uneven strokes radiating from the centre, drawn in turn -->
+  <path d="M100 52 L98 14" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/>
+  <path d="M132 64 L156 34" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/>
+  <path d="M146 98 L186 94" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/>
+  <path d="M134 132 L160 158" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/>
+  <path d="M68 64 L42 38" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/>
+  <path d="M54 100 L14 104" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/>
+  <path d="M66 134 L40 162" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/>
+</svg>

@@ -87,6 +87,8 @@ pub struct Placed {
     /// Multipliers from the entrance.
     pub scale: f64,
     pub opacity: f64,
+    /// Defocus added by the entrance (the node's `blur` units): a unit lands blurred to sharp.
+    pub blur: f64,
 }
 
 /// Degrees an orbit turns per second.
@@ -97,6 +99,8 @@ const CRAWL: f64 = 0.06;
 const PLANE_TILT: f64 = 52.0;
 /// Seconds one unit takes to land.
 const ENTER: f64 = 0.42;
+/// How far above its place a unit starts, frame heights.
+const DROP: f64 = 0.06;
 
 /// A polyline sampled by arc length.
 struct Poly {
@@ -152,11 +156,13 @@ fn arc_pts(c: [f64; 2], r: [f64; 2], a0: f64, a1: f64, n: usize) -> Vec<[f64; 2]
 }
 
 /// The entrance of unit `i` (of `n`) at `t` seconds into the node with `stagger` seconds between
-/// units: (rise, scale, opacity). An ease-out with a small overshoot; never linear.
+/// units: (drop, scale, opacity, blur). A unit drops in from just above its place, small and
+/// defocused, and punches through its size to land sharp: an ease-out with an overshoot, never
+/// linear (the 0.25 s strips of the reference reels: words pop raised, blurred, then settle).
 #[must_use]
-pub fn entrance(i: usize, t: f64, stagger: f64) -> (f64, f64, f64) {
+pub fn entrance(i: usize, t: f64, stagger: f64) -> (f64, f64, f64, f64) {
     if stagger <= 0.0 {
-        return (0.0, 1.0, 1.0);
+        return (0.0, 1.0, 1.0, 0.0);
     }
     let p = ((t - i as f64 * stagger) / ENTER).clamp(0.0, 1.0);
     // ease-out back
@@ -164,7 +170,8 @@ pub fn entrance(i: usize, t: f64, stagger: f64) -> (f64, f64, f64) {
     let q = p - 1.0;
     let e = 1.0 + (c1 + 1.0) * q * q * q + c1 * q * q;
     let o = (p * 2.2).min(1.0);
-    ((1.0 - e) * 0.05, 0.72 + 0.28 * e, o * o * (3.0 - 2.0 * o))
+    let b = (1.0 - p * 1.6).max(0.0);
+    ((1.0 - e) * DROP, 0.72 + 0.28 * e, o * o * (3.0 - 2.0 * o), 1.4 * b * b)
 }
 
 /// Lay units out along the path. `extents` are each unit's centre along the shaped line and its
@@ -174,10 +181,11 @@ pub fn place(spec: &PathSpec, extents: &[(f64, f64)], width: f64, stagger: f64) 
     let n = extents.len();
     let mut out = Vec::with_capacity(n);
     let enter = |i: usize, mut p: Placed| {
-        let (rise, sc, op) = entrance(i, spec.t, stagger);
-        p.pos[1] -= rise;
+        let (drop, sc, op, bl) = entrance(i, spec.t, stagger);
+        p.pos[1] += drop;
         p.scale *= sc;
         p.opacity *= op;
+        p.blur += bl;
         p
     };
     let flat = |unit: usize, pos: [f64; 2], rot: f64| Placed {
@@ -188,6 +196,7 @@ pub fn place(spec: &PathSpec, extents: &[(f64, f64)], width: f64, stagger: f64) 
         tilt: 0.0,
         scale: 1.0,
         opacity: 1.0,
+        blur: 0.0,
     };
     match spec.path {
         GlyphPath::Line | GlyphPath::Plane => {
@@ -291,6 +300,7 @@ pub fn place(spec: &PathSpec, extents: &[(f64, f64)], width: f64, stagger: f64) 
                     scale: 1.0,
                     // the far side reads as the back of the type: dimmer
                     opacity: if ca >= 0.0 { 1.0 } else { 0.55 + 0.45 * (1.0 + ca) },
+                    blur: 0.0,
                 };
                 out.push(enter(i, p));
             }
@@ -357,8 +367,8 @@ mod tests {
         let e = ext(6, 0.04);
         let f = place(&spec(GlyphPath::Frame), &e, 0.24, 0.0);
         assert!(f.len() >= 12 && f.len().is_multiple_of(6));
-        let (_, s0, o0) = entrance(3, 0.0, 0.05);
-        let (_, s1, o1) = entrance(3, 5.0, 0.05);
+        let (_, s0, o0, _) = entrance(3, 0.0, 0.05);
+        let (_, s1, o1, _) = entrance(3, 5.0, 0.05);
         assert!(o0 == 0.0 && (o1 - 1.0).abs() < 1e-9 && s0 < s1);
     }
 }

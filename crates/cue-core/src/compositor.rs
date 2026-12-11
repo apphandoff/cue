@@ -1563,6 +1563,8 @@ impl Engine {
             let st_open = solver.node(n, Ticks(t.0 - tpf / 4), beat, tracks);
             let st_close = solver.node(n, Ticks(t.0 + tpf / 4), beat, tracks);
             let first_draw = draws.len();
+            // per-unit shutter travel of glyph-path units, added to the node's own motion blur
+            let mut unit_vels: Vec<(usize, [f64; 2])> = Vec::new();
             let blur = st.blur;
             let mat = n.material.as_ref().map(|m| m.1.clone());
             let seed =
@@ -1924,10 +1926,13 @@ impl Engine {
                     let px = (size * f64::from(h)).max(4.0) as f32;
                     let id = n.id.as_str();
                     let lt = (t - n.span.start).as_secs_f64();
-                    let (line, warns) =
+                    // display tracking, as on a block (tight condensed caps, open script)
+                    let track = n.comp.tracking.unwrap_or(0.0) as f32;
+                    let (mut line, warns) =
                         shape_line(&self.fonts, font, fallbacks, text, px, id).map_err(|d| EngineError::Text(d.to_string()))?;
+                    crate::fonts::track_line(&mut line, track);
                     warnings.extend(warns);
-                    let lk = ContentHash::of(format!("glyphline|{text}|{font:?}|{fallbacks:?}|{px}").as_bytes());
+                    let lk = ContentHash::of(format!("glyphline|{text}|{font:?}|{fallbacks:?}|{px}|{track}").as_bytes());
                     let l2 = line.clone();
                     let (hash, rw, rh) =
                         self.raster_cached(lk, move || raster::text(&l2, 1.0, raster::TextLayer::Type));
@@ -1948,7 +1953,10 @@ impl Engine {
                             return Ok(0.0);
                         }
                         shape_line(&self.fonts, font, fallbacks, s, px, id)
-                            .map(|(l, _)| l.width)
+                            .map(|(mut l, _)| {
+                                crate::fonts::track_line(&mut l, track);
+                                l.width
+                            })
                             .map_err(|d| EngineError::Text(d.to_string()))
                     };
                     for u in &spans {
@@ -1987,6 +1995,32 @@ impl Engine {
                         half: [aspect / 2.0, 0.5],
                     };
                     let placed = crate::glyphs::place(&spec, &extents, width, g.stagger);
+                    // each unit's own travel across the shutter (a quarter frame either side): a
+                    // unit dropping or sweeping along its path streaks in its own direction
+                    let quarter = Ticks(tpf / 4).as_secs_f64();
+                    let shutter = |dt: f64| {
+                        crate::glyphs::place(&crate::glyphs::PathSpec { t: lt + dt, ..spec }, &extents, width, g.stagger)
+                    };
+                    let (p_open, p_close) = (shutter(-quarter), shutter(quarter));
+                    let unit_vel = |j: usize| -> [f64; 2] {
+                        match (p_open.get(j), p_close.get(j)) {
+                            (Some(a), Some(b)) if a.unit == b.unit => {
+                                let s = f64::from(h) / (1.0 - cam.dolly).max(0.2);
+                                [(b.pos[0] - a.pos[0]) * s, -(b.pos[1] - a.pos[1]) * s]
+                            }
+                            _ => [0.0; 2],
+                        }
+                    };
+                    // the soft drop shadow, as on a block: `shadow-*` sets a contact and an ambient
+                    // sample, else a small default one under type over footage
+                    let shadow_samples: Vec<(f64, f64, [f64; 2])> = match n.comp.shadow {
+                        Some(sh) if sh.alpha > 0.0 => vec![
+                            (sh.blur * 0.35, sh.alpha * 0.55, [sh.offset[0] * 0.4, sh.offset[1] * 0.4]),
+                            (sh.blur, sh.alpha * 0.7, sh.offset),
+                        ],
+                        Some(_) => vec![],
+                        None => vec![(0.0054, 0.55, [0.0015, -0.003])],
+                    };
                     // highlighted words take the accent
                     let words = crate::glyphs::units(text, GlyphUnit::Word);
                     let wtext: Vec<&str> = words.iter().map(|u| &text[u.start..u.end]).collect();
@@ -2053,6 +2087,7 @@ impl Engine {
                             rotation: base.rotation + p.rotation,
                             tilt: base.tilt + p.tilt,
                             opacity: base.opacity * p.opacity,
+                            blur: base.blur + p.blur,
                             premult: true,
                             tint: tint_of(span),
                             light: None,
@@ -2066,16 +2101,23 @@ impl Engine {
                             ..base.clone()
                         };
                         if finish.is_none() && !pill && !behind {
-                            draws.push(CardDraw {
-                                center: [p.pos[0] + 0.0015, p.pos[1] - 0.003, p.pos[2] - 0.001],
-                                shadow: true,
-                                blur: 0.18,
-                                tint: None,
-                                order: (p.pos[2] - 0.001, format!("{}~g{j:04}~shadow", n.id)),
-                                surf: Surf { layer: None, ..unit.surf.clone() },
-                                ..unit.clone()
-                            });
+                            for (k, (sb, sa, so)) in shadow_samples.iter().enumerate() {
+                                let dz = 0.001 + 0.0001 * k as f64;
+                                unit_vels.push((draws.len(), unit_vel(j)));
+                                draws.push(CardDraw {
+                                    center: [p.pos[0] + so[0], p.pos[1] + so[1], p.pos[2] - dz],
+                                    shadow: true,
+                                    blur: sb / 0.03 + p.blur,
+                                    opacity: unit.opacity * sa / 0.55,
+                                    tint: None,
+                                    glow: 0.0,
+                                    order: (p.pos[2] - dz, format!("{}~g{j:04}~shadow{k}", n.id)),
+                                    surf: Surf { layer: None, ..unit.surf.clone() },
+                                    ..unit.clone()
+                                });
+                            }
                         }
+                        unit_vels.push((draws.len(), unit_vel(j)));
                         draws.push(unit);
                     }
                     let (bw, bh) = (bbox[2] - bbox[0], bbox[3] - bbox[1]);
@@ -2446,6 +2488,14 @@ impl Engine {
                     d.vel = velocity(d, &st, &st_open, &st_close, &cam_open, &cam_close, aspect, w, h);
                 }
             }
+            for (i, v) in unit_vels {
+                if let Some(d) = draws.get_mut(i) {
+                    for c in &mut d.vel {
+                        c[0] += v[0];
+                        c[1] += v[1];
+                    }
+                }
+            }
         }
         // shader transitions carry the cut over the whole frame: ink blooms over the outgoing beat,
         // covers the cut and recedes off the incoming one; a smear streaks hardest on the cut
@@ -2785,7 +2835,7 @@ impl Engine {
                     ],
                     layer: [0.0, 0.0, 2.0, if p.compiled.own_amount { 1.0 } else { 0.0 }],
                     rect: [0.0, 0.0, 1.0, 1.0],
-                    plate: [cam.plate[0] as f32, cam.plate[1] as f32, aspect as f32, 0.0],
+                    plate: [cam.plate[0] as f32, cam.plate[1] as f32, aspect as f32, src_aspect as f32],
                     params: p.params,
                 };
                 let off = slot * USTRIDE;

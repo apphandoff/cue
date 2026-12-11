@@ -190,8 +190,12 @@ pub fn review(s: &Scene<'_>) -> Vec<Finding> {
         r
     };
 
-    let rest = solver.rest_plate(s.tracks);
-    let rest_rect = |uv: [f64; 4]| -> Rect {
+    let rest_rect = |t: Ticks, uv: [f64; 4]| -> Rect {
+        let rest = ir
+            .beats
+            .iter()
+            .find(|b| b.span.contains(t))
+            .map_or_else(|| solver.rest_plate(s.tracks), |b| solver.beat_rest(b, s.tracks));
         let a = plate_point(rest, to_scene([uv[0], uv[1]], src_aspect));
         let b = plate_point(rest, to_scene([uv[0] + uv[2], uv[1] + uv[3]], src_aspect));
         Rect { x0: a[0].min(b[0]), y0: a[1].min(b[1]), x1: a[0].max(b[0]), y1: a[1].max(b[1]) }
@@ -259,7 +263,7 @@ pub fn review(s: &Scene<'_>) -> Vec<Finding> {
                 // (as the solver anchors it); at least half the block must stay inside it
                 if let Some(z) = n.anchor.as_ref().and_then(|a| a.zone)
                     && !behind
-                    && r.inter(rest_rect(z).grow(0.04)) < 0.5 * r.area()
+                    && r.inter(rest_rect(t, z).grow(0.04)) < 0.5 * r.area()
                 {
                     runs.entry((n.id.clone(), Cond::Placement)).or_default().push(f);
                 }
