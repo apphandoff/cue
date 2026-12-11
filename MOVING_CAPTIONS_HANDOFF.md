@@ -227,6 +227,9 @@ compiler fills in the rest: the base staging, the camera, the exits, the marks, 
 The proofs use all eight across the two test clips and compile 100% from the JSON plans
 (`proof-clip1.plan.json` 26 lines, `proof-clip2.plan.json` 26 lines, no coordinates).
 
+The rendered reels, contact sheets, compiled `.kdl` and plans are committed in `proof/v4/`
+(`proof-clip1.mp4`, `proof-clip2.mp4`, `proof-clip{1,2}-sheet.jpg`, `video1-compare.jpg`).
+
 | recipe | what the compiler stages | clip |
 |---|---|---|
 | `hero-behind-bloom` | tall-display word scaled to the room above the crown, behind the head, white glow with gold bloom tint, light wrap 0.55 onto the hair | 1 (b01), 2 (b01 falls forward, see below) |

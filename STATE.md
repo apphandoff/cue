@@ -40,7 +40,7 @@ updated: 2026-12-11 · by: Claude (branch main) · commit: see `git log -1`
 - `cue-edit` is an 8-recipe compiler: hero-behind-bloom, card-cascade, body-wrap-arc, editorial-selection, depth-3d-extrude, silhouette-redact, kinetic-graphic-card, object-orbit. All eight are in the template's archetype list for agents. Details and kill-switch: `MOVING_CAPTIONS_HANDOFF.md` § Proof v4.
 - Engine: rounded glass-rim photo cards with feathered shadows, curved 22° cascades sized to the free column, sheen + gradient on glowing type, depth-shaded extrude, hairline selection draw-on, exits blur-pop/scale-drop/peel/fade-blur, orbit far-side defocus, silhouette rim edge fades, League Gothic + Allura roles.
 - Contract amendment 1.12.0: glyph `lean=` for orbit rings.
-- Outputs: `target/portfolio-proof/proof-clip1.mp4` (16.7 s), `proof-clip2.mp4` (17.9 s), `proof-clip{1,2}-sheet.jpg`, `video1-compare.jpg`; copied to `/mnt/project-files/cue-proof/v4/`.
+- Outputs: `target/portfolio-proof/proof-clip1.mp4` (16.7 s), `proof-clip2.mp4` (17.9 s), `proof-clip{1,2}-sheet.jpg`, `video1-compare.jpg`; copied to `/mnt/project-files/cue-proof/v4/` and committed in `proof/v4/`.
 - Checks: clippy `--all-targets -D warnings` clean; cue-core 35/35, cue-contracts 26/26, cue-doc 7/7, cue-harness lib 17/17; contracts --check 58 match.
 - Next: bigger cascades on wide shots, a test shot with headroom for clip 2's behind hero, plan → compile as an MCP verb.
 

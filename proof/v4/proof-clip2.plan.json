@@ -1,0 +1,26 @@
+{"template":"moving-captions","beats":[
+ {"beat":"b01","arch":"hero-behind-bloom","marks":["arrow"],"runs":[
+   {"w":"most people quit","r":"sans-bold","s":0.55,"at":"0.10s"},
+   {"w":"EARLY","r":"tall-display","s":2.6,"g":0.9,"at":"0.45s"},
+   {"w":"way too","r":"luxury-script","s":1.3,"g":0.6,"at":"0.95s"}]},
+ {"beat":"b02","arch":"editorial-selection","tr":"whip","marks":["circle","spark"],"runs":[
+   {"w":"the first year is","r":"sans-bold","s":0.7,"at":"0.10s"},
+   {"w":"HARDEST","r":"condensed","s":1.5,"c":"accent","g":0.5,"at":"0.70s"}]},
+ {"beat":"b03","arch":"depth-3d-extrude","tr":"zoom-blur","runs":[
+   {"w":"every rep","r":"sans-bold","s":0.6,"at":"0.05s"},
+   {"w":"COUNTS","r":"tall-display","s":1.6,"g":0.6,"at":"0.40s"}]},
+ {"beat":"b04","arch":"kinetic-graphic-card","tr":"whip","marks":["underline"],"runs":[
+   {"w":"day after day","r":"sans-bold","s":0.7,"at":"0.25s"},
+   {"w":"KEEP GOING","r":"condensed","s":1.8,"at":"0.40s"},
+   {"w":"no matter what","r":"luxury-script","s":1.7,"c":"accent","at":"0.90s"}]},
+ {"beat":"b05","arch":"silhouette-redact","tr":"bloom-flash","runs":[
+   {"w":"NO","r":"tall-display","s":1.2,"at":"0.15s"},
+   {"w":"SHORT","r":"tall-display","s":1.2,"at":"0.15s"},
+   {"w":"CUTS","r":"tall-display","s":1.4,"c":"accent","g":0.6,"at":"0.15s"}]},
+ {"beat":"b06","arch":"object-orbit","tr":"whip","runs":[
+   {"w":"ONE REP AT A TIME ·","r":"condensed","s":0.8,"g":0.4,"at":"0.10s"},
+   {"w":"stay the course","r":"luxury-script","s":1.6,"g":0.7,"at":"0.40s"}]},
+ {"beat":"b07","arch":"card-cascade","tr":"zoom-blur","big":true,"runs":[
+   {"w":"show up","r":"sans-bold","s":0.6,"at":"0.05s"},
+   {"w":"DAILY","r":"tall-display","s":1.7,"g":0.6,"at":"0.40s"}]}
+]}
