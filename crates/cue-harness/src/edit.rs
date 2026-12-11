@@ -272,6 +272,11 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
         let mut ats = Vec::with_capacity(pb.runs.len());
         let mut unmatched = Vec::new();
         for r in &pb.runs {
+            // a silent clip has no words: `at` may give the entrance as seconds into the beat
+            if let Some(secs) = r.at.as_deref().and_then(|a| a.strip_suffix('s')).and_then(|a| a.parse::<f64>().ok()) {
+                ats.push(secs.max(0.0));
+                continue;
+            }
             let key = norm(r.at.as_deref().unwrap_or_else(|| r.w.split_whitespace().next().unwrap_or("")));
             let found = rec.words.iter().enumerate().skip(cursor).find(|(_, w)| norm(&w.text) == key);
             let t = match found {

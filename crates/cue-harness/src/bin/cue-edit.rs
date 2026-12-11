@@ -116,6 +116,29 @@ fn main() {
             save_jpg(&img, &a[3]);
             eprintln!("cue-edit: strip of {} frames in {:.2}s", frames.len(), t0.elapsed().as_secs_f64());
         }
+        "strip-kdl" => {
+            // a hand-written scene (proof sheets): media, scene.kdl, out.jpg, height, b:secs,...
+            need(5);
+            let mut smoke = open(Path::new(&a[1]));
+            let src = std::fs::read_to_string(&a[2]).unwrap_or_else(|e| die(format!("{}: {e}", a[2])));
+            let ir = smoke.compile_scene(&src).unwrap_or_else(|e| die(e));
+            let height = a[4].parse().unwrap_or(540u32);
+            let frames: Vec<(String, f64)> = a
+                .get(5)
+                .map(|l| {
+                    l.split(',')
+                        .filter_map(|f| {
+                            let (b, t) = f.split_once(':')?;
+                            Some((b.to_owned(), t.parse().ok()?))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let t0 = Instant::now();
+            let img = smoke.strip(&ir, &frames, height).unwrap_or_else(|e| die(e));
+            save_jpg(&img, &a[3]);
+            eprintln!("cue-edit: strip of {} frames in {:.2}s", frames.len(), t0.elapsed().as_secs_f64());
+        }
         "sheet-motion" => {
             need(4);
             let mut smoke = open(Path::new(&a[1]));
@@ -153,6 +176,6 @@ fn main() {
             smoke.export(&ir, Path::new(&a[3])).unwrap_or_else(|e| die(format!("export: {e}")));
             eprintln!("cue-edit: exported {} in {:.1}s", a[3], t0.elapsed().as_secs_f64());
         }
-        _ => die("usage: cue-edit sheet|compile|strip|sheet-motion|export ..."),
+        _ => die("usage: cue-edit sheet|compile|strip|strip-kdl|sheet-motion|export ..."),
     }
 }

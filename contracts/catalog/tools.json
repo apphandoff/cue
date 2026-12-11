@@ -2739,6 +2739,16 @@
               "description": "A directional speed smear carries the cut (v1).",
               "type": "string",
               "const": "smear"
+            },
+            {
+              "description": "Everything rushes radially from the centre across the cut.",
+              "type": "string",
+              "const": "zoom-blur"
+            },
+            {
+              "description": "A bloom-white flash of light covers the cut.",
+              "type": "string",
+              "const": "bloom-flash"
             }
           ]
         },

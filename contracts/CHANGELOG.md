@@ -5,6 +5,17 @@ change set: bump `cue-contracts`'s version, regenerate this folder (`cargo xtask
 update the golden fixtures, update every dependent crate, re-run every affected acceptance suite,
 and record it here and in `STATE.md`.
 
+## 1.11.0 — moving captions
+
+- Node styling gains `blend=` (normal, add, screen, multiply, overlay), track mattes
+  (`matte-of=` a node id with `matte=` alpha, luma or alpha-inv; the source node draws only into
+  its matte), `bloom-tint=` (palette token for a glowing node's bloom), `tracking=` (em,
+  -0.08..=0.4, sets a single-line run) and a soft drop shadow (`shadow-blur=`, `shadow-alpha=`).
+- `TransitionKind` adds `zoom-blur` and `bloom-flash` (whip already existed).
+- The style header's `[optics]` accepts `bloom` and `bloom_threshold` for the HDR bloom pyramid.
+- The library curves list adds `expo-out` and `expo-in-out`.
+- Regenerated node, style-header and transition schemas plus TypeScript bindings.
+
 ## 1.10.0 — cinema layers
 
 - Component manifests can declare `renderer="web" entry="scene.html"`. The optional

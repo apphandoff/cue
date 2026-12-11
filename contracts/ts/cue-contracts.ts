@@ -276,6 +276,9 @@ export type BeatsHeader = {
 	beats: number,
 };
 
+/**  How a card composites (`blend=`). Normal is premultiplied over. */
+export type BlendMode = "normal" | "add" | "screen" | "multiply" | "overlay";
+
 /**  Hand-drawn line wobble. */
 export type Boil = {
 	fps: number | null,
@@ -1895,6 +1898,13 @@ export type Optics = {
 	lut?: string | null,
 	grain?: Grain | null,
 	halation?: number | null,
+	/**
+	 *  Strength of the HDR bloom: light above `bloom_threshold` spreads through a five-level
+	 *  pyramid. Defaults to `halation` when unset.
+	 */
+	bloom?: number | null,
+	/**  Linear-light level above which the bloom picks light up (default 0.95). */
+	bloom_threshold?: number | null,
 	/**  Strength of light scattered from the plates behind a subject, from 0 to 1. */
 	light_wrap?: number | null,
 	aberration?: Aberration | null,
@@ -2761,6 +2771,22 @@ export type Styling = {
 	tint?: Token | null,
 	glow?: number | null,
 	blur?: number | null,
+	/**  How the node composites over what is below it (`blend=`). */
+	blend?: BlendMode | null,
+	/**  The colour a glowing node's light blooms in (`bloom-tint=`, a palette token). */
+	bloom_tint?: Token | null,
+	/**  Letter spacing in em (`tracking=`, -0.08..=0.4), text only. */
+	tracking?: number | null,
+	/**  A soft drop shadow: blur radius in frame heights (`shadow-blur=`, 0..=0.05). */
+	shadow_blur?: number | null,
+	/**  The soft shadow's opacity (`shadow-alpha=`, 0..=1; 0 turns it off). */
+	shadow_alpha?: number | null,
+	/**  The soft shadow's signed offset in frame heights (`shadow-offset="+0.004,-0.006"`). */
+	shadow_offset?: [(number | null), (number | null)] | null,
+	/**  The node whose picture gates this one (`matte-of=`, a track matte; never drawn itself). */
+	matte_of?: NodeId | null,
+	/**  How the track matte gates (`matte=`): its alpha, its luminance or its inverted alpha. */
+	matte?: TrackMatte | null,
 };
 
 /**  The subject in this beat. */
@@ -3013,6 +3039,9 @@ export type TornSpec = {
 
 export type TraceMode = "ink" | "outline";
 
+/**  How a track matte gates its node (`matte=`). */
+export type TrackMatte = "alpha" | "luma" | "alpha-inv";
+
 /**
  *  An audio transient in a beat (v1 §2.5): an onset in the source's audio (a plosive, a clap, a
  *  kick) that hits, punches and smears snap to, at its exact audio frame.
@@ -3040,7 +3069,11 @@ export type TransitionKind = "whip" | "rack-bridge" | "flash" | "punch-through" 
 /**  The next beat bleeds in through an ink threshold (v1). */
 "ink-bleed" | 
 /**  A directional speed smear carries the cut (v1). */
-"smear";
+"smear" | 
+/**  Everything rushes radially from the centre across the cut. */
+"zoom-blur" | 
+/**  A bloom-white flash of light covers the cut. */
+"bloom-flash";
 
 /**  The preview transport path in use (10 §1.1). */
 export type Transport = "stream" | "still" | "raw";

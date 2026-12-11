@@ -55,8 +55,8 @@ pub fn draw(img: &mut image::RgbaImage, text: &str, k: u32) {
     for y in 0..h {
         for x in 0..w {
             let p = img.get_pixel_mut(x, y);
-            for c in 0..3 {
-                p.0[c] = (u32::from(p.0[c]) * 30 / 100) as u8;
+            for v in p.0.iter_mut().take(3) {
+                *v = (u32::from(*v) * 30 / 100) as u8;
             }
         }
     }
