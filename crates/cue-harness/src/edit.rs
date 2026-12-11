@@ -13,7 +13,7 @@ use cue_contracts::cfg::style::{FontSpec, StyleCue};
 use cue_contracts::index::BeatRecord;
 use cue_contracts::time::Ticks;
 use cue_core::lockup::{self, Frame, Mode, RunIn, Subject};
-use cue_core::solver::{Solver, Tracks, plate_point, to_scene};
+use cue_core::solver::{Solver, Tracks, plate_point, source_aspect, to_scene};
 use serde::{Deserialize, Serialize};
 
 use crate::smoke::Smoke;
@@ -188,6 +188,7 @@ fn mode_of(arch: &str) -> Mode {
 /// Where the speaker's face and head land on the output frame over a beat (union of samples),
 /// with the beat's camera framing applied.
 fn subject_in(solver: &Solver<'_>, b: &cue_doc::ir::IrBeat, tracks: &dyn Tracks, aspect: f64, from_secs: f64) -> Subject {
+    let src_aspect = source_aspect(tracks, aspect);
     let rect = |anchor: &str| -> Option<[f64; 4]> {
         let mut acc: Option<[f64; 4]> = None;
         let len = b.span.end.0 - b.span.start.0;
@@ -197,8 +198,8 @@ fn subject_in(solver: &Solver<'_>, b: &cue_doc::ir::IrBeat, tracks: &dyn Tracks,
             let src = b.src.start + (t - b.span.start);
             let Some(r) = tracks.rect(anchor, src) else { continue };
             let plate = solver.plate(b, t, tracks);
-            let p0 = plate_point(plate, to_scene([r[0], r[1]], aspect));
-            let p1 = plate_point(plate, to_scene([r[0] + r[2], r[1] + r[3]], aspect));
+            let p0 = plate_point(plate, to_scene([r[0], r[1]], src_aspect));
+            let p1 = plate_point(plate, to_scene([r[0] + r[2], r[1] + r[3]], src_aspect));
             let r = [p0[0].min(p1[0]), p0[1].min(p1[1]), p0[0].max(p1[0]), p0[1].max(p1[1])];
             acc = Some(acc.map_or(r, |a| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])]));
         }

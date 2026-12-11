@@ -31,6 +31,18 @@ pub trait Tracks {
     fn names(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The source picture's display aspect (w/h, after rotation). Normalised coordinates are
+    /// measured on the source, so a 16:9 source under a 9:16 frame is cover-cropped at 1:1
+    /// pixel aspect, never stretched. `None`: the source has the frame's aspect.
+    fn source_aspect(&self) -> Option<f64> {
+        None
+    }
+}
+
+/// The aspect normalised source coordinates are measured in: the source's own, else the frame's.
+#[must_use]
+pub fn source_aspect(tracks: &dyn Tracks, frame_aspect: f64) -> f64 {
+    tracks.source_aspect().filter(|a| a.is_finite() && *a > 0.05).unwrap_or(frame_aspect)
 }
 
 /// No tracking data: anchors fall back to their zone or the frame centre.
@@ -228,7 +240,7 @@ impl Solver<'_> {
         if let Some(z) = a.zone {
             // a free zone is measured on the source: it sits where the plate at rest puts it
             // (inside a letterbox's cover), and holds still while a rig reframes
-            return plate_point(self.rest_plate(tracks), to_scene([z[0] + z[2] / 2.0, z[1] + z[3] / 2.0], self.aspect));
+            return plate_point(self.rest_plate(tracks), to_scene([z[0] + z[2] / 2.0, z[1] + z[3] / 2.0], source_aspect(tracks, self.aspect)));
         }
         let name = a.name.as_str();
         if name == "frame.center" {
@@ -236,7 +248,7 @@ impl Solver<'_> {
         }
         // lag: the follower reads the track `lag` seconds late (a critically damped follow)
         let src_t = beat.map_or(t, |b| b.src.start + (t - b.span.start)) - Ticks::from_secs_f64(n.lag);
-        let p = tracks.at(name, src_t).map_or([0.0, 0.0], |uv| to_scene(uv, self.aspect));
+        let p = tracks.at(name, src_t).map_or([0.0, 0.0], |uv| to_scene(uv, source_aspect(tracks, self.aspect)));
         // a reframed shot carries what was tracked on it
         match beat {
             Some(b) => plate_point(self.plate(b, t, tracks), p),
@@ -250,8 +262,10 @@ impl Solver<'_> {
     pub fn rest_plate(&self, tracks: &dyn Tracks) -> [f64; 4] {
         let [cx, cy, cw, ch] = tracks.content();
         let (cw, ch) = (cw.clamp(0.2, 1.0), ch.clamp(0.2, 1.0));
-        let c = to_scene([cx + cw / 2.0, cy + ch / 2.0], self.aspect);
-        [c[0], c[1], 0.0, (1.0 / cw).max(1.0 / ch)]
+        let sa = source_aspect(tracks, self.aspect);
+        let c = to_scene([cx + cw / 2.0, cy + ch / 2.0], sa);
+        // cover: the content box (cw*sa wide, ch tall in source scene units) fills the frame
+        [c[0], c[1], 0.0, (self.aspect / (cw * sa)).max(1.0 / ch)]
     }
 
     /// How a beat's camera reframes the source plate at `t`: pan x, pan y (scene units, the
@@ -263,7 +277,8 @@ impl Solver<'_> {
         let [ox, oy, _, scale] = rest;
         let Some(cam) = &b.camera.authored else { return rest };
         let src = |t: Ticks| b.src.start + (t - b.span.start);
-        let at = |a: &str, st: Ticks| tracks.at(a, st).map(|uv| to_scene(uv, self.aspect));
+        let sa = source_aspect(tracks, self.aspect);
+        let at = |a: &str, st: Ticks| tracks.at(a, st).map(|uv| to_scene(uv, sa));
         let (dolly, [px, py], roll) = match &cam.rig {
             Rig::Follow { anchor, lag, stiffness } => {
                 // an operator keeping the anchor framed: late, and only part of the way
@@ -466,7 +481,7 @@ fn apply(
             st.pos[1] += dy * w;
         }
         (AnimProp::Position, IrValue::Anchor(a)) => {
-            let target = tracks.at(a.as_str(), t).map_or([0.0, 0.0], |uv| to_scene(uv, aspect));
+            let target = tracks.at(a.as_str(), t).map_or([0.0, 0.0], |uv| to_scene(uv, source_aspect(tracks, aspect)));
             st.pos[0] += (target[0] - rest[0]) * w;
             st.pos[1] += (target[1] - rest[1]) * w;
         }
@@ -690,6 +705,39 @@ mod tests {
         // pan first, then a quarter turn counter-clockwise, then the scale
         assert!((p[0] + 0.5).abs() < 1e-12 && (p[1] - 0.4).abs() < 1e-12, "{p:?}");
         assert_eq!(plate_point([0.0, 0.0, 0.0, 1.0], [0.4, -0.1]), [0.4, -0.1]);
+    }
+
+    #[test]
+    fn a_landscape_source_is_cover_cropped_never_stretched() {
+        struct Wide([f64; 4]);
+        impl Tracks for Wide {
+            fn at(&self, _: &str, _: Ticks) -> Option<[f64; 2]> {
+                None
+            }
+            fn fingerprint(&self) -> cue_contracts::ids::ContentHash {
+                cue_contracts::ids::ContentHash::of(b"wide")
+            }
+            fn content(&self) -> [f64; 4] {
+                self.0
+            }
+            fn source_aspect(&self) -> Option<f64> {
+                Some(16.0 / 9.0)
+            }
+        }
+        let lib = Library::default();
+        let s = Solver { lib: &lib, aspect: 9.0 / 16.0 };
+        // full picture: height fills, the sides crop, one source pixel stays square
+        let r = s.rest_plate(&Wide([0.0, 0.0, 1.0, 1.0]));
+        assert!((r[3] - 1.0).abs() < 1e-12, "{r:?}");
+        // a 0.1-wide, 0.1-tall source box keeps its 16:9 shape on the frame
+        let (a, b) = (plate_point(r, to_scene([0.4, 0.4], 16.0 / 9.0)), plate_point(r, to_scene([0.5, 0.5], 16.0 / 9.0)));
+        assert!((((b[0] - a[0]) / (a[1] - b[1])) - 16.0 / 9.0).abs() < 1e-9);
+        // letterboxed (bars top and bottom): the content box still covers, at its own aspect
+        let r = s.rest_plate(&Wide([0.0, 0.1, 1.0, 0.8]));
+        assert!((r[3] - 1.25).abs() < 1e-12, "{r:?}");
+        // a portrait frame of a portrait source is unchanged
+        let p = Solver { lib: &lib, aspect: 9.0 / 16.0 }.rest_plate(&NoTracks);
+        assert_eq!(p, [0.0, 0.0, 0.0, 1.0]);
     }
 
     #[test]

@@ -206,7 +206,7 @@ enum Tex {
 struct CardDraw {
     tex: Tex,
     /// Screen-aligned footage card (no projection): zoom, roll.
-    screen: Option<(f64, f64)>,
+    screen: Option<(f64, f64, f64)>,
     center: [f64; 3],
     size: [f64; 2],
     rotation: f64,
@@ -1436,6 +1436,7 @@ impl Engine {
         });
         // the footage's magnification: the camera's push times the plate's cover of the frame
         let zoom = cam.plate[3] / (1.0 - cam.dolly).max(0.2);
+        let src_aspect = crate::solver::source_aspect(tracks, aspect);
         let palette = |n: &str| ir.palette.get(n).copied();
         let source = ir.audio.iter().find(|a| a.id.is_none()).map(|a| a.media.clone());
         let (src_t, ramp_speed) = beat.map_or((t, 1.0), |b| ramp_src(b, t));
@@ -1464,7 +1465,7 @@ impl Engine {
         if let (Some(m), false) = (&source, has_plate)
             && let Some(i) = self.footage_temp(media, m, src_t, &mut temps, &mut seen, &mut conv, &mut fbufs)
         {
-            draws.push(footage_card(Tex::Temp(i), zoom, plate_roll, None, f64::NEG_INFINITY));
+            draws.push(footage_card(Tex::Temp(i), zoom, plate_roll, src_aspect, None, f64::NEG_INFINITY));
             // a fast speed-ramp blends the source frames the shutter sweeps over (frame-blend smear)
             if ramp_speed > 1.3 {
                 let half = Ticks::from_secs_f64((ramp_speed - 1.0) * 0.5 / ir.fps.as_f64().max(1.0));
@@ -1472,7 +1473,7 @@ impl Engine {
                     if let Some(j) =
                         self.footage_temp(media, m, src_t + dt, &mut temps, &mut seen, &mut conv, &mut fbufs)
                     {
-                        let mut c = footage_card(Tex::Temp(j), zoom, plate_roll, None, f64::NEG_INFINITY);
+                        let mut c = footage_card(Tex::Temp(j), zoom, plate_roll, src_aspect, None, f64::NEG_INFINITY);
                         c.opacity = a;
                         c.order = (f64::NEG_INFINITY, format!("~footage{}", k + 1));
                         draws.push(c);
@@ -1515,7 +1516,7 @@ impl Engine {
                 let mat = n.material.as_ref().map(|x| x.1.clone());
                 let foot = self.footage_temp(media, m, src_t, &mut temps, &mut seen, &mut conv, &mut fbufs);
                 if let Some((c, mi)) = foot.and_then(|fi| {
-                    self.subject(media, m, src_t, fi, zoom, plate_roll, mat, n.z, &mut temps, &mut conv, &mut fbufs)
+                    self.subject(media, m, src_t, fi, zoom, plate_roll, src_aspect, mat, n.z, &mut temps, &mut conv, &mut fbufs)
                 }) {
                     draws.push(c);
                     frame_matte = Some(mi);
@@ -1527,7 +1528,7 @@ impl Engine {
             && let Some(m) = &source
             && let Some(fi) = self.footage_temp(media, m, src_t, &mut temps, &mut seen, &mut conv, &mut fbufs)
             && let Some((c, mi)) =
-                self.subject(media, m, src_t, fi, zoom, plate_roll, None, 0.0, &mut temps, &mut conv, &mut fbufs)
+                self.subject(media, m, src_t, fi, zoom, plate_roll, src_aspect, None, 0.0, &mut temps, &mut conv, &mut fbufs)
         {
             draws.push(c);
             frame_matte = Some(mi);
@@ -1537,7 +1538,7 @@ impl Engine {
             && let Some(m) = &source
             && let Some(fi) = self.footage_temp(media, m, src_t, &mut temps, &mut seen, &mut conv, &mut fbufs)
             && let Some((_, mi)) =
-                self.subject(media, m, src_t, fi, zoom, plate_roll, None, 0.0, &mut temps, &mut conv, &mut fbufs)
+                self.subject(media, m, src_t, fi, zoom, plate_roll, src_aspect, None, 0.0, &mut temps, &mut conv, &mut fbufs)
         {
             frame_matte = Some(mi);
         }
@@ -1574,7 +1575,7 @@ impl Engine {
             let zone_box = |n: &cue_doc::ir::IrNode| {
                 n.anchor.as_ref().and_then(|a| a.zone).map(|z| {
                     let s = solver.rest_plate(tracks)[3];
-                    [(z[2] * aspect * s).min(aspect * SAFE_W), z[3] * s]
+                    [(z[2] * src_aspect * s).min(aspect * SAFE_W), z[3] * s]
                 })
             };
             let mask_map = match n.surface.mask.as_ref().and_then(|m| m.map.as_ref()) {
@@ -1687,7 +1688,7 @@ impl Engine {
                             pts: t,
                             data,
                         };
-                        let mut card = footage_card(Tex::Temp(temps.len()), 1., 0., None, z);
+                        let mut card = footage_card(Tex::Temp(temps.len()), 1., 0., aspect, None, z);
                         card.premult = true;
                         card.surf.viewport_overlay = true;
                         card.opacity = st.opacity;
@@ -1961,14 +1962,14 @@ impl Engine {
                     let line_h = f64::from(rh) * k;
                     let on_plate = |p: [f64; 2]| crate::solver::plate_point(cam.plate, p);
                     let scene_rect = |r: [f64; 4]| {
-                        let c = on_plate(crate::solver::to_scene([r[0] + r[2] / 2.0, r[1] + r[3] / 2.0], aspect));
-                        [c[0], c[1], r[2] * aspect, r[3]]
+                        let c = on_plate(crate::solver::to_scene([r[0] + r[2] / 2.0, r[1] + r[3] / 2.0], src_aspect));
+                        [c[0], c[1], r[2] * src_aspect * cam.plate[3], r[3] * cam.plate[3]]
                     };
                     let around = g.around.as_ref().and_then(|a| a.zone.or_else(|| tracks.rect(a.name.as_str(), src_t))).map(scene_rect);
                     let shoulders = match (tracks.at("subject.shoulder.l", src_t), tracks.at("subject.shoulder.r", src_t)) {
                         (Some(a), Some(b)) => {
                             let (a, b) =
-                                (on_plate(crate::solver::to_scene(a, aspect)), on_plate(crate::solver::to_scene(b, aspect)));
+                                (on_plate(crate::solver::to_scene(a, src_aspect)), on_plate(crate::solver::to_scene(b, src_aspect)));
                             Some(if a[0] <= b[0] { (a, b) } else { (b, a) })
                         }
                         _ => None,
@@ -2674,7 +2675,7 @@ impl Engine {
         });
         let mut src_groups: Vec<Vec<CardGroup>> = track_srcs.iter().map(|_| Vec::new()).collect();
         for d in &draws {
-            let Some(mut u) = card_uniform(d, &cam, aspect, w, h, frame_matte.is_some()) else { continue };
+            let Some(mut u) = card_uniform(d, &cam, aspect, src_aspect, w, h, frame_matte.is_some()) else { continue };
             let view = match &d.tex {
                 Tex::Cached(hsh) => self.images.get(hsh).map(|x| &x.0.view),
                 Tex::Temp(i) => temps.get(*i).map(|x| &x.0.view),
@@ -3432,6 +3433,7 @@ impl Engine {
         footage: usize,
         zoom: f64,
         roll: f64,
+        src_aspect: f64,
         material: Option<Material>,
         z: f64,
         temps: &mut Vec<(Lease, u32, u32)>,
@@ -3452,7 +3454,7 @@ impl Engine {
             matte_idx,
             bufs,
         )?;
-        let mut c = footage_card(Tex::Temp(refined), zoom, roll, material, z);
+        let mut c = footage_card(Tex::Temp(refined), zoom, roll, src_aspect, material, z);
         c.order = (z, "~subject".into());
         Some((c, matte_idx))
     }
@@ -3621,10 +3623,10 @@ fn ramp_src(b: &IrBeat, t: Ticks) -> (Ticks, f64) {
     (base + Ticks::from_secs_f64(extra), 1.0 + (peak - 1.0) * x.powi(3))
 }
 
-fn footage_card(tex: Tex, zoom: f64, roll: f64, material: Option<Material>, z: f64) -> CardDraw {
+fn footage_card(tex: Tex, zoom: f64, roll: f64, src_aspect: f64, material: Option<Material>, z: f64) -> CardDraw {
     CardDraw {
         tex,
-        screen: Some((zoom, roll)),
+        screen: Some((zoom, roll, src_aspect)),
         center: [0.0, 0.0, z],
         size: [1.0, 1.0],
         rotation: 0.0,
@@ -3668,13 +3670,15 @@ fn project(
     let centre_depth = dist * s0 - cam.dolly * dist;
     for (i, c) in corners.iter().enumerate() {
         let c = [c[0] * (1.0 + 2.0 * grow[0]), c[1] * (1.0 + 2.0 * grow[1])];
-        if let Some((zoom, roll)) = d.screen {
+        if let Some((zoom, roll, sa)) = d.screen {
             // footage fills the frame (a push on a talking head is a zoom into the footage),
             // reframed by the plate's pan and turned by its roll, in scene units so the turn
             // stays rigid on any aspect
             let (s, co) = roll.to_radians().sin_cos();
             let (pan_x, pan_y) = if d.surf.viewport_overlay { (0., 0.) } else { (cam.plate[0], cam.plate[1]) };
-            let (sx, sy) = (c[0] * aspect - pan_x, c[1] - pan_y);
+            // the source keeps its own aspect (cover-crop, 1:1 pixels): an overlay is frame-sized
+            let sa = if d.surf.viewport_overlay { aspect } else { sa };
+            let (sx, sy) = (c[0] * sa - pan_x, c[1] - pan_y);
             let (rx, ry) = (sx * co - sy * s, sx * s + sy * co);
             let (nx, ny) = (rx * 2.0 * zoom / aspect, ry * 2.0 * zoom);
             clip[i] = [nx as f32, ny as f32, 0.5, 1.0];
@@ -3871,7 +3875,15 @@ fn blur_radius_px(d: &CardDraw, cam: &CameraState, centre_depth: f64, h: u32) ->
 }
 
 /// Project a card and fill its uniforms. `None` when the card is behind the camera.
-fn card_uniform(d: &CardDraw, cam: &CameraState, aspect: f64, w: u32, h: u32, has_matte: bool) -> Option<CardU> {
+fn card_uniform(
+    d: &CardDraw,
+    cam: &CameraState,
+    aspect: f64,
+    src_aspect: f64,
+    w: u32,
+    h: u32,
+    has_matte: bool,
+) -> Option<CardU> {
     let (_, _, base_px, depth) = project(d, cam, aspect, w, h, [0.0; 2])?;
     let radius = blur_radius_px(d, cam, depth, h);
     let speed = d.vel.iter().map(|v| (v[0] * v[0] + v[1] * v[1]).sqrt()).fold(0.0, f64::max);
@@ -3972,7 +3984,7 @@ fn card_uniform(d: &CardDraw, cam: &CameraState, aspect: f64, w: u32, h: u32, ha
         zoom as f32,
         (cam.rz + cam.plate[2]).to_radians() as f32,
         if d.surf.deform.is_some() { 1.0 } else { 0.0 },
-        0.0,
+        src_aspect as f32,
     ];
     v[20] = [cam.plate[0] as f32, cam.plate[1] as f32, aspect as f32, 0.0];
     v[19] = [-grow[0] as f32, -grow[1] as f32, (1.0 + grow[0]) as f32, (1.0 + grow[1]) as f32];

@@ -11,7 +11,7 @@ use cue_contracts::doc::node::AnimProp;
 use cue_contracts::doc::values::{Shadow, Side};
 use cue_contracts::ids::NodeId;
 use cue_contracts::time::Ticks;
-use cue_core::solver::{Solver, plate_point, to_scene};
+use cue_core::solver::{Solver, plate_point, source_aspect, to_scene};
 use cue_core::textblock::{self as tb, Placed, SAFE_W};
 use cue_doc::ir::{IrBeat, IrEase, IrKind, IrMotion, IrNode, Rgba};
 
@@ -129,6 +129,7 @@ pub fn review(s: &Scene<'_>) -> Vec<Finding> {
     let ir = s.ir;
     let [cw, ch] = ir.canvas;
     let aspect = f64::from(cw) / f64::from(ch.max(1));
+    let src_aspect = source_aspect(s.tracks, aspect);
     let portrait = aspect < 1.0;
     let solver = Solver { lib: s.lib, aspect };
     let fps = ir.fps.as_f64();
@@ -150,7 +151,7 @@ pub fn review(s: &Scene<'_>) -> Vec<Finding> {
             .entry(key)
             .or_insert_with(|| {
                 let zone = n.anchor.as_ref().and_then(|a| a.zone).map(|z| {
-                    [(z[2] * aspect * rest_scale).min(aspect * SAFE_W), z[3] * rest_scale]
+                    [(z[2] * src_aspect * rest_scale).min(aspect * SAFE_W), z[3] * rest_scale]
                 });
                 let acc = accent.as_ref().map(|a| tb::Accent { font: &a.font, fallbacks: &a.fallbacks, scale: a.scale as f32 });
                 tb::place(
@@ -177,7 +178,7 @@ pub fn review(s: &Scene<'_>) -> Vec<Finding> {
     let src_rect = |b: &IrBeat, t: Ticks, uv: [f64; 4]| -> Rect {
         let plate = solver.plate(b, t, s.tracks);
         let pts = [[uv[0], uv[1]], [uv[0] + uv[2], uv[1]], [uv[0], uv[1] + uv[3]], [uv[0] + uv[2], uv[1] + uv[3]]]
-            .map(|p| plate_point(plate, to_scene(p, aspect)));
+            .map(|p| plate_point(plate, to_scene(p, src_aspect)));
         let (mut r, mut first) = (Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, true);
         for p in pts {
             if first {
@@ -191,8 +192,8 @@ pub fn review(s: &Scene<'_>) -> Vec<Finding> {
 
     let rest = solver.rest_plate(s.tracks);
     let rest_rect = |uv: [f64; 4]| -> Rect {
-        let a = plate_point(rest, to_scene([uv[0], uv[1]], aspect));
-        let b = plate_point(rest, to_scene([uv[0] + uv[2], uv[1] + uv[3]], aspect));
+        let a = plate_point(rest, to_scene([uv[0], uv[1]], src_aspect));
+        let b = plate_point(rest, to_scene([uv[0] + uv[2], uv[1] + uv[3]], src_aspect));
         Rect { x0: a[0].min(b[0]), y0: a[1].min(b[1]), x1: a[0].max(b[0]), y1: a[1].max(b[1]) }
     };
     let mut out = Vec::new();

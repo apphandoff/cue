@@ -166,6 +166,8 @@ pub struct IndexTracks {
     tracks: HashMap<String, Vec<Option<[f32; 4]>>>,
     /// The picture inside any letterbox bars, normalised `[x, y, w, h]`.
     content: [f64; 4],
+    /// The picture's display aspect (w/h after rotation).
+    aspect: f64,
     fingerprint: ContentHash,
 }
 
@@ -176,6 +178,8 @@ impl IndexTracks {
         let st = Store::open(index_dir)?;
         let (info, fps) = proxy_info(&st)?;
         let n = crate::stages::shots::frame_count(&info, fps);
+        let (w, h) = (f64::from(info.width.max(1)), f64::from(info.height.max(1)));
+        let aspect = if info.rotation_deg.rem_euclid(180) == 90 { h / w } else { w / h };
         let mut names: Vec<String> = ANCHORS.iter().map(|a| (*a).to_owned()).collect();
         names.extend(st.anchors()?.into_iter().filter(|a| a.starts_with("prop.") || a.starts_with("source.text.")));
         let content: [f64; 4] = st.meta_json("content_box")?.unwrap_or([0.0, 0.0, 1.0, 1.0]);
@@ -203,7 +207,7 @@ impl IndexTracks {
         }
         let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
         let fingerprint = ContentHash::parse(&hex).map_err(|e| IndexError::Storage(e.to_string()))?;
-        Ok(IndexTracks { fps: fps.as_f64(), tracks, content, fingerprint })
+        Ok(IndexTracks { fps: fps.as_f64(), tracks, content, aspect, fingerprint })
     }
 
     /// The tracked box of an anchor at source time `src_t` (normalised `[x, y, w, h]`, nearest
@@ -252,6 +256,9 @@ impl Tracks for IndexTracks {
     }
     fn content(&self) -> [f64; 4] {
         self.content
+    }
+    fn source_aspect(&self) -> Option<f64> {
+        Some(self.aspect)
     }
     fn names(&self) -> Vec<String> {
         self.anchors().into_iter().map(str::to_owned).collect()

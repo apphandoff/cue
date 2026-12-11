@@ -22,7 +22,7 @@ struct Card {
     frame: vec4<f32>,            // corner radius (card heights), card aspect (w/h), border width (card heights), matte bound (0/1)
     border: vec4<f32>,           // border rgb (linear), enabled
     back: vec4<f32>,             // back-face rgb (linear), enabled
-    screen: vec4<f32>,           // footage zoom, roll (rad), mesh card (0/1), 0
+    screen: vec4<f32>,           // footage zoom, roll (rad), mesh card (0/1), source aspect
     lrect: vec4<f32>,            // card-local uv of the drawn quad's corners (u0, v0, u1, v1)
     plate: vec4<f32>,            // source plate pan x, y (scene units), frame aspect, 0
     glowtint: vec4<f32>,         // the colour a glow blooms in (linear), enabled
@@ -124,7 +124,8 @@ fn matte_at(pos: vec2<f32>) -> f32 {
     let s = vec2(ndc.x * asp, ndc.y) / (2.0 * max(card.screen.x, 1e-3));
     let r = -card.screen.y;
     let q = vec2(s.x * cos(r) - s.y * sin(r), s.x * sin(r) + s.y * cos(r)) + card.plate.xy;
-    let uv = vec2(q.x / asp + 0.5, 0.5 - q.y);
+    let sa = select(asp, card.screen.w, card.screen.w > 0.0);
+    let uv = vec2(q.x / sa + 0.5, 0.5 - q.y);
     if (any(uv < vec2(0.0)) || any(uv > vec2(1.0))) {
         return 0.0;
     }
