@@ -1,0 +1,41 @@
+{
+ "template": "moving-captions",
+ "beats": [
+  {"beat": "b29", "arch": "mixed-stack", "runs": [
+    {"w": "that", "r": "serif-italic", "s": 0.8, "at": "that"},
+    {"w": "PURPLE COW", "s": 1.25, "c": "accent", "at": "purple", "g": 0.7},
+    {"w": "EFFECT", "r": "condensed", "s": 0.9, "at": "effect"}]},
+  {"beat": "b30", "arch": "word-flash", "runs": [
+    {"w": "NEVER", "at": "never"},
+    {"w": "BEEN", "at": "been"},
+    {"w": "DONE", "c": "accent", "at": "done"},
+    {"w": "BEFORE", "at": "before"}]},
+  {"beat": "b32", "arch": "mixed-stack", "tr": "zoom-blur", "runs": [
+    {"w": "train", "r": "serif-italic", "s": 1.0, "at": "train"},
+    {"w": "YOURSELF", "s": 1.1, "at": "yourself"}]},
+  {"beat": "b33", "arch": "depth-3d", "runs": [
+    {"w": "not resent", "r": "serif-italic", "s": 0.8, "at": "not"},
+    {"w": "VERY", "r": "condensed", "s": 0.9, "at": "very"},
+    {"w": "DIFFICULT", "s": 1.1, "c": "accent", "at": "difficult", "g": 0.6}]},
+  {"beat": "b34", "arch": "word-flash", "runs": [
+    {"w": "COMPLEX", "at": "complex"},
+    {"w": "HARD", "at": "hard"},
+    {"w": "ORIGINAL", "c": "accent", "at": "original"}]},
+  {"beat": "b35", "arch": "impact-cut", "tr": "bloom-flash", "runs": [
+    {"w": "actually", "r": "serif-italic", "s": 0.8, "at": "actually"},
+    {"w": "RUN", "s": 1.6, "c": "accent", "at": "run", "g": 0.9}]},
+  {"beat": "b36", "arch": "detail-cutouts", "cut": ["eyes", "mouth"], "runs": [
+    {"w": "towards", "r": "serif-italic", "s": 0.9, "at": "towards"},
+    {"w": "THEM", "s": 1.2, "at": "them"}]},
+  {"beat": "b37", "arch": "hero-behind", "tr": "whip", "runs": [
+    {"w": "PURPLE", "c": "accent", "at": "purple", "g": 1.1}]},
+  {"beat": "b39", "arch": "mixed-stack", "tr": "zoom-blur", "runs": [
+    {"w": "50 MILLION", "s": 1.2, "c": "gold", "at": "50", "g": 0.6},
+    {"w": "views on", "r": "serif-italic", "s": 0.75, "at": "views"},
+    {"w": "ONE VIDEO", "r": "condensed", "s": 1.0, "at": "one"}]},
+  {"beat": "b40", "arch": "mixed-stack", "runs": [
+    {"w": "than", "r": "serif-italic", "s": 0.8, "at": "than"},
+    {"w": "A MILLION", "r": "condensed", "s": 0.9, "at": "million"},
+    {"w": "on 50 videos", "r": "serif-italic", "s": 0.9, "at": "on"}]}
+ ]
+}

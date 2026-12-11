@@ -1,0 +1,6 @@
+{"template":"moving-captions","beats":[
+ {"beat":"b01","arch":"mixed-stack","runs":[{"w":"the","r":"serif-italic","s":0.8,"at":"0.20s"},{"w":"STOCK CAR","r":"condensed","s":1.0,"at":"0.50s"},{"w":"STORY","s":1.2,"c":"accent","at":"0.90s","g":0.6}]},
+ {"beat":"b02","arch":"hero-behind","tr":"zoom-blur","runs":[{"w":"LEGEND","at":"0.30s","g":1.0}]},
+ {"beat":"b03","arch":"word-flash","tr":"whip","runs":[{"w":"FAST","at":"0.15s"},{"w":"LOUD","c":"accent","at":"0.80s"}]},
+ {"beat":"b04","arch":"depth-3d","runs":[{"w":"BUILT","s":1.0,"at":"0.20s"},{"w":"by hand","r":"serif-italic","s":0.8,"at":"0.60s"},{"w":"FROM ZERO","r":"condensed","s":1.0,"c":"gold","at":"1.00s"}]},
+ {"beat":"b05","arch":"mixed-stack","runs":[{"w":"listen","r":"serif-italic","s":0.9,"at":"0.40s"},{"w":"CLOSELY","s":1.1,"at":"0.80s"}]}]}

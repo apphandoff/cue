@@ -1,0 +1,78 @@
+cue version=1 canvas="1080x1920" fps=30 template="moving-captions@1"
+
+timeline {
+    source "clip" media="blob:3a2885227ed1a4220fd832110a371a14812569bb2389010a096a4576dd667cc3" in="00:00:00.000" out="00:01:39.590"
+    cut grid="words" pacing="natural" drop="b05 b08 b09 b10 b13 b14 b15 b16 b17 b18 b19 b21 b22 b23 b24 b25 b26 b27 b28 b29 b30 b31 b32 b33 b34 b35 b36 b37 b38 b39 b40 b41"
+}
+
+
+beat "b01" archetype="hero-behind" {
+    camera "b01.cam" rig="follow" anchor="subject.face" lag=0.18 stiffness=200 drift="breath"
+    matte "b01.subject" of="clip.person" z=0
+    text "b01.w1" role="display" slot="VIRAL" anchor="frame.center" side="behind" size=0.1769 offset="+0.0018,+0.3453" z=-0.050 tint="ink" tracking=-0.045 in="blur-pop" glow=1.10 at="b01+1.315s"
+}
+
+beat "b02" archetype="mixed-stack" {
+    camera "b02.cam" rig="follow" anchor="subject.face" lag=0.18 stiffness=200 drift="breath"
+    text "b02.w1" role="serif-italic" slot="something" anchor="frame.center" side="front" size=0.0530 offset="-0.0001,+0.4086" z=0.050 tint="ink" tracking=-0.010 in="blur-pop" shadow-blur=0.016 shadow-alpha=0.55 at="b02+0.515s"
+    text "b02.w2" role="display" slot="NEVER" anchor="frame.center" side="front" size=0.0735 offset="-0.0007,+0.3449" z=0.051 tint="accent" tracking=-0.045 in="blur-pop" glow=0.60 bloom-tint="accent" shadow-blur=0.016 shadow-alpha=0.55 at="b02+0.875s"
+    text "b02.w3" role="condensed" slot="DONE BEFORE" anchor="frame.center" side="front" size=0.0588 offset="-0.0004,+0.2918" z=0.052 tint="ink" tracking=-0.020 in="blur-pop" shadow-blur=0.016 shadow-alpha=0.55 at="b02+1.235s"
+}
+transition "b02.in" kind="zoom-blur" from="b01" to="b02" motive="camera"
+
+beat "b03" archetype="breathe" {
+    camera "b03.cam" rig="follow" anchor="subject.face" lag=0.18 stiffness=200 drift="breath"
+    text "b03.w1" role="serif-italic" slot="I've told this story" anchor="frame.center" side="front" size=0.0727 offset="+0.0011,+0.2430" z=0.050 tint="ink" tracking=-0.010 in="blur-pop" shadow-blur=0.016 shadow-alpha=0.55 at="b03+0.155s"
+    text "b03.win" role="display" slot="TOLD" anchor="frame.center" side="front" size=0.150 offset="+0.0000,-0.2500" z=0.060 tint="ink" tracking=-0.045
+    view "b03.fill" of="subject.eyes" zoom=1.0 radius=0 size=0.22 anchor="frame.center" offset="+0.0000,-0.2500" z=0.070 matte-of="b03.win" matte="alpha"
+    text "b03.scr" role="display" slot="SCREEN" anchor="frame.center" side="front" size=0.080 offset="+0.0000,-0.4000" z=0.080 tint="gold" blend="screen" glow=0.8 bloom-tint="gold"
+}
+
+beat "b04" archetype="depth-3d" {
+    camera "b04.cam" rig="follow" anchor="subject.face" lag=0.18 stiffness=200 drift="breath" aperture=2.6 focus="b04.w1"
+    text "b04.w1" role="display" slot="DRIVING" anchor="frame.center" side="front" size=0.0722 offset="-0.0283,+0.4029" z=0.200 tint="ink" tracking=-0.045 in="blur-pop" shadow-blur=0.016 shadow-alpha=0.55 at="b04+0.435s"
+    text "b04.w2" role="serif-italic" slot="down the road" anchor="frame.center" side="front" size=0.0577 offset="+0.0336,+0.3464" z=-0.300 tint="ink" tracking=-0.010 in="blur-pop" shadow-blur=0.016 shadow-alpha=0.55 at="b04+0.715s"
+    text "b04.w3" role="condensed" slot="A COW" anchor="frame.center" side="front" size=0.0866 offset="-0.0112,+0.2905" z=0.050 tint="ink" tracking=-0.020 in="blur-pop" shadow-blur=0.016 shadow-alpha=0.55 at="b04+2.155s"
+}
+
+beat "b06" archetype="hero-behind" {
+    camera "b06.cam" rig="follow" anchor="subject.face" lag=0.18 stiffness=200 drift="breath"
+    matte "b06.subject" of="clip.person" z=0
+    text "b06.w1" role="display" slot="PURPLE" anchor="frame.center" side="behind" size=0.1401 offset="-0.0004,+0.3407" z=-0.050 tint="accent" tracking=-0.045 in="blur-pop" glow=1.20 bloom-tint="accent" at="b06+1.415s"
+}
+transition "b06.in" kind="whip" from="b04" to="b06" motive="camera"
+
+beat "b07" archetype="word-flash" {
+    camera "b07.cam" rig="follow" anchor="subject.face" lag=0.18 stiffness=200 drift="breath"
+    text "b07.w1" role="display" slot="NEVER" anchor="frame.center" side="front" size=0.1389 offset="-0.0014,-0.3207" z=0.050 tint="ink" tracking=-0.045 in="blur-pop" shadow-blur=0.016 shadow-alpha=0.55 at="b07+0.675s" until="b07+0.895s"
+    text "b07.w2" role="display" slot="SEEN" anchor="frame.center" side="front" size=0.1784 offset="+0.0009,-0.3368" z=0.051 tint="ink" tracking=-0.045 in="blur-pop" shadow-blur=0.016 shadow-alpha=0.55 at="b07+0.895s" until="b07+1.095s"
+    text "b07.w3" role="display" slot="THAT" anchor="frame.center" side="front" size=0.1749 offset="+0.0000,-0.3338" z=0.052 tint="accent" tracking=-0.045 in="blur-pop" shadow-blur=0.016 shadow-alpha=0.55 at="b07+1.095s" until="b07+1.275s"
+    text "b07.w4" role="display" slot="BEFORE" anchor="frame.center" side="front" size=0.1216 offset="-0.0003,-0.3156" z=0.053 tint="ink" tracking=-0.045 in="blur-pop" shadow-blur=0.016 shadow-alpha=0.55 at="b07+1.275s"
+}
+
+beat "b11" archetype="impact-cut" {
+    camera "b11.cam" rig="follow" anchor="subject.face" lag=0.18 stiffness=200 drift="breath"
+    fx "b11.bw" kind="bw-grain" amount=1 z=0.02
+    text "b11.w1" role="condensed" slot="PURPLE COW" anchor="frame.center" side="front" size=0.0927 offset="-0.0025,+0.3023" z=0.050 tint="ink" tracking=-0.020 in="blur-pop" glow=0.80 shadow-blur=0.016 shadow-alpha=0.55
+}
+transition "b11.in" kind="bloom-flash" from="b07" to="b11" motive="exposure"
+
+beat "b12" archetype="detail-cutouts" {
+    camera "b12.cam" rig="follow" anchor="subject.face" lag=0.18 stiffness=200 drift="breath"
+    text "b12.w1" role="serif-italic" slot="just a little" anchor="frame.center" side="front" size=0.0980 offset="+0.0005,-0.2022" z=0.050 tint="ink" tracking=-0.010 in="blur-pop" shadow-blur=0.016 shadow-alpha=0.55 at="b12+1.035s"
+    text "b12.w2" role="display" slot="PURPLE" anchor="frame.center" side="front" size=0.1226 offset="-0.0003,-0.3140" z=0.051 tint="accent" tracking=-0.045 in="blur-pop" shadow-blur=0.016 shadow-alpha=0.55 at="b12+1.715s"
+    view "b12.cut1" of="subject.eyes" zoom=1.6 radius=0 size=0.105 anchor="frame.center" offset="-0.1465,+0.1523" z=0.10 in="blur-pop" at="b12+0.12s" {
+        wiggle prop="position" freq=0.4 amp=0.006
+    }
+    view "b12.cut2" of="subject.mouth" zoom=2.2 radius=0 size=0.105 anchor="frame.center" offset="+0.1465,-0.0377" z=0.12 in="blur-pop" at="b12+0.34s" {
+        wiggle prop="position" freq=0.4 amp=0.006
+    }
+}
+
+beat "b20" archetype="mixed-stack" {
+    camera "b20.cam" rig="follow" anchor="subject.face" lag=0.18 stiffness=200 drift="breath"
+    text "b20.w1" role="serif-italic" slot="ideas" anchor="frame.center" side="front" size=0.0528 offset="-0.0004,-0.1821" z=0.050 tint="ink" tracking=-0.010 in="blur-pop" shadow-blur=0.016 shadow-alpha=0.55 at="b20+0.375s"
+    text "b20.w2" role="condensed" slot="LIKE THE" anchor="frame.center" side="front" size=0.0497 offset="-0.0004,-0.2218" z=0.051 tint="ink" tracking=-0.020 in="blur-pop" shadow-blur=0.016 shadow-alpha=0.55 at="b20+0.895s"
+    text "b20.w3" role="display" slot="PURPLE COW" anchor="frame.center" side="front" size=0.0746 offset="-0.0013,-0.2741" z=0.052 tint="accent" tracking=-0.045 in="blur-pop" glow=0.70 bloom-tint="accent" shadow-blur=0.016 shadow-alpha=0.55 at="b20+1.135s"
+}
+transition "b20.in" kind="zoom-blur" from="b12" to="b20" motive="camera"

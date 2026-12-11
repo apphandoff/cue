@@ -1083,6 +1083,8 @@ fn timeline_rail(k: &KitIn<'_>) -> Result<KitOut, String> {
         fov: None,
         focus: None,
         aperture: None,
+        ramp: None,
+        ramp_len: None,
     };
     Ok(KitOut { pieces, camera: Some(camera) })
 }
@@ -1126,6 +1128,8 @@ fn halo_dial(k: &KitIn<'_>) -> Result<KitOut, String> {
         fov: None,
         focus: None,
         aperture: None,
+        ramp: None,
+        ramp_len: None,
     };
     Ok(KitOut { pieces: vec![halo, ring, dial_ring], camera: Some(camera) })
 }

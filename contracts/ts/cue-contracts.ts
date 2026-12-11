@@ -342,6 +342,13 @@ export type Camera = {
 	fov?: number | null,
 	focus?: NodeId | null,
 	aperture?: number | null,
+	/**
+	 *  Source speed-ramp into the cut (1.11): the footage accelerates over the beat's last
+	 *  `ramp-len` seconds from 1× to this peak speed (exponential ease-in), sampled through the
+	 *  shutter so fast spans smear. Audio keeps the authored span.
+	 */
+	ramp?: number | null,
+	ramp_len?: number | null,
 };
 
 export type CameraSpec = {

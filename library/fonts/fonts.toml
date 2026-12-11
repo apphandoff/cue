@@ -57,3 +57,10 @@ name = "Noto Color Emoji"
 class = "emoji"
 files = { regular = "NotoColorEmoji-COLRv1.ttf" }
 scripts = ["Emoji"]
+
+# The handwritten script role (moving-captions): Caveat, variable weight.
+[[family]]
+name = "Caveat"
+class = "script"
+files = { regular = "Caveat[wght].ttf" }
+scripts = ["Latin", "Cyrillic", "Common"]

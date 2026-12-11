@@ -73,6 +73,9 @@ pub struct PlanBeat {
     /// Live crops for detail-cutouts: eye.l, eye.r, eyes, mouth, hand.l, hand.r, face.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cut: Vec<String>,
+    /// Speed-ramp out of this beat: the source accelerates to this peak (e.g. 4) into the cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ramp: Option<f64>,
 }
 
 /// A moving-captions plan.
@@ -123,11 +126,13 @@ fn norm(w: &str) -> String {
 
 /// The Director Sheet: everything the model needs to plan, in a few kilobytes.
 #[must_use]
-pub fn sheet(smoke: &Smoke) -> serde_json::Value {
+pub fn sheet(smoke: &Smoke, window: Option<(f64, f64)>) -> serde_json::Value {
     let tracks = smoke.tracks();
     let beats: Vec<serde_json::Value> = smoke
         .records
         .iter()
+        // a window keeps the sheet to the stretch being cut (2-5 KB for a 15-30 s reel)
+        .filter(|r| window.is_none_or(|(a, b)| r.t.end > a && r.t.start < b))
         .map(|r| {
             let mid = Ticks::from_secs_f64((r.t.start + r.t.end) / 2.0);
             let face = tracks.rect("subject.face", mid).map(|f| [round2(f[0]), round2(f[1]), round2(f[2]), round2(f[3])]);
@@ -221,7 +226,7 @@ fn subject_in(solver: &Solver<'_>, b: &cue_doc::ir::IrBeat, tracks: &dyn Tracks,
 }
 
 /// The camera every beat runs: an operator following the face (late, part way), breathing.
-fn camera(beat: &str, arch: &str, focus: Option<&str>) -> String {
+fn camera(beat: &str, arch: &str, focus: Option<&str>, ramp: Option<f64>) -> String {
     let mut s = format!(
         "    camera \"{beat}.cam\" rig=\"follow\" anchor=\"subject.face\" lag=0.18 stiffness=200 drift=\"breath\""
     );
@@ -229,6 +234,9 @@ fn camera(beat: &str, arch: &str, focus: Option<&str>) -> String {
         && let Some(f) = focus
     {
         s.push_str(&format!(" aperture=2.6 focus=\"{f}\""));
+    }
+    if let Some(r) = ramp.filter(|r| *r > 1.0) {
+        s.push_str(&format!(" ramp={r:.2} ramp-len=0.35"));
     }
     s.push('\n');
     s
@@ -250,7 +258,7 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
     // framing pass: cameras only, so the solver sees the face where each beat's camera puts it
     let mut framing = String::new();
     for b in &plan.beats {
-        framing.push_str(&format!("beat \"{}\" {{\n{}}}\n", b.beat, camera(&b.beat, "", None)));
+        framing.push_str(&format!("beat \"{}\" {{\n{}}}\n", b.beat, camera(&b.beat, "", None, None)));
     }
     let keep: Vec<&str> = plan.beats.iter().map(|b| b.beat.as_str()).collect();
     let header = smoke.header_keep(&keep);
@@ -321,7 +329,7 @@ pub fn compile(smoke: &Smoke, style: &StyleCue, plan: &Plan) -> Result<(String, 
         };
         body.push_str(&format!("\nbeat \"{b}\" archetype=\"{}\" {{\n", pb.arch));
         let focus_id = (pb.arch == "depth-3d").then(|| format!("{b}.w1"));
-        body.push_str(&camera(b, &pb.arch, focus_id.as_deref()));
+        body.push_str(&camera(b, &pb.arch, focus_id.as_deref(), pb.ramp));
         let any_behind = solved.as_ref().is_some_and(|s| s.runs.iter().any(|o| o.behind));
         if any_behind {
             body.push_str(&format!("    matte \"{b}.subject\" of=\"clip.person\" z=0\n"));

@@ -307,6 +307,15 @@ pub struct Camera {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub aperture: Option<f64>,
+    /// Source speed-ramp into the cut (1.11): the footage accelerates over the beat's last
+    /// `ramp-len` seconds from 1× to this peak speed (exponential ease-in), sampled through the
+    /// shutter so fast spans smear. Audio keeps the authored span.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub ramp: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub ramp_len: Option<f64>,
 }
 
 /// Light kinds (01 §5).
@@ -967,6 +976,8 @@ pub fn kind_keys(kind: NodeKind) -> &'static [&'static str] {
             "fov",
             "focus",
             "aperture",
+            "ramp",
+            "ramp-len",
         ],
         NodeKind::Light => &["kind", "preset", "aim", "angle", "softness", "warmth", "intensity"],
         NodeKind::Component => &["use"],
@@ -2647,6 +2658,8 @@ fn parse_camera(cx: &mut Cx<'_>, r: &mut NodeReader<'_>, at: &str, pos: (u32, u3
     let fov = r.num_in(cx, "fov", 5.0, 120.0);
     let focus = if r.has("focus") { r.parsed(cx, "focus", Code::NodeId, NodeId::parse) } else { None };
     let aperture = r.num_in(cx, "aperture", 0.5, 32.0);
+    let ramp = r.num_in(cx, "ramp", 1.0, 16.0);
+    let ramp_len = r.num_in(cx, "ramp-len", 0.05, 2.0);
     // rig-specific dials not used by this rig are unknown
     let used_by_rig: &[&str] = match rig_s.as_str() {
         "push" | "pull" => &["amount", "curve", "spring"],
@@ -2674,7 +2687,7 @@ fn parse_camera(cx: &mut Cx<'_>, r: &mut NodeReader<'_>, at: &str, pos: (u32, u3
     if r.has("reason") && drift.is_none() {
         let _ = r.str(cx, "reason");
     }
-    rig.map(|rig| Camera { rig, drift, fov, focus, aperture })
+    rig.map(|rig| Camera { rig, drift, fov, focus, aperture, ramp, ramp_len })
 }
 
 /// Read `slots { … }` and `dials { … }` blocks of a component instance.

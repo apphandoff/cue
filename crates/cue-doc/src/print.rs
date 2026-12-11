@@ -314,6 +314,12 @@ fn camera(c: &Camera, p: &mut Vec<String>) {
     if let Some(a) = c.aperture {
         p.push(format!("aperture={}", num(a)));
     }
+    if let Some(a) = c.ramp {
+        p.push(format!("ramp={}", num(a)));
+    }
+    if let Some(a) = c.ramp_len {
+        p.push(format!("ramp-len={}", num(a)));
+    }
 }
 
 fn light(l: &Light, p: &mut Vec<String>) {

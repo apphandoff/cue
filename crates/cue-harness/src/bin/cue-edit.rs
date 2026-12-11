@@ -1,10 +1,11 @@
 //! `cue-edit`: the moving-captions choreography harness.
 //!
 //! ```text
-//! cue-edit sheet   <clip>                                  Director Sheet JSON on stdout
+//! cue-edit sheet   <clip> [from to]                        Director Sheet JSON on stdout (optional window, secs)
 //! cue-edit compile <clip> <plan.json> <scene.kdl>          plan -> scene, solver report on stdout
 //! cue-edit strip   <clip> <plan.json> <out.jpg> [height] [beat:secs,...]
 //! cue-edit sheet-motion <clip> <plan.json> <out.jpg> [height]   every beat as a row of 5 frames
+//! cue-edit strip-kdl <clip> <scene.kdl> <out.jpg> <height> <beat:secs,...>   a hand-written scene
 //! cue-edit export  <clip> <plan.json> <out.mp4>            1080x1920 H.264 with the source audio
 //! ```
 //!
@@ -83,7 +84,12 @@ fn main() {
         "sheet" => {
             need(2);
             let smoke = open(Path::new(&a[1]));
-            println!("{}", serde_json::to_string(&edit::sheet(&smoke)).unwrap_or_default());
+            // optional window: `cue-edit sheet <media> [from_s to_s]`
+            let window = match (a.get(2).and_then(|v| v.parse().ok()), a.get(3).and_then(|v| v.parse().ok())) {
+                (Some(x), Some(y)) => Some((x, y)),
+                _ => None,
+            };
+            println!("{}", serde_json::to_string(&edit::sheet(&smoke, window)).unwrap_or_default());
         }
         "compile" => {
             need(4);

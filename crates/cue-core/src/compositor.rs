@@ -1438,7 +1438,7 @@ impl Engine {
         let zoom = cam.plate[3] / (1.0 - cam.dolly).max(0.2);
         let palette = |n: &str| ir.palette.get(n).copied();
         let source = ir.audio.iter().find(|a| a.id.is_none()).map(|a| a.media.clone());
-        let src_t = beat.map_or(t, |b| b.src.start + (t - b.span.start));
+        let (src_t, ramp_speed) = beat.map_or((t, 1.0), |b| ramp_src(b, t));
         let mut fx_halation = 0.0;
         let mut passes: Vec<FxPass> = Vec::new();
         let t_secs = t.as_secs_f64() as f32;
@@ -1465,6 +1465,20 @@ impl Engine {
             && let Some(i) = self.footage_temp(media, m, src_t, &mut temps, &mut seen, &mut conv, &mut fbufs)
         {
             draws.push(footage_card(Tex::Temp(i), zoom, plate_roll, None, f64::NEG_INFINITY));
+            // a fast speed-ramp blends the source frames the shutter sweeps over (frame-blend smear)
+            if ramp_speed > 1.3 {
+                let half = Ticks::from_secs_f64((ramp_speed - 1.0) * 0.5 / ir.fps.as_f64().max(1.0));
+                for (k, (dt, a)) in [(half, 0.5f64), (Ticks(-half.0), 1.0 / 3.0)].into_iter().enumerate() {
+                    if let Some(j) =
+                        self.footage_temp(media, m, src_t + dt, &mut temps, &mut seen, &mut conv, &mut fbufs)
+                    {
+                        let mut c = footage_card(Tex::Temp(j), zoom, plate_roll, None, f64::NEG_INFINITY);
+                        c.opacity = a;
+                        c.order = (f64::NEG_INFINITY, format!("~footage{}", k + 1).into());
+                        draws.push(c);
+                    }
+                }
+            }
         }
         // the matted subject: explicit matte nodes, or implicit when text sits behind
         let mut subject_needed = behind && !has_matte;
@@ -3591,6 +3605,20 @@ pub fn f16_to_f32(h: u16) -> f32 {
 pub fn srgb_encode(v: f32) -> f32 {
     let v = v.clamp(0.0, 1.0);
     if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+}
+
+/// Source time for output time `t` in beat `b`, and the instantaneous source speed: 1× until
+/// the camera's `ramp` window, then an exponential ease-in `v = 1 + (peak - 1)·x³` up to the cut.
+fn ramp_src(b: &IrBeat, t: Ticks) -> (Ticks, f64) {
+    let d = (t - b.span.start).as_secs_f64();
+    let base = b.src.start + (t - b.span.start);
+    let Some(c) = b.camera.authored.as_ref() else { return (base, 1.0) };
+    let Some(peak) = c.ramp.filter(|p| *p > 1.0) else { return (base, 1.0) };
+    let len_beat = (b.span.end - b.span.start).as_secs_f64();
+    let len = c.ramp_len.unwrap_or(0.35).min(len_beat).max(1e-3);
+    let x = ((d - (len_beat - len)) / len).clamp(0.0, 1.0);
+    let extra = len * (peak - 1.0) * x.powi(4) / 4.0;
+    (base + Ticks::from_secs_f64(extra), 1.0 + (peak - 1.0) * x.powi(3))
 }
 
 fn footage_card(tex: Tex, zoom: f64, roll: f64, material: Option<Material>, z: f64) -> CardDraw {

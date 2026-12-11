@@ -10,7 +10,7 @@ fps      = 30
 key      = "tpl_moving_captions_v1"
 
 [type]
-roles = { display = "Inter Display:900", condensed = "Noto Sans Condensed:900", sans-bold = "Inter Display:800", serif-italic = "Instrument Serif:italic", script = "Instrument Serif:italic", caption = "Inter:700" }
+roles = { display = "Inter Display:900", condensed = "Noto Sans Condensed:900", sans-bold = "Inter Display:800", serif-italic = "Instrument Serif:italic", script = "Caveat:700", caption = "Inter:700" }
 caption = { role = "caption", case = "upper", tracking = -0.02, max_words = 4 }
 keyword = { role = "display", scale = [1.6, 3.2] }
 

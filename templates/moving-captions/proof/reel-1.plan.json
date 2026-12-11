@@ -1,0 +1,33 @@
+{
+ "template": "moving-captions",
+ "beats": [
+  {"beat": "b01", "arch": "hero-behind", "ramp": 4, "runs": [
+    {"w": "VIRAL", "at": "viral", "g": 1.1}]},
+  {"beat": "b02", "arch": "mixed-stack", "tr": "zoom-blur", "runs": [
+    {"w": "something", "r": "serif-italic", "s": 0.9, "at": "something"},
+    {"w": "NEVER", "s": 1.25, "c": "accent", "at": "never", "g": 0.6},
+    {"w": "DONE BEFORE", "r": "condensed", "s": 1.0, "at": "done"}]},
+  {"beat": "b03", "arch": "breathe", "runs": [
+    {"w": "I've told this story", "r": "serif-italic", "s": 1.0, "at": "told"}]},
+  {"beat": "b04", "arch": "depth-3d", "ramp": 4, "runs": [
+    {"w": "DRIVING", "s": 1.0, "at": "driving"},
+    {"w": "down the road", "r": "serif-italic", "s": 0.8, "at": "down"},
+    {"w": "A COW", "r": "condensed", "s": 1.2, "at": "cow"}]},
+  {"beat": "b06", "arch": "hero-behind", "tr": "whip", "runs": [
+    {"w": "PURPLE", "c": "accent", "at": "purple", "g": 1.2}]},
+  {"beat": "b07", "arch": "word-flash", "runs": [
+    {"w": "NEVER", "at": "never"},
+    {"w": "SEEN", "at": "seen"},
+    {"w": "THAT", "c": "accent", "at": "that"},
+    {"w": "BEFORE", "at": "before"}]},
+  {"beat": "b11", "arch": "impact-cut", "tr": "bloom-flash", "runs": [
+    {"w": "PURPLE COW", "r": "condensed", "s": 1.3, "at": "purple", "g": 0.8}]},
+  {"beat": "b12", "arch": "detail-cutouts", "cut": ["eyes", "mouth"], "runs": [
+    {"w": "just a little", "r": "serif-italic", "s": 0.8, "at": "just"},
+    {"w": "PURPLE", "c": "accent", "s": 1.0, "at": "purple"}]},
+  {"beat": "b20", "arch": "mixed-stack", "tr": "zoom-blur", "runs": [
+    {"w": "ideas", "r": "serif-italic", "s": 0.85, "at": "ideas"},
+    {"w": "LIKE THE", "r": "condensed", "s": 0.8, "at": "like"},
+    {"w": "PURPLE COW", "s": 1.2, "c": "accent", "at": "purple", "g": 0.7}]}
+ ]
+}

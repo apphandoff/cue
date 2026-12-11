@@ -1659,6 +1659,21 @@
             "null"
           ],
           "format": "double"
+        },
+        "ramp": {
+          "description": "Source speed-ramp into the cut (1.11): the footage accelerates over the beat's last\n`ramp-len` seconds from 1× to this peak speed (exponential ease-in), sampled through the\nshutter so fast spans smear. Audio keeps the authored span.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "ramp_len": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
         }
       },
       "required": [

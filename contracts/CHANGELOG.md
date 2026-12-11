@@ -14,6 +14,8 @@ and record it here and in `STATE.md`.
 - `TransitionKind` adds `zoom-blur` and `bloom-flash` (whip already existed).
 - The style header's `[optics]` accepts `bloom` and `bloom_threshold` for the HDR bloom pyramid.
 - The library curves list adds `expo-out` and `expo-in-out`.
+- `camera` gains `ramp=` (1..=16, peak source speed into the cut) and `ramp-len=` (seconds,
+  default 0.35): a source speed-ramp with an expo ease-in, frame-blended while fast.
 - Regenerated node, style-header and transition schemas plus TypeScript bindings.
 
 ## 1.10.0 — cinema layers
