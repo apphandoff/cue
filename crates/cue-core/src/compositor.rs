@@ -1474,7 +1474,7 @@ impl Engine {
                     {
                         let mut c = footage_card(Tex::Temp(j), zoom, plate_roll, None, f64::NEG_INFINITY);
                         c.opacity = a;
-                        c.order = (f64::NEG_INFINITY, format!("~footage{}", k + 1).into());
+                        c.order = (f64::NEG_INFINITY, format!("~footage{}", k + 1));
                         draws.push(c);
                     }
                 }

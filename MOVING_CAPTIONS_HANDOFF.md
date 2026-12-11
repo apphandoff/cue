@@ -58,7 +58,7 @@ The whole sheet for the 99.6 s speech clip is 7.1 KB (≈ 2 000 tokens).
 | export reel-1, 17.5 s | **92.9 s** (218 s on an earlier run while other jobs shared the CPU) |
 | export reel-2, 22.3 s | **205 s** |
 | export regression clip (1), portrait | **316.5 s** |
-| export regression clip (2), landscape | **CLIP2_EXPORT** |
+| export regression clip (2), landscape | **65.3 s** |
 | index the 99.6 s speech clip (local Whisper large-v3-turbo on CPU, align, prosody, person geometry, eyes) | ≈ 6.5 min |
 | RVM subject matte, 92 s of 1080p footage | 400 s |
 
@@ -125,6 +125,10 @@ $clip = "ref\test-onto\IBl0wFSfAHpIyb7P.mp4"; $p = "templates\moving-captions\pr
 ```
 
 Hygiene: `cargo clippy --workspace -- -D warnings` is clean; `#![deny(clippy::todo, clippy::unimplemented)]` untouched.
+Tests on this box: `cue-contracts` (26 + 3 goldens + 5 FSM), `cue-doc` (7 + 10), `cue-harness` lib (13) and
+`cue-core` lib (33) pass. The real-clip integration suites (`cue-harness/tests/{arthur,canvas,verbs}.rs`)
+were not run here: they need the P3 fixture that `cargo xtask accept p3` cuts with `h264_nvenc`,
+which this GPU-less box cannot do. Run them on the Windows GPU machine.
 
 ## Footage
 
