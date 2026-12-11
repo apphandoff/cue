@@ -160,14 +160,17 @@ fn deal(st: &mut NodeState, kind: ArrangeKind, i: u32, n: u32, spread: f64, p: f
             // a curved run stepping down and bowing out: each card flies in from above and
             // outside (the side the deck bows toward), turning as it lands, so the deck peels
             // out along a curve beside the speaker (the reference reels' card cascades)
+            // a deck set right of centre is mirrored: it bows and flies in from the right
+            // edge, the edge nearest it, so the cascade never crosses the speaker
+            let m = if st.pos[0] > 0.0 { -1.0 } else { 1.0 };
             let bow = c * c * 0.018 * spread * k;
-            let target = [c * 0.03 * spread * k - bow, -c * 0.105 * spread * k];
-            let from = [target[0] - 0.32 * k, target[1] + 0.42 * k];
+            let target = [m * (c * 0.03 * spread * k - bow), -c * 0.105 * spread * k];
+            let from = [target[0] - m * 0.32 * k, target[1] + 0.42 * k];
             let q = 1.0 - p;
             st.pos[0] += target[0] + (from[0] - target[0]) * q;
             st.pos[1] += target[1] + (from[1] - target[1]) * q;
-            st.rotation += c * 3.5 + 28.0 * q;
-            st.spin += 16.0 * spread.min(1.5) * (0.4 + 0.6 * q);
+            st.rotation += m * (c * 3.5 + 28.0 * q);
+            st.spin += m * 16.0 * spread.min(1.5) * (0.4 + 0.6 * q);
             st.tilt += 8.0 * q;
             st.opacity *= (raw * 4.0).clamp(0.0, 1.0);
         }

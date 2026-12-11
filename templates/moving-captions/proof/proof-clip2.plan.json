@@ -1,0 +1,21 @@
+{"template":"moving-captions","beats":[
+ {"beat":"b01","arch":"hero-behind","marks":["burst"],"runs":[
+   {"w":"most people quit","r":"sans-bold","s":0.55,"at":"0.10s"},
+   {"w":"EARLY","r":"condensed","s":2.4,"g":0.5,"c":"gold","at":"0.45s"},
+   {"w":"way too","r":"script","s":1.0,"c":"gold","g":0.4,"at":"0.95s"}]},
+ {"beat":"b02","arch":"mixed-stack","tr":"whip","cam":"tilt","marks":["brackets","burst"],"runs":[
+   {"w":"the first year is","r":"sans-bold","p":"arc-head","at":"0.10s"},
+   {"w":"HARDEST","r":"condensed","s":1.5,"c":"accent","g":0.6,"at":"0.85s"}]},
+ {"beat":"b03","arch":"mixed-stack","tr":"zoom-blur","cards":4,"big":true,"marks":["arrow"],"runs":[
+   {"w":"every rep","r":"sans-bold","s":0.6,"at":"0.05s"},
+   {"w":"COUNTS","r":"condensed","s":1.3,"c":"gold","g":0.4,"at":"0.40s"}]},
+ {"beat":"b04","arch":"depth-3d","tr":"whip","runs":[
+   {"w":"DAY 1","r":"condensed","s":1.4,"c":"muted","z":-0.4,"at":"0.05s"},
+   {"w":"KEEP GOING","r":"condensed","s":1.3,"c":"gold","g":0.4,"z":0.35,"p":"plane","x":"extrude","at":"0.35s"}]},
+ {"beat":"b05","arch":"mixed-stack","tr":"bloom-flash","cam":"push-hard","look":"mono","redact":true,"runs":[
+   {"w":"NO","r":"condensed","s":1.0,"at":"0.15s"},
+   {"w":"SHORT","r":"condensed","s":1.0,"at":"0.15s"},
+   {"w":"CUTS","r":"condensed","s":1.2,"c":"accent","g":0.6,"at":"0.15s"}]},
+ {"beat":"b06","arch":"breathe","tr":"whip","marks":["underline"],"runs":[
+   {"w":"stay the course","r":"script","s":1.6,"c":"gold","g":0.5,"at":"0.05s"}]}
+]}

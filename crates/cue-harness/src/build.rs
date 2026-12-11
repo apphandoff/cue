@@ -651,28 +651,6 @@ fn tune_timeline(d: &mut SceneDoc, dials: &BTreeMap<String, DialValue>) -> Resul
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn attrs_replace_and_keep_quotes() {
-        let t = "    camera \"b03.cam\" rig=\"push\" amount=0.03 curve=\"glide\" drift=\"breath\"";
-        let s = set_attr(t, "amount", "0.06");
-        assert_eq!(s, "    camera \"b03.cam\" rig=\"push\" curve=\"glide\" drift=\"breath\" amount=0.06");
-        let t2 = "    component \"b01.tag\" use=\"tape-label\" anchor=\"zone:best\" {\n        slots {\n        }\n    }";
-        let s2 = set_attr(t2, "zone", "\"top right\"");
-        assert!(s2.starts_with("    component \"b01.tag\" use=\"tape-label\" anchor=\"zone:best\" zone=\"top right\" {\n"), "{s2}");
-    }
-
-    #[test]
-    fn contrast_is_wcag() {
-        let w = image::Rgba([255, 255, 255, 255]);
-        let k = image::Rgba([0, 0, 0, 255]);
-        let r = (rel_lum(&w) + 0.05) / (rel_lum(&k) + 0.05);
-        assert!((r - 21.0).abs() < 1e-6);
-    }
-}
 
 /// Shared semantic placement for interactive and batch editing.
 pub(crate) fn placement(doc0: &SceneDoc, comp: &ComponentDoc, a: &PlaceArgs) -> Result<(NodeId, Node), VerbError> {
@@ -725,4 +703,27 @@ pub(crate) fn placement(doc0: &SceneDoc, comp: &ComponentDoc, a: &PlaceArgs) -> 
     };
     let node = parse_node_in(doc0, &a.beat, &node_text(&a.slots))?;
     Ok((id, node))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attrs_replace_and_keep_quotes() {
+        let t = "    camera \"b03.cam\" rig=\"push\" amount=0.03 curve=\"glide\" drift=\"breath\"";
+        let s = set_attr(t, "amount", "0.06");
+        assert_eq!(s, "    camera \"b03.cam\" rig=\"push\" curve=\"glide\" drift=\"breath\" amount=0.06");
+        let t2 = "    component \"b01.tag\" use=\"tape-label\" anchor=\"zone:best\" {\n        slots {\n        }\n    }";
+        let s2 = set_attr(t2, "zone", "\"top right\"");
+        assert!(s2.starts_with("    component \"b01.tag\" use=\"tape-label\" anchor=\"zone:best\" zone=\"top right\" {\n"), "{s2}");
+    }
+
+    #[test]
+    fn contrast_is_wcag() {
+        let w = image::Rgba([255, 255, 255, 255]);
+        let k = image::Rgba([0, 0, 0, 255]);
+        let r = (rel_lum(&w) + 0.05) / (rel_lum(&k) + 0.05);
+        assert!((r - 21.0).abs() < 1e-6);
+    }
 }

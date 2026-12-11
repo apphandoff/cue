@@ -134,6 +134,8 @@ which this GPU-less box cannot do. Run them on the Windows GPU machine.
 
 ## Proof v2 (on `main`)
 
+_Superseded by Proof v3 below: the hand-written `proof-clip{1,2}.kdl` scenes these commands name were removed; use the JSON plans._
+
 The earlier landscape renders were squished: source uv was mapped with the frame's aspect.
 Fixed in the solver, the footage card shader, the effect prelude's `footage_uv` and the critic;
 a wider source is now cover-cropped at 1:1 pixel aspect, and `Solver::beat_rest` slides the kept
@@ -149,7 +151,7 @@ target/release/cue-edit sheet-kdl  "ref/test-onto/clip (2).mp4" $P/proof-clip2.k
 target/release/cue-edit export-kdl "ref/test-onto/clip (2).mp4" $P/proof-clip2.kdl target/portfolio-proof/proof-clip2.mp4
 ```
 
-Recipes, as written in those two scenes (copy a beat block to reuse one):
+Recipes, as written in the v2 hand scenes (now superseded by the v3 plans below):
 1. Kinetic stack + card cascade: `per="word"` line with stagger and blur-pop; `group arrange="cascade"`
    of `prop res="@res:cards/…"`; a big card flying in with a glow flash; a condensed hero
    `side="behind"` with a subject matte, glow 4→0.5 and blur 1.6→0; script with `animate prop="reveal"`;
@@ -161,6 +163,62 @@ Recipes, as written in those two scenes (copy a beat block to reuse one):
    `redact-bar` shapes sliding off each word; `bloom-flash` cut (`motive="exposure"`).
 
 Timing is the index's beat and word grid (`cut grid="words"`); nothing is gated on audio.
+
+## Proof v3: compiled from JSON plans (on `main`)
+
+The v2 scenes were hand-written KDL while `cue-edit compile` still produced a static
+box-packer layout. v3 retires that: both proofs now compile 100% from a compact JSON plan
+through `cue-edit` (no hand KDL, no coordinates in the plan), and the compiler drives the
+real engine primitives.
+
+```bash
+. env.sh && export CUE_RES=/path/to/res     # env.sh lives outside the repo
+P=templates/moving-captions/proof
+target/release/cue-edit export "ref/test-onto/clip (1).mp4" $P/proof-clip1.plan.json target/portfolio-proof/proof-clip1.mp4
+target/release/cue-edit export "ref/test-onto/clip (2).mp4" $P/proof-clip2.plan.json target/portfolio-proof/proof-clip2.mp4
+# export also writes the compiled scene beside the mp4 (proof-clip1.kdl)
+ffmpeg -i target/portfolio-proof/proof-clip1.mp4 -vf "fps=4,scale=180:-1,tile=12x6" -frames:v 1 proof-clip1-frames.jpg
+```
+
+What the compiler now does per beat (`crates/cue-harness/src/edit.rs`):
+- **Camera on every beat**: the plan's `cam` (push, push-hard, slam, pull, truck, tilt, rack)
+  or the archetype's default; truck heads toward the free side; rack runs between the
+  nearest and farthest runs; breath drift always on; `ramp` speed-ramps into the cut.
+- **Free side** from the whole head track, not the face box. When the head fills the width
+  (tight profile), cards go into the face's lead room, never over the back of the head.
+- **Kinetic type**: front runs set `path="line"` per word (stagger 0.07 s) or per glyph
+  (0.035 s) with blur-pop; held type drifts and pushes to 1.035; everything exits (`float`,
+  `rack-focus` behind) before the cut.
+- **Behind-the-head hero**: only the biggest run goes behind, centred on the crown (face top
+  plus a third of its height); the rest stack in front below it. If the head would hide more
+  than half the hero (no headroom, as in both test clips' opening shots) it falls forward.
+- **Run fields**: `p` = line | arc | arc-head | wrap | spine | plane; `x` = selection | extrude.
+  `arc-head` / `wrap` bend the run around `subject.head` and fall back to a free arc when the
+  crown would leave the frame. `selection` hugs the measured ink band (compositor) and the
+  lockup keeps that run 0.04 off the frame edges so the handles show.
+- **Beat fields**: `cards` (cascade deck of N, mirrored to the free side, staggered landing
+  with an impact glow, micro-drift, staggered peel-out before the cut), `big` (a slammed big
+  card), `marks` (underline, burst, arrow, brackets; hairline 1.5-2.5 px at any size),
+  `look:"mono"` (bw grain on the background + a despeckled silhouette rim, text raised over
+  it), `redact` (a bar per line sized to that line's ink, sliding off in turn; the word's
+  glow is held dark until its bar has gone, so nothing bleeds out).
+- **Refused**: raw rectangular eye/mouth crops (`cut` only takes eyes, eye.l, eye.r, mouth,
+  face, hand.l, hand.r, shown as framed loupes), unknown words and unknown cameras.
+
+Engine fixes that came with it: cascade decks mirror on the left (`solver.rs`); the glyph
+selection frame measures the inked rows (`compositor.rs`); `rect` generator takes a `length`
+dial for bars (`raster.rs`); `silhouette-glow` despeckles its edge with a ring average
+(`silhouette-glow.wgsl`).
+
+Checks: `cargo clippy --workspace --all-targets -- -D warnings` clean; `cue-core` lib 35/35,
+`cue-harness` lib + unit tests pass, `cue-contracts` 26/26, `cue-doc` 7/7;
+`cargo xtask contracts --check` 58 files match. `tests/arthur.rs` needs the P3 fixtures
+(`cargo xtask accept p3` on the GPU box) and was not run here.
+
+Open: both test clips have little headroom, so the behind-the-head hero falls forward on
+their opening beats; it needs a shot with headroom (or a reframe that lowers the speaker) to
+show. Clip 3 and 4 by those names are not in `ref/test-onto/` (only clip (1), clip (2),
+`IBl0wFSfAHpIyb7P.mp4` and `Man_working_in_coffee_shop_c2b7a449.mp4`).
 
 ## Footage
 

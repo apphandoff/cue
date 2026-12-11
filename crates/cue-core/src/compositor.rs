@@ -1968,6 +1968,26 @@ impl Engine {
                     }
                     let width = f64::from(line.width) * k;
                     let line_h = f64::from(rh) * k;
+                    // a selection hugs the ink, not the line box: the rows the glyphs actually
+                    // cover (caps sit high in a line box sized for ascenders and descenders)
+                    let ink_band = if g.finish == GlyphFinish::Selection {
+                        let r = raster::text(&line, 1.0, raster::TextLayer::Type);
+                        let row_inked = |y: u32| {
+                            (0..r.w).any(|x| r.rgba.get(((y * r.w + x) * 4 + 3) as usize).is_some_and(|a| *a > 24))
+                        };
+                        let top = (0..r.h).find(|y| row_inked(*y));
+                        let bot = (0..r.h).rev().find(|y| row_inked(*y));
+                        match (top, bot) {
+                            (Some(t0), Some(t1)) if t1 > t0 => {
+                                let (t0, t1) = (f64::from(t0), f64::from(t1) + 1.0);
+                                // (offset of the ink centre above the unit centre, ink height)
+                                Some(((f64::from(r.h) / 2.0 - (t0 + t1) / 2.0) * k, (t1 - t0) * k))
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
                     let on_plate = |p: [f64; 2]| crate::solver::plate_point(cam.plate, p);
                     let scene_rect = |r: [f64; 4]| {
                         let c = on_plate(crate::solver::to_scene([r[0] + r[2] / 2.0, r[1] + r[3] / 2.0], src_aspect));
@@ -2071,11 +2091,12 @@ impl Engine {
                         if pill && g.per == GlyphUnit::Word && p.opacity > 0.0 {
                             badges.push(([p.pos[0], p.pos[1]], size, p.opacity, p.rotation));
                         }
+                        let (cy, bh) = ink_band.map_or((p.pos[1], size[1]), |(dy, ih)| (p.pos[1] + dy * p.scale, ih * p.scale));
                         bbox = [
                             bbox[0].min(p.pos[0] - size[0] / 2.0),
-                            bbox[1].min(p.pos[1] - size[1] / 2.0),
+                            bbox[1].min(cy - bh / 2.0),
                             bbox[2].max(p.pos[0] + size[0] / 2.0),
-                            bbox[3].max(p.pos[1] + size[1] / 2.0),
+                            bbox[3].max(cy + bh / 2.0),
                         ];
                         if p.opacity <= 0.0 {
                             continue;

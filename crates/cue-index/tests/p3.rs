@@ -52,6 +52,7 @@ fn fixtures() -> PathBuf {
     d
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 struct Quiet;
 impl ProgressSink for Quiet {
     fn progress(&self, _: StageId, _: f64) {}
@@ -263,6 +264,7 @@ fn norm(w: &str) -> String {
 }
 
 /// Pair `got` words with truth words in order by text.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn pair(truth: &[(f64, String)], got: &[(f64, String)]) -> Vec<(f64, f64)> {
     let mut out = Vec::new();
     let mut j = 0;

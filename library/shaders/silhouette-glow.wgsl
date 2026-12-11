@@ -1,4 +1,6 @@
-// Neon silhouette: a glowing tube traced round the subject's edge.
+// Neon silhouette: a glowing tube traced round the subject's edge. Specks are despeckled: a true
+// silhouette edge has as much subject as background on a wide ring round it, a stray blob of
+// matte (a mic stand, a desk corner) or a hole in it does not, so neither lights.
 // params: 0-2 colour (sRGB, default 0.25 0.9 1.0), 3 width (px at 1080p, default 5),
 //         4 glow (default 1), 5 background dim (0..1)
 fn effect(uv: vec2<f32>, px: vec2<f32>) -> vec4<f32> {
@@ -11,6 +13,7 @@ fn effect(uv: vec2<f32>, px: vec2<f32>) -> vec4<f32> {
     var lo = m;
     var hi = m;
     var halo = 0.0;
+    var ring = 0.0;
     for (var i = 0; i < 12; i = i + 1) {
         let a = f32(i) * 0.5235988;
         let d = vec2(cos(a), sin(a));
@@ -19,9 +22,12 @@ fn effect(uv: vec2<f32>, px: vec2<f32>) -> vec4<f32> {
         hi = max(hi, s);
         let far = matte(uv + d * wpx * 5.0 * r);
         halo = halo + abs(far - m);
+        ring = ring + matte(uv + d * wpx * 9.0 * r);
     }
-    let edge = smoothstep(0.25, 0.75, hi - lo);
-    halo = halo / 12.0;
+    ring = ring / 12.0;
+    let solid = smoothstep(0.12, 0.3, ring) * (1.0 - smoothstep(0.7, 0.88, ring));
+    let edge = smoothstep(0.25, 0.75, hi - lo) * solid;
+    halo = halo / 12.0 * solid;
     let flicker = 0.94 + 0.06 * noise(vec2(time() * 9.0, seed()));
     let g = param_or(4u, 1.0);
     let base = scene(uv).rgb * (1.0 - param(5u) * (1.0 - m));

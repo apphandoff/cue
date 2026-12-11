@@ -1,0 +1,24 @@
+{"template":"moving-captions","beats":[
+ {"beat":"b01","arch":"hero-behind","marks":["burst"],"runs":[
+   {"w":"nobody shows you","r":"sans-bold","s":0.55,"at":"0.10s"},
+   {"w":"BUILT","r":"condensed","s":2.6,"g":0.5,"c":"gold","at":"0.45s"},
+   {"w":"in public","r":"script","s":1.0,"c":"gold","g":0.4,"at":"0.95s"}]},
+ {"beat":"b02","arch":"mixed-stack","tr":"whip","cards":4,"big":true,"runs":[
+   {"w":"every tool","r":"sans-bold","s":0.6,"at":"0.05s"},
+   {"w":"I USE","r":"condensed","s":1.3,"c":"accent","g":0.5,"at":"0.35s"}]},
+ {"beat":"b03","arch":"mixed-stack","tr":"zoom-blur","cam":"tilt","marks":["brackets","burst"],"runs":[
+   {"w":"the part nobody films","r":"sans-bold","p":"arc-head","at":"0.10s"},
+   {"w":"WHERE IT HAPPENS","r":"condensed","s":1.0,"c":"gold","g":0.4,"at":"0.80s"}]},
+ {"beat":"b04","arch":"impact-cut","ramp":3,"runs":[
+   {"w":"MESSY","r":"condensed","s":1.3,"c":"accent","g":0.6,"x":"selection","at":"0.20s"},
+   {"w":"on purpose","r":"script","s":0.9,"at":"1.00s"}]},
+ {"beat":"b05","arch":"depth-3d","tr":"whip","runs":[
+   {"w":"DAY 1","r":"condensed","s":1.6,"c":"muted","z":-0.4,"at":"0.05s"},
+   {"w":"SHIP IT","r":"condensed","s":1.5,"c":"gold","g":0.4,"z":0.35,"p":"plane","x":"extrude","at":"0.35s"}]},
+ {"beat":"b06","arch":"mixed-stack","tr":"bloom-flash","cam":"push-hard","look":"mono","redact":true,"runs":[
+   {"w":"NOBODY","r":"condensed","s":1.0,"at":"0.15s"},
+   {"w":"WILL","r":"condensed","s":1.0,"at":"0.15s"},
+   {"w":"CARE","r":"condensed","s":1.2,"c":"accent","g":0.6,"at":"0.15s"}]},
+ {"beat":"b07","arch":"breathe","tr":"whip","marks":["underline"],"runs":[
+   {"w":"start today","r":"script","s":1.6,"c":"gold","g":0.5,"at":"0.05s"}]}
+]}

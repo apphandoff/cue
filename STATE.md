@@ -28,6 +28,14 @@ updated: 2026-12-11 · by: Claude (branch main) · commit: see `git log -1`
 - Outputs (Lavapipe): `target/portfolio-proof/proof-clip1.mp4` (16.7 s, 147 s to export), `proof-clip2.mp4` (15.85 s, 153 s), `proof-clip{1,2}-frames.jpg` every 0.25 s. Copied to `/mnt/project-files/cue-proof/`.
 - Checks: `cargo clippy --workspace -- -D warnings` clean; `cue-core` lib 35/35, `cue-critic` 0, `cue-doc` 7/7, `cue-contracts` 26/26, `cue-harness` 13/13 lib tests pass; `cargo xtask contracts --check` matches. Integration suites still need the GPU box.
 
+## Moving captions proof v3 (on `main`, 2026-12-11)
+- Proofs compile 100% from JSON plans through `cue-edit` (`templates/moving-captions/proof/proof-clip{1,2}.plan.json`); the hand-written v2 KDL scenes are removed. Details: `MOVING_CAPTIONS_HANDOFF.md` § Proof v3.
+- Compiler: camera on every beat, head-track free side with lead-room fallback, kinetic per-word/glyph type, behind-head hero on the crown, head arcs, hairline marks, cascade decks with peel-out, mono rim look, per-line redact bars, raw crops refused.
+- Engine: mirrored cascade, ink-hugging glyph selection, `rect` bars with `length`, despeckled silhouette rim.
+- Outputs: `target/portfolio-proof/proof-clip1.mp4` (16.7 s, 279 s export on Lavapipe), `proof-clip2.mp4`, `proof-clip{1,2}-frames.jpg` every 0.25 s; copied to `/mnt/project-files/cue-proof/`.
+- Checks: clippy `--all-targets -D warnings` clean; cue-core 35/35, cue-contracts 26/26, cue-doc 7/7, cue-harness lib pass; contracts --check 58 match. `tests/arthur.rs` needs P3 fixtures (GPU box).
+- Next: a test shot with headroom for the behind-the-head hero; plans for `IBl0wFSfAHpIyb7P.mp4` and the coffee-shop clip.
+
 ## P3 results (GTX 1050 Ti, local fallback path because no Groq key on this machine)
 - full 60 s index: 24 beats, 177 words, 19/19 subject+face, eyes on 24 beats — **95 s** (was 393 s before lazy mattes)
 - lazy matte for hero beat: 2 chunks in 26.5 s, 2/30 chunks on disk, flicker mean 0.0289 (gate ≤ 0.04)

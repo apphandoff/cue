@@ -136,6 +136,11 @@ fn path_of(g: Generator, dials: &std::collections::BTreeMap<String, f64>, px: f6
             let sweep = d("sweep", 180.0).to_radians();
             vello_cpu::kurbo::Arc::new(c, (r, r), -std::f64::consts::FRAC_PI_2, sweep, 0.0).into_path(0.1)
         }
+        // with a `length` dial: a `length` x `radius` bar with a hair of corner (redact bars);
+        // without, the square of side 2r
+        Generator::Rect if dials.contains_key("length") => {
+            RoundedRect::from_rect(Rect::from_center_size(c, (len, r)), r * 0.08).to_path(0.1)
+        }
         Generator::Rect => Rect::from_center_size(c, (r * 2.0, r * 2.0)).to_path(0.1),
         Generator::Pill => RoundedRect::from_rect(Rect::from_center_size(c, (len, r)), r / 2.0).to_path(0.1),
         Generator::Polygon => {
