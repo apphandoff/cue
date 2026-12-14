@@ -8,15 +8,17 @@ import { ProjectSchema, type Item, type Move, type Shot } from "../src/schema.js
 const mv = (m: Partial<Move> & Pick<Move, "id" | "prop" | "start_ms" | "end_ms">): Move => ({ ease: "linear", ...m }) as Move;
 
 describe("easing curves", () => {
-  it("defines the exact 8 bezier presets from plan.md", () => {
-    expect(EASING_BEZIERS).toEqual({
+  it("defines the 12 bezier presets (19 presets with the 7 function curves)", () => {
+    expect(Object.keys(EASING_BEZIERS)).toHaveLength(12);
+    for (const e of ["hold", "smooth", "expo-in", "expo-out", "expo-in-out", "bounce", "elastic"]) { expect(ease(e as never, 0)).toBe(0); expect(ease(e as never, 1)).toBe(1); }
+    expect(EASING_BEZIERS).toMatchObject({
       linear: [0, 0, 1, 1],
       "ease-in": [0.42, 0, 1, 1],
       "ease-out": [0, 0, 0.58, 1],
       "ease-in-out": [0.42, 0, 0.58, 1],
       snap: [0.16, 1, 0.3, 1],
       "snap-in": [0.7, 0, 0.84, 0],
-      "snap-out": [0.16, 1, 0.3, 1],
+      "snap-out": [0.22, 1, 0.36, 1],
       overshoot: [0.34, 1.45, 0.64, 1],
     });
   });
@@ -40,7 +42,7 @@ describe("easing curves", () => {
   });
   it("snap / snap-out launch fast (>80% done at 30% time)", () => {
     expect(ease("snap", 0.3)).toBeGreaterThan(0.8);
-    expect(ease("snap-out", 0.3)).toBeCloseTo(ease("snap", 0.3), 9);
+    expect(ease("snap-out", 0.3)).toBeGreaterThan(0.8);
   });
   it("snap-in accelerates sharply into the cut (<10% done at half time)", () => {
     expect(ease("snap-in", 0.5)).toBeLessThan(0.1);
@@ -136,27 +138,29 @@ describe("camera", () => {
   const shot = {
     id: "s", duration_ms: 3000, items: [],
     camera: {
-      rest: { x: 0, y: 0, zoom: 1, rotation_deg: 0 },
+      rest: { x: 0, y: 0, zoom: 1 },
       moves: [
         { id: "push", start_ms: 0, end_ms: 1000, to_zoom: 1.2, ease: "linear" },
         { id: "pan", start_ms: 1000, end_ms: 2000, to_x: 100, to_zoom: 1.1, ease: "linear" },
       ],
+      cuts: [],
     },
   } as unknown as Shot;
+  const st = { width: 1080, height: 1920, fps: 30 };
   it("chained camera moves ease from the previous value", () => {
-    expect(cameraAt(shot, 0).zoom).toBe(1);
-    expect(cameraAt(shot, 500).zoom).toBeCloseTo(1.1, 6);
-    expect(cameraAt(shot, 1000).zoom).toBeCloseTo(1.2, 6);
-    expect(cameraAt(shot, 1500)).toMatchObject({ x: 50 });
-    expect(cameraAt(shot, 1500).zoom).toBeCloseTo(1.15, 6);
-    expect(cameraAt(shot, 2500)).toMatchObject({ x: 100, rotation_deg: 0 });
-    expect(cameraAt(shot, 2500).zoom).toBeCloseTo(1.1, 6);
+    expect(cameraAt(shot, 0, st).zoom).toBe(1);
+    expect(cameraAt(shot, 500, st).zoom).toBeCloseTo(1.1, 6);
+    expect(cameraAt(shot, 1000, st).zoom).toBeCloseTo(1.2, 6);
+    expect(cameraAt(shot, 1500, st)).toMatchObject({ x: 50 });
+    expect(cameraAt(shot, 1500, st).zoom).toBeCloseTo(1.15, 6);
+    expect(cameraAt(shot, 2500, st)).toMatchObject({ x: 100, roll_deg: 0 });
+    expect(cameraAt(shot, 2500, st).zoom).toBeCloseTo(1.1, 6);
   });
 });
 
 describe("timeline", () => {
   const project = ProjectSchema.parse({
-    version: "0.1",
+    version: "0.2",
     stage: { width: 1080, height: 1920, fps: 30, background: "#000" },
     shots: [
       { id: "a", duration_ms: 2000 },
@@ -174,10 +178,12 @@ describe("timeline", () => {
     expect(f.transition).toMatchObject({ type: "crossfade", progress: 0.5 });
     expect(activeAt(project, 4700).layers.map((l) => l.shot.id)).toEqual(["c"]);
   });
-  it("videoSourceMs honours trim, speed and freeze", () => {
-    expect(videoSourceMs({ start_ms: 100, trim_start_ms: 1000, speed: 2 }, 600)).toBe(2000);
-    expect(videoSourceMs({ start_ms: 0, freeze_at_ms: 4321 }, 999)).toBe(4321);
-    expect(videoSourceMs({ start_ms: 0, trim_start_ms: 0, trim_end_ms: 500 }, 900)).toBe(500);
+  it("videoSourceMs honours pieces: trim, speed, holds and reversal", () => {
+    const v = (pieces: unknown[], start = 0) => ({ start_ms: start, end_ms: 99999, pieces }) as never;
+    expect(videoSourceMs(v([{ src_in_ms: 1000, speed: 2 }], 100), 600)).toBe(2000);
+    expect(videoSourceMs(v([{ src_in_ms: 4321, hold_ms: 2000 }]), 999)).toBe(4321);
+    expect(videoSourceMs(v([{ src_in_ms: 0, src_out_ms: 500 }, { src_in_ms: 2000, src_out_ms: 3000 }]), 900)).toBe(2400);
+    expect(videoSourceMs(v([{ src_in_ms: 1000, src_out_ms: 2000, reversed: true }]), 250)).toBe(1750);
   });
 });
 

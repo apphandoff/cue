@@ -40,9 +40,10 @@ async function exportCtx(r: Renderer, root: string, project: Project): Promise<M
     });
     for (const v of vids) {
       const f = assetPath(root, v.src);
-      if (v.freeze_at_ms !== undefined) { stills.set(v.id, r.files.url(await extractStill(root, f, v.freeze_at_ms, maxDim))); continue; }
+      const v1 = v as any; // v0.1 bridge (pieces handled by the v0.2 exporter)
+      if (v1.freeze_at_ms !== undefined) { stills.set(v.id, r.files.url(await extractStill(root, f, v1.freeze_at_ms, maxDim))); continue; }
       const outDur = Math.min(v.end_ms, shot.duration_ms) - v.start_ms;
-      seqs.set(v.id, await extractSequence(root, `export_${projHash}`, f, v.trim_start_ms ?? 0, outDur, project.stage.fps, v.speed ?? 1, maxDim));
+      seqs.set(v.id, await extractSequence(root, `export_${projHash}`, f, v.pieces[0]?.src_in_ms ?? 0, outDur, project.stage.fps, v.pieces[0]?.speed ?? 1, maxDim));
     }
   }
   return {
@@ -52,7 +53,7 @@ async function exportCtx(r: Renderer, root: string, project: Project): Promise<M
       if (still) return still;
       const seq = seqs.get(item.id);
       if (!seq) throw new Error(`no frames for video "${item.id}"`);
-      return r.files.url(seq.frameAt((srcMs - (item.trim_start_ms ?? 0)) / (item.speed ?? 1)));
+      return r.files.url(seq.frameAt((srcMs - (item.pieces[0]?.src_in_ms ?? 0)) / (item.pieces[0]?.speed ?? 1)));
     },
     dims: (src) => dims.get(src) ?? { w: 1, h: 1 },
     fontUrl: (src) => r.files.url(assetPath(root, src)),

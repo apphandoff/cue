@@ -1,19 +1,22 @@
-// cue v0.1 — the tool surface. One implementation, shared by the CLI (src/cli.ts) and MCP (src/mcp.ts).
+// cue v0.2 — the tool surface. One implementation, shared by the CLI (src/cli.ts) and MCP (src/mcp.ts).
 import fs from "node:fs";
 import path from "node:path";
 import sharp from "sharp";
 import { z } from "zod";
-import { explainPose, shotOffsets, totalDuration, videoSourceMs } from "./math.js";
-import { EditError, applyOps, editApply, findItem, findShot, validateProject, OP_NAMES } from "./ops.js";
-import { ProjectSchema, walkItems, type CaptionsItem, type Item, type Project, type Shot, type VideoItem } from "./schema.js";
+import { explainPose, shotOffsets, soundStart, totalDuration, videoSourceMs } from "./math.js";
+import { EditError, OPS, applyOps, editApply, findItem, findShot, opReference, validateProject, OP_NAMES, MAX_OPS } from "./ops.js";
+import { ProjectSchema, walkItems, type Item, type Project, type Shot, type VideoItem } from "./schema.js";
 import { assetPath, cueDir, ensureDir, projectFile, projectRoot, readProject, snapshot, undo, writeProject } from "./store.js";
 import { AUDIO_EXT, FONT_EXT, IMAGE_EXT, VIDEO_EXT, checkBinaries, detectScenes, probe } from "./media/ffprobe.js";
-import { cachedHearAny, hear } from "./media/hear.js";
-import { collectAudio, mixAudio, waveformPng } from "./media/audio.js";
+import { hear } from "./media/hear.js";
+import { collectAudio, measureLoudness, mixAudio, spectrogramPng, waveformPng } from "./media/audio.js";
+import { sourceToTimeline } from "./ops/av.js";
+import { listBlueprintSlugs, makeOracle, readBlueprintFile } from "./oracle.js";
 import { exportMp4 } from "./media/export.js";
 import { measureFrame, type LintWarning } from "./renderer/measure.js";
 import { renderFilmstrip, renderStill } from "./renderer/filmstrip.js";
 import { Renderer } from "./renderer/browser.js";
+import { closeGlslCompiler } from "./renderer/glsl.js";
 
 const projectArg = z.string().optional().describe("Project root directory (or path to project.json). Defaults to $CUE_PROJECT or the current directory.");
 const msArg = z.number().int().nonnegative();
@@ -21,6 +24,7 @@ const rectArg = z.strictObject({ x: z.number(), y: z.number(), w: z.number().pos
 
 export interface ToolDef<S extends z.ZodType = z.ZodType> {
   name: string;
+  aliases?: string[];
   description: string;
   input: S;
   run: (args: z.infer<S>) => Promise<unknown>;
@@ -30,6 +34,21 @@ export interface ToolDef<S extends z.ZodType = z.ZodType> {
 function def<S extends z.ZodType>(d: ToolDef<S>): ToolDef<S> { return d; }
 
 // ───────────────────────────── helpers ─────────────────────────────
+
+export function oracleFor(root: string) {
+  return makeOracle(root, { renderComp: (p, compId) => renderCompToVideo(root, p, compId) });
+}
+
+/** save_as_video: render a comp's shots to assets/renders/<comp>.mp4 (with its own audio). */
+async function renderCompToVideo(root: string, project: Project, compId: string): Promise<string> {
+  const comp = project.comps.find((c) => c.id === compId);
+  if (!comp) throw new Error(`comp "${compId}" not found`);
+  const sub = ProjectSchema.parse({ ...structuredClone(project), shots: structuredClone(comp.shots), sounds: [], markers: [] });
+  const rel = `assets/renders/${compId}.mp4`;
+  ensureDir(path.join(root, "assets", "renders"));
+  await exportMp4(root, sub, { output_path: path.join(root, rel), quality: "final" });
+  return rel;
+}
 
 async function measureShots(root: string, project: Project, shotIds: string[]): Promise<LintWarning[]> {
   const warnings: LintWarning[] = [];
@@ -52,6 +71,7 @@ function summary(project: Project) {
     total_duration_ms: totalDuration(project),
     shots: shotOffsets(project).map((o, i) => ({ ...o, items: countItems(project.shots[i].items) })),
     sounds: project.sounds.map((s) => s.id),
+    comps: project.comps.map((c) => c.id),
   };
 }
 function countItems(items: Item[]): number { let n = 0; walkItems(items, () => n++); return n; }
@@ -74,23 +94,39 @@ function mediaFile(root: string, file: string): string {
   return f;
 }
 
-/** Map a source-time span of a video item to shot-local time; null if outside the used range. */
-function srcToShot(v: VideoItem, srcMs: number, shotDur: number): number | null {
-  const ts = v.trim_start_ms ?? 0, sp = v.speed ?? 1;
-  const t = v.start_ms + (srcMs - ts) / sp;
-  if (t < v.start_ms || t >= Math.min(v.end_ms, shotDur)) return null;
-  return Math.round(t);
+async function runEdit(root: string, ops: unknown[], o: { measure?: boolean; dry_run?: boolean; label?: string } = {}) {
+  const r = await editApply(root, ops, { oracle: oracleFor(root), dry_run: o.dry_run, label: o.label, measure: o.measure === false || o.dry_run ? undefined : (p, ids) => measureShots(root, p, ids) });
+  if (!r.ok) throw new EditError(r.op_index ?? 0, r.op ?? undefined, r.error.replace(/^op\[\d+\](?: \([^)]*\))?: /, ""));
+  return { ...r, snapshot: "snapshot" in r && r.snapshot ? path.relative(root, r.snapshot) : null };
+}
+
+/** A tool that runs exactly one op (atomic, snapshotted, linted) — first-class entry points for the superpower ops. */
+function opTool(opName: string, description?: string) {
+  const op = OPS.get(opName);
+  if (!op) throw new Error(`no op ${opName}`);
+  const input = (op.schema as unknown as z.ZodObject<z.ZodRawShape>).extend({ project: projectArg, dry_run: z.boolean().optional() });
+  return def({
+    name: opName,
+    description: description ?? `${op.doc} (Same as apply_edits with one "${opName}" op.)`,
+    input,
+    async run(a: Record<string, unknown>) {
+      const { project, dry_run, ...args } = a;
+      const root = projectRoot(project as string | undefined);
+      const r = await runEdit(root, [{ op: opName, ...args }], { dry_run: dry_run as boolean | undefined, label: opName });
+      return { ...r, result: r.results?.[0] };
+    },
+  });
 }
 
 // ───────────────────────────── tools ─────────────────────────────
 
-export const TOOLS = [
+export const TOOLS: ToolDef[] = [
   def({
     name: "project_init",
-    description: "Create a valid project.json (default 1080×1920, 30 fps, #0B0D12) plus assets/ and .cue/history/. Refuses to overwrite an existing project unless overwrite: true.",
+    description: "Create a valid v0.2 project.json (default 1080×1920, 30 fps, #0B0D12) plus assets/ and .cue/history/. Refuses to overwrite an existing project unless overwrite: true.",
     input: z.strictObject({
       width: z.number().int().positive().optional(), height: z.number().int().positive().optional(),
-      fps: z.union([z.literal(24), z.literal(30), z.literal(60)]).optional(), background: z.string().optional(),
+      fps: z.union([z.literal(24), z.literal(25), z.literal(30), z.literal(50), z.literal(60)]).optional(), background: z.string().optional(),
       path: z.string().optional(), overwrite: z.boolean().optional(),
     }),
     async run(a) {
@@ -98,7 +134,7 @@ export const TOOLS = [
       ensureDir(root);
       if (fs.existsSync(projectFile(root)) && !a.overwrite) throw new Error(`project.json already exists at ${root} (pass overwrite: true to replace it; the old one is snapshotted)`);
       if (fs.existsSync(projectFile(root))) snapshot(root, "project_init");
-      const project = ProjectSchema.parse({ version: "0.1", stage: { width: a.width ?? 1080, height: a.height ?? 1920, fps: a.fps ?? 30, background: a.background ?? "#0B0D12" }, shots: [], sounds: [] });
+      const project = ProjectSchema.parse({ version: "0.2", stage: { width: a.width ?? 1080, height: a.height ?? 1920, fps: a.fps ?? 30, background: a.background ?? "#0B0D12" }, shots: [] });
       ensureDir(path.join(root, "assets"));
       ensureDir(cueDir(root, "history"));
       writeProject(root, project);
@@ -108,7 +144,7 @@ export const TOOLS = [
 
   def({
     name: "project_read",
-    description: "Read project.json: returns { project, total_duration_ms, shot_offsets, assets } with every file in assets/ probed by ffprobe.",
+    description: "Read project.json (v0.1 projects are migrated in memory): returns { project, total_duration_ms, shot_offsets, assets, problems } with every file in assets/ probed by ffprobe.",
     input: z.strictObject({ path: z.string().optional(), project: projectArg, skip_assets: z.boolean().optional() }),
     async run(a) {
       const root = projectRoot(a.path ?? a.project);
@@ -122,54 +158,57 @@ export const TOOLS = [
           assets.push({ file: path.relative(root, f).split(path.sep).join("/"), kind: i.kind, width: i.width, height: i.height, fps: i.fps, duration_ms: i.duration_ms, has_audio: i.has_audio });
         }
       }
-      return { project, total_duration_ms: totalDuration(project), shot_offsets: shotOffsets(project).map(({ id, start_ms, end_ms }) => ({ id, start_ms, end_ms })), assets, problems: validateProject(project, root) };
+      let problems: string[] = [];
+      try { validateProject(project, root); } catch (e) { problems = [(e as Error).message]; }
+      return { project, total_duration_ms: totalDuration(project), shot_offsets: shotOffsets(project).map(({ id, start_ms, end_ms }) => ({ id, start_ms, end_ms })), assets, problems };
     },
   }),
 
   def({
     name: "media_hear",
-    description: "Word-level transcript { text, start_ms, end_ms }[] (Groq whisper-large-v3-turbo if GROQ_API_KEY is set, else local `whisper` CLI, else none), silent pauses (silencedetect) and beat/transient onsets (RMS energy flux). Cached in .cue/cache/hear/.",
-    input: z.strictObject({ file: z.string(), language: z.string().optional(), project: projectArg }),
+    description: "Word-level transcript { text, start_ms, end_ms }[] (Groq whisper-large-v3-turbo if GROQ_API_KEY is set, else local `whisper` CLI, else none), silent pauses (silencedetect), voiced spans and beat/transient onsets. Cached in .cue/cache/hear/.",
+    input: z.strictObject({ file: z.string(), language: z.string().optional(), noise_db: z.number().optional(), min_silence_ms: z.number().int().positive().optional(), project: projectArg }),
     long_running: true,
     async run(a) {
       const root = projectRoot(a.project);
-      const r = await hear(root, mediaFile(root, a.file), { language: a.language });
+      const r = await hear(root, mediaFile(root, a.file), { language: a.language, noise_db: a.noise_db, min_silence_ms: a.min_silence_ms });
       return { ...r, file: a.file, cache: path.relative(root, r.cache) };
     },
   }),
 
   def({
     name: "media_scenes",
-    description: "Scene-cut detection with FFmpeg select='gt(scene,threshold)',showinfo. Returns { cuts_ms, scenes[] }.",
+    description: "Scene-cut detection with FFmpeg select='gt(scene,threshold)'. Returns { cuts_ms, scenes[] }.",
     input: z.strictObject({ file: z.string(), threshold: z.number().gt(0).lt(1).optional(), project: projectArg }),
     long_running: true,
     async run(a) {
       const root = projectRoot(a.project);
-      const r = await detectScenes(mediaFile(root, a.file), a.threshold ?? 0.3);
-      return { ...r, file: a.file };
+      return { ...(await detectScenes(mediaFile(root, a.file), a.threshold ?? 0.3)), file: a.file };
     },
   }),
 
   def({
-    name: "edit_apply",
-    description: `Atomic batch (≤100) of edit ops: ${OP_NAMES.join(", ")}. Creating ops accept ref: "name"; later ops use "$name" in any id field. Validates with Zod + exclusive-lane overlap + asset existence; any failure rolls back everything and returns the failing op index. On success: snapshot to .cue/history/, write project.json (preview reloads), and return measure_frame lint warnings at the midpoint of every modified shot.`,
-    input: z.strictObject({ ops: z.array(z.record(z.string(), z.unknown())).min(1).max(100), project: projectArg, measure: z.boolean().optional() }),
+    name: "apply_edits",
+    aliases: ["edit_apply"],
+    description: `Atomic batch (≤${MAX_OPS}) of the ${OPS.size} edit ops (see get_op_reference). Creating ops accept ref: "name"; later ops use "$name" in any id field. camelCase args are accepted. Every op is validated (Zod + lanes + camera + effects + assets + DAG); any failure rolls back everything and returns the failing op index. On success: snapshot to .cue/history/, write project.json (preview reloads), per-op results, and measure_frame lint warnings at the midpoint of every modified shot. dry_run validates without writing.`,
+    input: z.strictObject({ ops: z.array(z.record(z.string(), z.unknown())).min(1).max(MAX_OPS), project: projectArg, measure: z.boolean().optional(), dry_run: z.boolean().optional() }),
     async run(a) {
       const root = projectRoot(a.project);
-      const r = await editApply(root, a.ops, { measure: a.measure === false ? undefined : (p, ids) => measureShots(root, p, ids) });
-      if (!r.ok) throw new EditError(r.op_index ?? 0, r.op ?? undefined, r.error.replace(/^op\[\d+\](?: \([^)]*\))?: /, ""));
-      return { applied: r.applied, refs: r.refs, modified_shots: r.modified_shots, warnings: r.warnings, snapshot: r.snapshot ? path.relative(root, r.snapshot) : null };
+      return runEdit(root, a.ops, { measure: a.measure, dry_run: a.dry_run });
     },
   }),
 
   def({
-    name: "cut_silences",
-    description: "Split a video item into tightly trimmed sub-clips that skip pauses longer than min_pause_ms (default 450) while keeping pad_ms (default 80) of breath; ripples later items, moves, camera moves, captions and the shot duration. Uses cached media_hear pauses (computes them if missing).",
-    input: z.strictObject({ shot_id: z.string(), item_id: z.string(), min_pause_ms: msArg.optional(), pad_ms: msArg.optional(), project: projectArg }),
+    name: "get_op_reference",
+    description: "JSON-Schema reference for edit ops: filter by op name, group or substring (e.g. 'camera', 'set_text_style'). Without filter returns { group: [op names] }.",
+    input: z.strictObject({ filter: z.string().optional() }),
     async run(a) {
-      const root = projectRoot(a.project);
-      const project = readProject(root);
-      return cutSilences(root, project, a.shot_id, a.item_id, a.min_pause_ms ?? 450, a.pad_ms ?? 80);
+      if (!a.filter) {
+        const groups: Record<string, string[]> = {};
+        for (const op of OPS.values()) (groups[op.group] ??= []).push(op.name);
+        return { op_count: OPS.size, groups };
+      }
+      return opReference(a.filter);
     },
   }),
 
@@ -185,8 +224,26 @@ export const TOOLS = [
   }),
 
   def({
+    name: "cut_silences",
+    description: "Cut every pause out of a talking video layer in one atomic, rippling edit (remove_silences): sensitivity 0–1, min_pause_ms (default 450), padding_ms of breath (default 120). Ripples later layers, moves, camera, captions, shot duration, shot-anchored SFX and later sounds/markers.",
+    input: z.strictObject({ item_id: z.string(), shot_id: z.string().optional(), sensitivity: z.number().min(0).max(1).optional(), min_pause_ms: z.number().int().min(100).optional(), pad_ms: msArg.optional(), padding_ms: msArg.optional(), project: projectArg }),
+    long_running: true,
+    async run(a) {
+      const root = projectRoot(a.project);
+      const before = readProject(root);
+      const loc = findItem(before, a.item_id);
+      if (!loc) throw new Error(`item "${a.item_id}" not found`);
+      if (a.shot_id && loc.shot.id !== a.shot_id) throw new Error(`item "${a.item_id}" is in shot "${loc.shot.id}", not "${a.shot_id}"`);
+      const r = await runEdit(root, [{ op: "remove_silences", item_id: a.item_id, sensitivity: a.sensitivity ?? 0.5, min_pause_ms: a.min_pause_ms ?? 450, padding_ms: a.padding_ms ?? a.pad_ms ?? 120 }], { label: "cut_silences" });
+      const after = readProject(root);
+      const shotAfter = after.shots.find((s) => s.id === loc.shot.id)!;
+      return { ...r, shot_id: loc.shot.id, old_shot_duration_ms: loc.shot.duration_ms, new_shot_duration_ms: shotAfter.duration_ms, removed_ms: loc.shot.duration_ms - shotAfter.duration_ms };
+    },
+  }),
+
+  def({
     name: "measure_frame",
-    description: "Render one exact frame in Chromium and return getBoundingClientRect() for every visible item plus 5 lint checks: off_screen, outside_title_safe, text_overflow, text_overlap, missing_asset.",
+    description: "Render one exact frame in Chromium and return getBoundingClientRect() for every visible item plus lint checks: off_screen, outside_title_safe, text_overflow, text_overlap, missing_asset.",
     input: z.strictObject({ shot_id: z.string(), time_ms: msArg, project: projectArg }),
     async run(a) {
       const root = projectRoot(a.project);
@@ -196,7 +253,7 @@ export const TOOLS = [
 
   def({
     name: "explain_pose",
-    description: "Pure math readout of an item's lanes at a shot-local time: { rest, lanes: { [prop]: { rest, blocks: [{ id, status, progress, delta_or_pin, before, after }], final } } }.",
+    description: "Pure math readout of an item's lanes at a shot-local time: { rest, lanes: { [prop]: { rest, blocks: [{ id, status, progress, delta_or_pin, before, after }], final } } } (bindings included).",
     input: z.strictObject({ shot_id: z.string(), item_id: z.string(), time_ms: msArg, project: projectArg }),
     async run(a) {
       const root = projectRoot(a.project);
@@ -209,8 +266,30 @@ export const TOOLS = [
   }),
 
   def({
+    name: "get_shot_details",
+    description: "Everything about one shot: timing, background, transition, camera rest/moves/cuts/speed cuts/auto camera, effects, bindings, and a layer tree (id, type, name, time span, rect, moves, effects, fills, shadows, masks/mattes).",
+    input: z.strictObject({ shot_id: z.string(), project: projectArg }),
+    async run(a) {
+      const root = projectRoot(a.project);
+      const p = readProject(root);
+      const shot = findShot(p, a.shot_id);
+      const off = shotOffsets(p)[p.shots.indexOf(shot)];
+      const tree = (items: Item[]): unknown[] => items.map((it) => {
+        const r = it as Record<string, unknown>;
+        const keep: Record<string, unknown> = { id: it.id, type: it.type, name: it.name, start_ms: it.start_ms, end_ms: it.end_ms, x: r.x, y: r.y, w: r.w, h: r.h, z: r.z };
+        for (const k of ["moves", "effects", "fills", "shadows", "mask", "matte", "bindings", "text", "src", "pieces", "comp_id", "component", "cloner", "layout"]) if (r[k] !== undefined && !(Array.isArray(r[k]) && !(r[k] as unknown[]).length)) keep[k] = r[k];
+        const kids = (r.children as Item[] | undefined);
+        if (kids?.length) keep.children = tree(kids);
+        return keep;
+      });
+      const { items, ...rest } = shot;
+      return { ...rest, global_start_ms: off.start_ms, global_end_ms: off.end_ms, sounds_anchored: p.sounds.filter((s) => s.anchor_shot_id === shot.id).map((s) => ({ id: s.id, start_ms: soundStart(p, s) })), items: tree(items) };
+    },
+  }),
+
+  def({
     name: "check_sync",
-    description: "Compare every visual beat in a shot (shot start, item start_ms, move start_ms, camera move start_ms) with the nearest audio beat and spoken-word onset; returns signed delta_ms (visual − audio).",
+    description: "Compare every visual beat in a shot (shot start, item start, move start, camera move/cut, speed cut) with the nearest audio beat and spoken-word onset (pieces, speed and reversal aware); returns signed delta_ms (visual − audio).",
     input: z.strictObject({ shot_id: z.string(), project: projectArg }),
     long_running: true,
     async run(a) {
@@ -221,6 +300,7 @@ export const TOOLS = [
 
   def({
     name: "render_still",
+    aliases: ["render_stills"],
     description: "Render a full-resolution PNG of a shot at a shot-local time (optionally cropped to zoom_rect). Saves to .cue/renders/ or output_path. Returns { path, width, height, warnings }.",
     input: z.strictObject({ shot_id: z.string(), time_ms: msArg, output_path: z.string().optional(), zoom_rect: rectArg.optional(), project: projectArg }),
     async run(a) {
@@ -231,8 +311,8 @@ export const TOOLS = [
 
   def({
     name: "render_filmstrip",
-    description: "Render count (6 or 9, default 6) evenly spaced frames across start_ms..end_ms, label each tile with its time, and stitch a 3×2 / 3×3 contact sheet PNG. Omit shot_id to sample the whole movie (global ms, transitions included).",
-    input: z.strictObject({ shot_id: z.string().optional(), start_ms: msArg.optional(), end_ms: msArg.optional(), count: z.union([z.literal(6), z.literal(9)]).optional(), output_path: z.string().optional(), project: projectArg }),
+    description: "Render count (4, 6 or 9, default 6) evenly spaced frames across start_ms..end_ms, label each tile with its time, and stitch a contact sheet PNG. Omit shot_id to sample the whole movie (global ms, transitions included).",
+    input: z.strictObject({ shot_id: z.string().optional(), start_ms: msArg.optional(), end_ms: msArg.optional(), count: z.union([z.literal(4), z.literal(6), z.literal(9)]).optional(), output_path: z.string().optional(), project: projectArg }),
     long_running: true,
     async run(a) {
       const root = projectRoot(a.project);
@@ -242,8 +322,8 @@ export const TOOLS = [
 
   def({
     name: "render_waveform",
-    description: "Render the mixed-audio waveform for start_ms..end_ms (global ms) with FFmpeg showwavespic, overlaid with numbered markers for every shot cut and visual entrance. Returns { path, markers }.",
-    input: z.strictObject({ start_ms: msArg.optional(), end_ms: msArg.optional(), output_path: z.string().optional(), project: projectArg }),
+    description: "Render the mixed (DSP-processed) audio for start_ms..end_ms (global ms): waveform + log spectrogram, overlaid with numbered markers for every shot cut, visual entrance and sound start, plus measured LUFS/true peak. Returns { path, markers, loudness }.",
+    input: z.strictObject({ start_ms: msArg.optional(), end_ms: msArg.optional(), output_path: z.string().optional(), spectrogram: z.boolean().optional(), project: projectArg }),
     long_running: true,
     async run(a) {
       const root = projectRoot(a.project);
@@ -265,8 +345,9 @@ export const TOOLS = [
   }),
 
   def({
-    name: "export_mp4",
-    description: "Render the full deterministic MP4 (draft = 720p ultrafast crf 28, final = native res medium crf 18) with mixed AAC audio (+ loudnorm on final), then verify with ffprobe (resolution, fps, duration ±1 frame, AAC present whenever audio exists). Returns { path, width, height, fps, duration_ms, has_audio, size_bytes }.",
+    name: "export_video",
+    aliases: ["export_mp4"],
+    description: "Render the full deterministic video with the mastered audio mix (-14 LUFS), then verify with ffprobe. Returns { path, width, height, fps, duration_ms, has_audio, size_bytes, render_fps }.",
     input: z.strictObject({ output_path: z.string(), quality: z.enum(["draft", "final"]).optional(), normalize_audio: z.boolean().optional(), project: projectArg }),
     long_running: true,
     async run(a) {
@@ -274,100 +355,54 @@ export const TOOLS = [
       return exportMp4(root, readProject(root), { ...a, progress: process.stderr.isTTY ? (d, t) => process.stderr.write(`\r[export] frame ${d}/${t}`) : undefined });
     },
   }),
+
+  def({
+    name: "get_brand",
+    description: "Read the project brand kit (name, colors by role, fonts by role, logo, source_url, motion rulebook).",
+    input: z.strictObject({ project: projectArg }),
+    async run(a) { return readProject(projectRoot(a.project)).brand ?? null; },
+  }),
+
+  def({
+    name: "list_blueprints",
+    description: "List saved motion blueprints (project blueprints/ and ~/.cue/blueprints/) with their typed slots.",
+    input: z.strictObject({ project: projectArg }),
+    async run(a) {
+      const root = projectRoot(a.project);
+      return listBlueprintSlugs(root).map((slug) => {
+        const bp = readBlueprintFile(root, slug) as { name?: string; description?: string; slots?: Array<{ name: string; type: string; default?: unknown }>; shot?: { duration_ms?: number } };
+        return { slug, name: bp.name, description: bp.description, duration_ms: bp.shot?.duration_ms, slots: (bp.slots ?? []).map((s) => ({ name: s.name, type: s.type, default: s.default })) };
+      });
+    },
+  }),
+
+  opTool("apply_blueprint"),
+  opTool("bind_signal"),
+  opTool("unbind_signal"),
+  opTool("create_custom_effect"),
+  opTool("update_custom_effect"),
+  opTool("update_brand"),
+  opTool("search_sounds"),
+  opTool("search_icons"),
 ];
 
-export type ToolName = (typeof TOOLS)[number]["name"];
+export type ToolName = string;
+
+export function findTool(name: string): ToolDef | undefined {
+  return TOOLS.find((t) => t.name === name || t.aliases?.includes(name));
+}
 
 export async function callTool(name: string, args: unknown): Promise<unknown> {
-  const tool = TOOLS.find((t) => t.name === name);
+  const tool = findTool(name);
   if (!tool) throw new Error(`unknown tool "${name}" (have: ${TOOLS.map((t) => t.name).join(", ")})`);
   const parsed = (tool.input as z.ZodType).safeParse(args ?? {});
-  if (!parsed.success) throw new Error(`invalid arguments for ${name}: ${parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ")}`);
+  if (!parsed.success) throw new Error(`invalid arguments for ${tool.name}: ${parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ")}`);
   return (tool.run as (a: unknown) => Promise<unknown>)(parsed.data);
 }
 
 export async function shutdown(): Promise<void> {
   await Renderer.closeShared();
-}
-
-// ───────────────────────────── cut_silences ─────────────────────────────
-
-export async function cutSilences(root: string, project: Project, shotId: string, itemId: string, minPause: number, pad: number) {
-  const shot = findShot(project, shotId);
-  const loc = findItem(project, itemId);
-  if (!loc || loc.shot.id !== shotId) throw new Error(`item "${itemId}" not found in shot "${shotId}"`);
-  if (loc.item.type !== "video") throw new Error(`item "${itemId}" is a ${loc.item.type}, not a video`);
-  const v = loc.item;
-  if (v.freeze_at_ms !== undefined) throw new Error("cannot cut silences on a frozen clip");
-  const file = mediaFile(root, v.src);
-  const h = cachedHearAny(root, file) ?? (await hear(root, file));
-  const sp = v.speed ?? 1, ts = v.trim_start_ms ?? 0;
-  const te = ts + (Math.min(v.end_ms, shot.duration_ms) - v.start_ms) * sp;
-  // source-time regions to remove
-  const remove = h.pauses
-    .filter((p) => p.duration_ms > minPause)
-    .map((p) => ({ s: Math.max(ts, p.start_ms + pad), e: Math.min(te, p.end_ms - pad) }))
-    .filter((r) => r.e - r.s > 0);
-  if (!remove.length) return { changed: false, removed_ms: 0, segments: 1, note: `no pauses longer than ${minPause}ms inside the clip's used range` };
-  // keep segments (source time)
-  const keep: Array<{ s: number; e: number }> = [];
-  let cur = ts;
-  for (const r of remove) { if (r.s > cur) keep.push({ s: cur, e: r.s }); cur = Math.max(cur, r.e); }
-  if (cur < te) keep.push({ s: cur, e: te });
-  // removed regions in shot time
-  const cutsShot = remove.map((r) => ({ s: v.start_ms + (r.s - ts) / sp, e: v.start_ms + (r.e - ts) / sp }));
-  const remap = (t: number) => {
-    let shift = 0;
-    for (const c of cutsShot) {
-      if (t >= c.e) shift += c.e - c.s;
-      else if (t > c.s) { shift += t - c.s; break; }
-      else break;
-    }
-    return Math.round(t - shift);
-  };
-  const draft = structuredClone(project);
-  const dShot = draft.shots.find((s) => s.id === shotId)!;
-  const dLoc = findItem(draft, itemId)!;
-  const base = dLoc.item as VideoItem;
-  const subs: VideoItem[] = [];
-  let t = v.start_ms;
-  keep.forEach((k, i) => {
-    const dur = Math.round((k.e - k.s) / sp);
-    subs.push({ ...structuredClone(base), id: i === 0 ? base.id : `${base.id}_s${i + 1}`, start_ms: Math.round(t), end_ms: Math.round(t) + dur, trim_start_ms: Math.round(k.s), trim_end_ms: Math.round(k.e),
-      moves: (base.moves ?? []).map((m) => ({ ...m, id: i === 0 ? m.id : `${m.id}_s${i + 1}`, start_ms: remap(m.start_ms), end_ms: Math.max(remap(m.end_ms), remap(m.start_ms) + (m.ease === "hold" ? 0 : 1)) })) });
-    t += dur;
-  });
-  // ripple everything else in the shot
-  const ripple = (items: Item[]) => {
-    for (const it of items) {
-      if (it === base) continue;
-      it.start_ms = remap(it.start_ms);
-      it.end_ms = Math.max(remap(it.end_ms), it.start_ms + 1);
-      for (const m of it.moves ?? []) { m.start_ms = remap(m.start_ms); m.end_ms = Math.max(remap(m.end_ms), m.start_ms + (m.ease === "hold" ? 0 : 1)); }
-      if (it.type === "captions") {
-        const c = it as CaptionsItem;
-        c.words = c.words
-          .filter((w) => !cutsShot.some((cs) => w.start_ms >= cs.s && w.end_ms <= cs.e))
-          .map((w) => ({ ...w, start_ms: remap(w.start_ms), end_ms: Math.max(remap(w.end_ms), remap(w.start_ms) + 1) }));
-      }
-      const kids = (it as { children?: Item[] }).children;
-      if (kids) ripple(kids);
-    }
-  };
-  ripple(dShot.items);
-  for (const m of dShot.camera.moves) { m.start_ms = remap(m.start_ms); m.end_ms = Math.max(remap(m.end_ms), m.start_ms + 1); }
-  dLoc.siblings.splice(dLoc.index, 1, ...subs);
-  const removed = Math.round(cutsShot.reduce((s, c) => s + (c.e - c.s), 0));
-  dShot.duration_ms = Math.max(1, remap(shot.duration_ms));
-  // validate atomically through the same path as edit_apply
-  const res = applyOps(draft, [{ op: "update_shot", shot_id: shotId, set: { duration_ms: dShot.duration_ms } }], root);
-  snapshot(root, "cut_silences");
-  writeProject(root, res.project);
-  return {
-    changed: true, removed_ms: removed, segments: subs.map((s) => ({ id: s.id, start_ms: s.start_ms, end_ms: s.end_ms, trim_start_ms: s.trim_start_ms, trim_end_ms: s.trim_end_ms })),
-    new_shot_duration_ms: dShot.duration_ms, pauses_used: remove.length, asr: h.asr,
-    note: project.sounds.length ? "project.sounds are on the global clock and were not shifted; re-check their start_ms if they follow this shot" : undefined,
-  };
+  await closeGlslCompiler();
 }
 
 // ───────────────────────────── check_sync ─────────────────────────────
@@ -380,46 +415,50 @@ export async function checkSync(root: string, project: Project, shotId: string) 
   const words = new Set<number>();
   const sources: string[] = [];
   const vids: VideoItem[] = [];
-  walkItems(shot.items, (it) => { if (it.type === "video" && !it.muted && it.freeze_at_ms === undefined) vids.push(it); });
+  walkItems(shot.items, (it) => { if (it.type === "video" && !(it as VideoItem).audio?.muted) vids.push(it as VideoItem); });
   for (const v of vids) {
     const f = assetPath(root, v.src);
     if (!fs.existsSync(f) || !(await probe(f)).has_audio) continue;
     const h = await hear(root, f);
     sources.push(`video:${v.id} (asr: ${h.asr})`);
-    for (const b of h.beats_ms) { const t = srcToShot(v, b, shot.duration_ms); if (t !== null) beats.add(t); }
+    for (const b of h.beats_ms) { const t = sourceToTimeline(v, b); if (t !== null && t < shot.duration_ms) beats.add(t); }
     const onsets = h.words.length ? h.words.map((w) => w.start_ms) : h.voiced.map((s) => s.start_ms);
-    for (const o of onsets) { const t = srcToShot(v, o, shot.duration_ms); if (t !== null) words.add(t); }
+    for (const o of onsets) { const t = sourceToTimeline(v, o); if (t !== null && t < shot.duration_ms) words.add(t); }
   }
+  const total = totalDuration(project);
   for (const s of project.sounds) {
+    if (s.muted) continue;
     const f = assetPath(root, s.src);
     if (!fs.existsSync(f) || !(await probe(f)).has_audio) continue;
     const h = await hear(root, f);
     sources.push(`sound:${s.id}`);
     const sp = s.speed ?? 1, ts = s.trim_start_ms ?? 0;
     const len = ((s.trim_end_ms ?? h.duration_ms) - ts) / sp;
-    const reps = s.loop ? Math.ceil((totalDuration(project) - s.start_ms) / Math.max(1, len)) : 1;
+    const start = soundStart(project, s);
+    const reps = s.loop ? Math.ceil((total - start) / Math.max(1, len)) : 1;
     for (let r = 0; r < reps; r++) {
       for (const b of h.beats_ms) {
         if (b < ts || (s.trim_end_ms !== undefined && b >= s.trim_end_ms)) continue;
-        const local = s.start_ms + r * len + (b - ts) / sp - shotStart;
+        const local = start + r * len + (b - ts) / sp - shotStart;
         if (local >= 0 && local < shot.duration_ms) beats.add(Math.round(local));
       }
     }
   }
   const visual: Array<{ kind: string; id: string; time_ms: number }> = [{ kind: "shot_start", id: shot.id, time_ms: 0 }];
   walkItems(shot.items, (it) => {
-    visual.push({ kind: "item_start", id: it.id, time_ms: it.start_ms });
+    if (it.start_ms > 0) visual.push({ kind: "item_start", id: it.id, time_ms: it.start_ms });
     for (const m of it.moves ?? []) visual.push({ kind: `move_start:${m.prop}`, id: m.id, time_ms: m.start_ms });
   });
   for (const m of shot.camera.moves) visual.push({ kind: "camera_move_start", id: m.id, time_ms: m.start_ms });
+  for (const c of shot.camera.cuts ?? []) visual.push({ kind: "camera_cut", id: c.id, time_ms: c.at_ms });
+  for (const c of shot.speed_cuts ?? []) visual.push({ kind: `speed_cut:${c.side}`, id: c.id, time_ms: c.side === "in" ? 0 : Math.max(0, shot.duration_ms - c.duration_ms) });
   const nearest = (set: Set<number>, t: number) => {
     let best: number | null = null;
     for (const b of set) if (best === null || Math.abs(b - t) < Math.abs(best - t)) best = b;
     return best;
   };
-  const beatList = [...beats].sort((x, y) => x - y), wordList = [...words].sort((x, y) => x - y);
   return {
-    shot_id: shotId, audio_sources: sources, audio_beats_ms: beatList, word_onsets_ms: wordList,
+    shot_id: shotId, audio_sources: sources, audio_beats_ms: [...beats].sort((x, y) => x - y), word_onsets_ms: [...words].sort((x, y) => x - y),
     visual_beats: visual.sort((x, y) => x.time_ms - y.time_ms).map((v) => {
       const b = nearest(beats, v.time_ms), w = nearest(words, v.time_ms);
       return { ...v, nearest_beat_ms: b, beat_delta_ms: b === null ? null : v.time_ms - b, nearest_word_ms: w, word_delta_ms: w === null ? null : v.time_ms - w };
@@ -429,20 +468,23 @@ export async function checkSync(root: string, project: Project, shotId: string) 
 
 // ───────────────────────────── render_waveform ─────────────────────────────
 
-export async function renderWaveform(root: string, project: Project, a: { start_ms?: number; end_ms?: number; output_path?: string }) {
+export async function renderWaveform(root: string, project: Project, a: { start_ms?: number; end_ms?: number; output_path?: string; spectrogram?: boolean }) {
   const total = totalDuration(project);
   const s = a.start_ms ?? 0, e = Math.min(a.end_ms ?? total, total);
   if (e <= s) throw new Error("end_ms must be > start_ms");
   const inputs = await collectAudio(root, project);
   const out = a.output_path ? path.resolve(root, a.output_path) : path.join(cueDir(root, "renders"), `waveform_${s}-${e}ms.png`);
   ensureDir(path.dirname(out));
-  const W = 1600, H = 360, top = 72;
-  let wave: Buffer;
+  const W = 1600, H = 300, SH = a.spectrogram === false ? 0 : 220, top = 72;
+  let wave: Buffer, spec: Buffer | null = null;
+  let loudness: Awaited<ReturnType<typeof measureLoudness>> | null = null;
   if (inputs.length) {
-    const mix = await mixAudio(root, project, { range: { start_ms: s, end_ms: e } });
+    const mix = await mixAudio(root, project, { range: { start_ms: s, end_ms: e }, loudnorm: true });
     const tmp = `${mix!.path}.png`;
     await waveformPng(mix!.path, tmp, W, H);
     wave = fs.readFileSync(tmp);
+    if (SH) { await spectrogramPng(mix!.path, tmp, W, SH); spec = fs.readFileSync(tmp); }
+    loudness = await measureLoudness(mix!.path);
     fs.rmSync(tmp, { force: true });
     fs.rmSync(mix!.path, { force: true });
   } else {
@@ -457,32 +499,32 @@ export async function renderWaveform(root: string, project: Project, a: { start_
       if (it.start_ms > 0 && g >= s && g < e) markers.push({ n: 0, time_ms: g, label: `${it.type} ${it.id} enters` });
     });
   });
-  // one numbered marker per distinct time (entrances that start together share a badge)
+  for (const snd of project.sounds) { const g = soundStart(project, snd); if (g > s && g < e) markers.push({ n: 0, time_ms: g, label: `sound ${snd.id}` }); }
   markers.sort((x, y) => x.time_ms - y.time_ms);
-  for (let i = markers.length - 1; i > 0; i--) {
-    if (markers[i].time_ms === markers[i - 1].time_ms) { markers[i - 1].label += `; ${markers[i].label}`; markers.splice(i, 1); }
-  }
+  for (let i = markers.length - 1; i > 0; i--) if (markers[i].time_ms === markers[i - 1].time_ms) { markers[i - 1].label += `; ${markers[i].label}`; markers.splice(i, 1); }
   markers.forEach((m, i) => (m.n = i + 1));
   const x = (t: number) => Math.round(((t - s) / (e - s)) * (W - 1));
-  // badges that would collide go to a second row; badges stay inside the image
   const lastInRow = [-1e9, -1e9];
+  const bodyH = H + SH;
   const lines = markers.map((m) => {
-    const cut = m.label.startsWith("cut");
+    const cut = m.label.startsWith("cut"), snd = m.label.startsWith("sound");
     const lx = x(m.time_ms), bx = Math.min(W - 14, Math.max(14, lx));
     const row = bx - lastInRow[0] >= 30 ? 0 : bx - lastInRow[1] >= 30 ? 1 : 0;
     lastInRow[row] = bx;
     const cy = row === 0 ? 18 : 48;
-    const col = cut ? "#FF5C7A" : "#FFD166";
-    return `<line x1="${lx}" y1="${cy + 13}" x2="${lx}" y2="${top + H}" stroke="${col}" stroke-width="${cut ? 3 : 2}" ${cut ? "" : 'stroke-dasharray="6 5"'}/>
+    const col = cut ? "#FF5C7A" : snd ? "#7CFFB2" : "#FFD166";
+    return `<line x1="${lx}" y1="${cy + 13}" x2="${lx}" y2="${top + bodyH}" stroke="${col}" stroke-width="${cut ? 3 : 2}" ${cut ? "" : 'stroke-dasharray="6 5"'}/>
       <circle cx="${bx}" cy="${cy}" r="13" fill="${col}"/>
       <text x="${bx}" y="${cy + 5}" text-anchor="middle" font-family="Inter, DejaVu Sans, sans-serif" font-size="14" font-weight="700" fill="#111">${m.n}</text>`;
   }).join("");
   const ticks = [];
-  for (let t = Math.ceil(s / 1000) * 1000; t <= e; t += 1000) ticks.push(`<text x="${x(t) + 3}" y="${top + H + 20}" font-family="Inter, DejaVu Sans, sans-serif" font-size="13" fill="#9FB3C8">${t / 1000}s</text><line x1="${x(t)}" y1="${top + H}" x2="${x(t)}" y2="${top + H + 6}" stroke="#9FB3C8"/>`);
-  const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H + top + 32}">${lines}${ticks.join("")}</svg>`);
-  await sharp({ create: { width: W, height: H + top + 32, channels: 3, background: "#101218" } })
-    .composite([{ input: wave, left: 0, top }, { input: svg, left: 0, top: 0 }]).png().toFile(out);
-  return { path: out, width: W, height: H + top + 32, start_ms: s, end_ms: e, has_audio: inputs.length > 0, markers };
+  for (let t = Math.ceil(s / 1000) * 1000; t <= e; t += 1000) ticks.push(`<text x="${x(t) + 3}" y="${top + bodyH + 20}" font-family="Inter, DejaVu Sans, sans-serif" font-size="13" fill="#9FB3C8">${t / 1000}s</text><line x1="${x(t)}" y1="${top + bodyH}" x2="${x(t)}" y2="${top + bodyH + 6}" stroke="#9FB3C8"/>`);
+  const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${bodyH + top + 32}">${lines}${ticks.join("")}</svg>`);
+  const comps: Array<{ input: Buffer; left: number; top: number }> = [{ input: wave, left: 0, top }];
+  if (spec) comps.push({ input: spec, left: 0, top: top + H });
+  comps.push({ input: svg, left: 0, top: 0 });
+  await sharp({ create: { width: W, height: bodyH + top + 32, channels: 3, background: "#101218" } }).composite(comps).png().toFile(out);
+  return { path: out, width: W, height: bodyH + top + 32, start_ms: s, end_ms: e, has_audio: inputs.length > 0, loudness, markers };
 }
 
-export { videoSourceMs, readProject, type Shot };
+export { videoSourceMs, readProject, applyOps, OP_NAMES, type Shot };

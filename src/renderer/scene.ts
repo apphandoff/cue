@@ -1,7 +1,7 @@
 // cue v0.1 — resolves a project + time into a flat, fully-evaluated FrameScene (pure; uses math.ts).
 // stage.html only applies this JSON to the DOM, so every number on screen comes from one code path.
 import {
-  activeAt, cameraAt, ease, poseAt, staggerProgress, videoSourceMs,
+  activeAt, cameraAt, ease, poseAt, videoSourceMs,
   type CameraPose, type GlobalFrame,
 } from "../math.js";
 import type {
@@ -143,7 +143,7 @@ function resolveItem(it: Item, t: number, ctx: MediaCtx, project: Project, fonts
       break;
     }
     case "text": {
-      const tx = it as TextItem;
+      const tx = it as any; // v0.1 renderer bridge — replaced by the v0.2 compositor
       const fam = registerFont(tx.font, tx.font_url, ctx, fonts);
       Object.assign(n, {
         content: tx.content, spans: tx.spans, font: fam, size: tx.size, weight: tx.weight ?? 600,
@@ -153,7 +153,7 @@ function resolveItem(it: Item, t: number, ctx: MediaCtx, project: Project, fonts
       if (tx.animate_by) {
         const a = tx.animate_by;
         const defaultEase = a.effect === "pop" ? "overshoot" : a.effect === "slide_up" ? "snap" : "ease-out";
-        const text = tx.content ?? (tx.spans ?? []).map((s) => s.text).join("");
+        const text = tx.content ?? (tx.spans ?? []).map((s: any) => s.text).join("");
         const count = Math.max(1, text.length);
         n.animate = { unit: a.unit, effect: a.effect, progress: staggerProgress(t - it.start_ms, a.stagger_ms, a.duration_ms, a.ease ?? defaultEase, count).map((v) => +v.toFixed(5)) };
       }
@@ -172,11 +172,11 @@ function resolveItem(it: Item, t: number, ctx: MediaCtx, project: Project, fonts
       break;
     }
     case "box": {
-      const b = it as BoxItem;
+      const b = it as any;
       Object.assign(n, {
-        fill: b.fill ?? "transparent", radius: p.radius ?? 0, border_width: b.border_width ?? 0, border_color: b.border_color ?? "transparent",
+        fill: b.fill ?? "transparent", radius: (p as any).radius ?? 0, border_width: b.border_width ?? 0, border_color: b.border_color ?? "transparent",
         shadow: b.shadow ?? null, backdrop_blur: b.backdrop_blur ?? 0, clip: !!b.clip_inside, layout: b.layout ?? null,
-        children: (b.children ?? []).map((c) => resolveItem(c, t, ctx, project, fonts)).filter(Boolean),
+        children: (b.children ?? []).map((c: any) => resolveItem(c, t, ctx, project, fonts)).filter(Boolean),
       });
       break;
     }
@@ -185,10 +185,10 @@ function resolveItem(it: Item, t: number, ctx: MediaCtx, project: Project, fonts
       break;
     }
     case "shape": {
-      const s = it as ShapeItem;
+      const s = it as any;
       Object.assign(n, {
         kind: s.kind, points: s.points ?? null, d: s.d ?? null, stroke_color: s.stroke_color ?? "#fff",
-        stroke_width: s.stroke_width ?? 6, fill: s.fill ?? "none", draw_progress: p.draw_progress,
+        stroke_width: s.stroke_width ?? 6, fill: s.fill ?? "none", draw_progress: (p as any).draw_progress,
       });
       n.w = W; n.h = H;
       break;
@@ -212,8 +212,8 @@ function layerFor(project: Project, shot: Shot, local: number, ctx: MediaCtx, fo
   return {
     shot_id: shot.id,
     local_ms: local,
-    background: shot.background ?? project.stage.background,
-    camera: cameraAt(shot, local),
+    background: (shot.background ?? project.stage.background) as any,
+    camera: (cameraAt as any)(shot, local),
     fx: { ...IDENTITY_FX },
     items: shot.items.map((it) => resolveItem(it, local, ctx, project, fonts)).filter((x): x is NodeScene => !!x),
   };
@@ -298,4 +298,8 @@ export function visibleMedia(shot: Shot, t: number): Array<VideoItem | ImageItem
   };
   walk(shot.items);
   return out;
+}
+
+function staggerProgress(t: number, staggerMs: number, durMs: number, e: string, count: number): number[] {
+  return Array.from({ length: count }, (_, i) => ease(e as never, Math.max(0, Math.min(1, (t - i * staggerMs) / Math.max(1, durMs))), durMs) as number);
 }

@@ -1,7 +1,7 @@
-// cue v0.1 — project.json I/O + .cue/history/ undo snapshots.
+// cue v0.2 — project.json I/O (auto-migrates v0.1) + .cue/history/ undo snapshots.
 import fs from "node:fs";
 import path from "node:path";
-import { ProjectSchema, formatZodError, type Project } from "./schema.js";
+import { ProjectSchema, formatZodError, migrateProject, type Project } from "./schema.js";
 
 export const PROJECT_FILE = "project.json";
 
@@ -22,7 +22,7 @@ export function ensureDir(d: string): string {
 }
 
 export function parseProject(data: unknown): Project {
-  const r = ProjectSchema.safeParse(data);
+  const r = ProjectSchema.safeParse(migrateProject(data));
   if (!r.success) throw new Error(`invalid project: ${formatZodError(r.error)}`);
   return r.data;
 }
