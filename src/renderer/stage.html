@@ -1,0 +1,377 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>cue stage</title>
+<style>
+  html, body { margin: 0; padding: 0; overflow: hidden; background: #000; }
+  #stage { position: absolute; left: 0; top: 0; overflow: hidden; contain: strict; }
+  .layer { position: absolute; left: 0; top: 0; overflow: hidden; }
+  .cam { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+  .node { position: absolute; box-sizing: border-box; }
+  .flow > .node { position: relative; flex: none; }
+  .media { overflow: hidden; }
+  .media img { position: absolute; display: block; max-width: none; }
+  .txt { white-space: pre; font-kerning: normal; text-rendering: geometricPrecision; -webkit-font-smoothing: antialiased; }
+  .txt.wrap { white-space: pre-wrap; overflow-wrap: break-word; }
+  .unit { display: inline-block; white-space: pre; }
+  .cap { text-align: center; -webkit-font-smoothing: antialiased; }
+  .cap .line { display: block; white-space: nowrap; }
+  .cap .w { display: inline-block; transform-origin: 50% 60%; padding: 0 0.1em; }
+  svg.shape { position: absolute; left: 0; top: 0; overflow: visible; }
+  #overlay { position: absolute; left: 0; top: 0; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script>
+"use strict";
+// cue stage renderer: applies a fully-evaluated FrameScene (computed by src/renderer/scene.ts via math.ts).
+// No timers, no animations, no <video>: every frame is a pure function of the scene JSON.
+const stageEl = document.getElementById("stage");
+const loadedFonts = new Map();
+
+function css(el, styles) { for (const k in styles) el.style.setProperty(k, String(styles[k])); return el; }
+function div(cls) { const d = document.createElement("div"); if (cls) d.className = cls; return d; }
+function num(v) { return (Math.round(v * 1000) / 1000) + "px"; }
+
+async function ensureFonts(fonts) {
+  for (const f of fonts || []) {
+    if (loadedFonts.has(f.family)) continue;
+    const face = new FontFace(f.family, `url("${f.url}")`);
+    loadedFonts.set(f.family, face.load().then((ff) => { document.fonts.add(ff); }).catch((e) => { console.error("font failed", f.url, e); }));
+  }
+  await Promise.all([...loadedFonts.values()]);
+}
+
+function baseNode(n, inFlow) {
+  const el = div("node");
+  el.dataset.id = n.id;
+  el.dataset.type = n.type;
+  if (n.moving) el.dataset.moving = "1";
+  const st = { opacity: n.opacity, "transform-origin": n.origin, "mix-blend-mode": n.blend };
+  if (inFlow) { st.left = num(n.x); st.top = num(n.y); } else { st.left = num(n.x); st.top = num(n.y); }
+  if (n.w !== undefined && n.w !== null) st.width = num(n.w);
+  if (n.h !== undefined && n.h !== null) { st.height = num(n.h); el.dataset.fixedH = "1"; }
+  const tf = [];
+  if (n.rot) tf.push(`rotate(${n.rot}deg)`);
+  if (n.sx !== 1 || n.sy !== 1) tf.push(`scale(${n.sx}, ${n.sy})`);
+  st.transform = tf.length ? tf.join(" ") : "none";
+  if (n.filter && n.filter !== "none") st.filter = n.filter;
+  css(el, st);
+  return el;
+}
+
+function buildMedia(n, el) {
+  el.classList.add("media");
+  const inner = div();
+  css(inner, { position: "absolute", left: "0", top: "0", width: num(n.w), height: num(n.h), overflow: "hidden",
+    transform: `scale(${n.flip_x ? -1 : 1}, ${n.flip_y ? -1 : 1})` });
+  // Clip to the fitted crop region so "contain" + crop never bleeds outside the crop.
+  const clip = div();
+  css(clip, { position: "absolute", left: num(n.fit.clip_left), top: num(n.fit.clip_top), width: num(n.fit.clip_w), height: num(n.fit.clip_h), overflow: "hidden" });
+  const img = document.createElement("img");
+  img.decoding = "sync";
+  img.src = n.url;
+  css(img, { left: num(n.fit.left - n.fit.clip_left), top: num(n.fit.top - n.fit.clip_top), width: num(n.fit.width), height: num(n.fit.height) });
+  clip.appendChild(img);
+  inner.appendChild(clip);
+  el.appendChild(inner);
+}
+
+function textRuns(n) {
+  if (n.spans) return n.spans.map((s) => ({ text: s.text, style: s }));
+  return [{ text: n.content || "", style: {} }];
+}
+
+function styleRun(span, s) {
+  if (s.color) span.style.color = s.color;
+  if (s.weight) span.style.fontWeight = String(s.weight);
+  if (s.italic) span.style.fontStyle = "italic";
+  if (s.bg) { span.style.background = s.bg; span.style.borderRadius = "0.18em"; span.style.padding = "0 0.12em"; span.style.boxDecorationBreak = "clone"; span.style.webkitBoxDecorationBreak = "clone"; }
+}
+
+function buildText(n, el) {
+  el.classList.add("txt");
+  if (n.w) el.classList.add("wrap");
+  const st = {
+    "font-family": n.font, "font-size": num(n.size), "font-weight": n.weight, "line-height": n.line_height,
+    "letter-spacing": num(n.letter_spacing), "text-align": n.align, color: n.color,
+  };
+  if (n.shadow) st["text-shadow"] = `${num(n.shadow.x)} ${num(n.shadow.y)} ${num(n.shadow.blur)} ${n.shadow.color}`;
+  if (n.pill_bg) {
+    Object.assign(st, { background: n.pill_bg.color, padding: `${num(n.pill_bg.padding_y)} ${num(n.pill_bg.padding_x)}`, "border-radius": num(n.pill_bg.radius) });
+  }
+  css(el, st);
+  if (n.h === undefined || n.h === null) el.style.removeProperty("height");
+  const runs = textRuns(n);
+  const anim = n.animate;
+  if (!anim || anim.unit === "whole") {
+    for (const r of runs) { const s = document.createElement("span"); s.textContent = r.text; styleRun(s, r.style); el.appendChild(s); }
+    if (anim) applyUnit(el, anim.effect, anim.progress[0], n.size, true);
+    return;
+  }
+  // Split into units (words or chars); whitespace stays as plain text so wrapping is natural.
+  const units = [];
+  for (const r of runs) {
+    const parts = anim.unit === "char" ? Array.from(r.text) : r.text.split(/(\s+)/);
+    for (const part of parts) {
+      if (part === "") continue;
+      if (/^\s+$/.test(part)) {
+        // keep newlines as line breaks
+        const lines = part.split("\n");
+        lines.forEach((sp, i) => { if (i > 0) el.appendChild(document.createElement("br")); if (sp) el.appendChild(document.createTextNode(sp)); });
+        continue;
+      }
+      const s = document.createElement("span");
+      s.className = "unit";
+      s.textContent = part;
+      styleRun(s, r.style);
+      el.appendChild(s);
+      units.push(s);
+    }
+  }
+  el.__units = units;
+  el.__anim = anim;
+  el.__size = n.size;
+}
+
+// Called after layout (line grouping needs positions).
+function finishTextAnim(el) {
+  const units = el.__units, anim = el.__anim;
+  if (!units) return;
+  if (anim.unit === "line") {
+    let line = -1, lastTop = null;
+    for (const u of units) {
+      const top = Math.round(u.offsetTop);
+      if (lastTop === null || Math.abs(top - lastTop) > 2) { line++; lastTop = top; }
+      applyUnit(u, anim.effect, anim.progress[Math.min(line, anim.progress.length - 1)], el.__size, false);
+    }
+  } else {
+    units.forEach((u, i) => applyUnit(u, anim.effect, anim.progress[Math.min(i, anim.progress.length - 1)], el.__size, false));
+  }
+}
+
+function applyUnit(u, effect, p, size, whole) {
+  p = Math.max(-0.5, Math.min(1.5, p));
+  const op = Math.max(0, Math.min(1, effect === "pop" ? p * 1.6 : p));
+  if (whole) { u.style.opacity = String(op * Number(u.style.opacity || 1)); } else { u.style.opacity = String(op); }
+  if (effect === "slide_up") u.style.transform = `translateY(${num((1 - Math.min(1, p)) * size * 0.55)})`;
+  else if (effect === "pop") { u.style.transform = `scale(${Math.max(0, 0.4 + 0.6 * p)})`; u.style.transformOrigin = "50% 70%"; }
+}
+
+function buildCaptions(n, el) {
+  el.classList.add("cap");
+  css(el, { "font-family": n.font, "font-size": num(n.size), "font-weight": n.weight, color: n.color, "line-height": 1.25, width: num(n.max_w) });
+  el.__capSize = n.size;
+  for (const line of n.lines) {
+    const l = div("line");
+    line.forEach((w, i) => {
+      if (i > 0) l.appendChild(document.createTextNode(" "));
+      const s = document.createElement("span");
+      s.className = "w";
+      s.textContent = w.text;
+      if (w.active) {
+        s.style.color = n.active_color;
+        s.style.transform = `scale(${n.active_scale})`;
+        if (n.active_bg) { s.style.background = n.active_bg; s.style.borderRadius = "0.22em"; }
+      }
+      l.appendChild(s);
+    });
+    el.appendChild(l);
+  }
+}
+
+// Deterministic shrink-to-fit so a caption line never overflows its block.
+function fitCaptions(el) {
+  const maxW = el.clientWidth;
+  let size = el.__capSize;
+  for (let i = 0; i < 40; i++) {
+    let widest = 0;
+    for (const l of el.querySelectorAll(".line")) {
+      let w = 0;
+      for (const c of l.childNodes) {
+        if (c.nodeType === 1) w += c.getBoundingClientRect().width / (el.__scaleX || 1);
+        else { const r = document.createRange(); r.selectNodeContents(c); w += r.getBoundingClientRect().width / (el.__scaleX || 1); }
+      }
+      widest = Math.max(widest, w);
+    }
+    if (widest <= maxW * 0.98 || size <= 12) break;
+    size = Math.floor(size * 0.94);
+    el.style.fontSize = num(size);
+  }
+  el.dataset.fitSize = String(size);
+}
+
+function arrowHead(pts, sw) {
+  const [a, b] = [pts[pts.length - 2], pts[pts.length - 1]];
+  const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+  const L = Math.max(18, sw * 3.6), spread = 0.5;
+  const p1 = [b[0] - L * Math.cos(ang - spread), b[1] - L * Math.sin(ang - spread)];
+  const p2 = [b[0] - L * Math.cos(ang + spread), b[1] - L * Math.sin(ang + spread)];
+  return `M ${p1[0]} ${p1[1]} L ${b[0]} ${b[1]} L ${p2[0]} ${p2[1]}`;
+}
+
+function buildShape(n, el) {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("class", "shape");
+  svg.setAttribute("width", n.w); svg.setAttribute("height", n.h);
+  svg.setAttribute("viewBox", `0 0 ${n.w} ${n.h}`);
+  const sw = n.stroke_width;
+  const p = n.draw_progress;
+  let d;
+  if (n.kind === "line" || n.kind === "arrow") d = "M " + n.points.map((q) => `${q[0]} ${q[1]}`).join(" L ");
+  else if (n.kind === "circle" || n.kind === "ring") {
+    const cx = n.w / 2, cy = n.h / 2, r = Math.max(1, Math.min(n.w, n.h) / 2 - sw / 2);
+    d = `M ${cx} ${cy - r} A ${r} ${r} 0 1 1 ${cx - 0.001} ${cy - r} Z`;
+  } else if (n.kind === "rect") {
+    const h = sw / 2;
+    d = `M ${h} ${h} H ${n.w - h} V ${n.h - h} H ${h} Z`;
+  } else d = n.d;
+  const path = document.createElementNS(NS, "path");
+  path.setAttribute("d", d);
+  const filled = n.fill && n.fill !== "none" && n.kind !== "ring" && n.kind !== "line" && n.kind !== "arrow";
+  if (filled) {
+    const fillPath = document.createElementNS(NS, "path");
+    fillPath.setAttribute("d", d);
+    fillPath.setAttribute("fill", n.fill);
+    fillPath.setAttribute("opacity", String(Math.min(1, p * 1.25)));
+    svg.appendChild(fillPath);
+  }
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke", n.stroke_color);
+  path.setAttribute("stroke-width", sw);
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("stroke-linejoin", "round");
+  path.setAttribute("pathLength", "1");
+  path.setAttribute("stroke-dasharray", "1 1");
+  path.setAttribute("stroke-dashoffset", String(1 - p));
+  if (sw > 0 && p > 0) svg.appendChild(path);
+  if (n.kind === "arrow" && p > 0.82) {
+    const head = document.createElementNS(NS, "path");
+    head.setAttribute("d", arrowHead(n.points, sw));
+    head.setAttribute("fill", "none");
+    head.setAttribute("stroke", n.stroke_color);
+    head.setAttribute("stroke-width", sw);
+    head.setAttribute("stroke-linecap", "round");
+    head.setAttribute("stroke-linejoin", "round");
+    head.setAttribute("opacity", String(Math.min(1, (p - 0.82) / 0.18)));
+    svg.appendChild(head);
+  }
+  el.appendChild(svg);
+}
+
+function buildBox(n, el) {
+  const st = { background: n.fill, "border-radius": num(n.radius) };
+  if (n.border_width) st.border = `${num(n.border_width)} solid ${n.border_color}`;
+  if (n.shadow) st["box-shadow"] = `${num(n.shadow.x)} ${num(n.shadow.y)} ${num(n.shadow.blur)} ${num(n.shadow.spread || 0)} ${n.shadow.color}`;
+  if (n.backdrop_blur) { st["backdrop-filter"] = `blur(${num(n.backdrop_blur)})`; }
+  if (n.clip) { st.overflow = "hidden"; st["isolation"] = "isolate"; }
+  if (n.layout) {
+    const map = { start: "flex-start", center: "center", end: "flex-end", "space-between": "space-between" };
+    Object.assign(st, { display: "flex", "flex-direction": n.layout.direction, gap: num(n.layout.gap || 0), padding: num(n.layout.padding || 0),
+      "align-items": map[n.layout.align || "start"], "justify-content": map[n.layout.justify || "start"] });
+    el.classList.add("flow");
+  }
+  css(el, st);
+  if (n.clip) el.dataset.clip = "1";
+  for (const c of n.children || []) el.appendChild(buildNode(c, !!n.layout));
+}
+
+function buildNode(n, inFlow) {
+  const el = baseNode(n, inFlow);
+  switch (n.type) {
+    case "video": case "image": buildMedia(n, el); break;
+    case "text": buildText(n, el); break;
+    case "captions": buildCaptions(n, el); break;
+    case "shape": buildShape(n, el); break;
+    case "box": buildBox(n, el); break;
+    case "group": for (const c of n.children || []) el.appendChild(buildNode(c, false)); break;
+  }
+  return el;
+}
+
+function cameraTransform(cam, W, H) {
+  if (cam.x === 0 && cam.y === 0 && cam.zoom === 1 && cam.rotation_deg === 0) return "none";
+  return `translate(${W / 2}px, ${H / 2}px) rotate(${-cam.rotation_deg}deg) scale(${cam.zoom}) translate(${-W / 2 - cam.x}px, ${-H / 2 - cam.y}px)`;
+}
+
+async function renderFrame(scene) {
+  const W = scene.stage.width, H = scene.stage.height;
+  css(stageEl, { width: W + "px", height: H + "px", background: scene.stage.background });
+  await ensureFonts(scene.fonts);
+  const frag = document.createDocumentFragment();
+  for (const L of scene.layers) {
+    const layer = div("layer");
+    layer.dataset.shot = L.shot_id;
+    css(layer, { width: W + "px", height: H + "px", background: L.background, opacity: L.fx.opacity,
+      transform: L.fx.transform, "clip-path": L.fx.clip, filter: L.fx.filter });
+    const cam = div("cam");
+    css(cam, { width: W + "px", height: H + "px", transform: cameraTransform(L.camera, W, H) });
+    for (const n of L.items) cam.appendChild(buildNode(n, false));
+    layer.appendChild(cam);
+    frag.appendChild(layer);
+  }
+  if (scene.overlay && scene.overlay.opacity > 0) {
+    const o = div(); o.id = "overlay";
+    css(o, { width: W + "px", height: H + "px", background: scene.overlay.color, opacity: scene.overlay.opacity });
+    frag.appendChild(o);
+  }
+  stageEl.replaceChildren(frag);
+  await document.fonts.ready;
+  for (const el of stageEl.querySelectorAll(".txt")) finishTextAnim(el);
+  for (const el of stageEl.querySelectorAll(".cap")) fitCaptions(el);
+  const imgs = [...stageEl.querySelectorAll("img")];
+  const failed = [];
+  await Promise.all(imgs.map((im) => im.decode().catch(() => failed.push(im.src))));
+  if (failed.length) throw new Error("image decode failed: " + failed.slice(0, 3).join(", "));
+  // two rAFs so layout + paint are settled before the screenshot
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  return { ok: true, images: imgs.length };
+}
+
+// Layout readout for measure_frame (page coordinates == canvas px; deviceScaleFactor 1).
+function measure() {
+  const out = [];
+  for (const el of stageEl.querySelectorAll(".node")) {
+    const r = el.getBoundingClientRect();
+    const rec = { id: el.dataset.id, type: el.dataset.type, rect: { x: r.x, y: r.y, w: r.width, h: r.height } };
+    if (el.dataset.type === "text" || el.dataset.type === "captions") {
+      const cs = getComputedStyle(el);
+      const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.2;
+      const padV = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+      const sy = r.height / (el.offsetHeight || 1);
+      rec.line_count = Math.max(1, Math.round(((el.offsetHeight - padV) / lh)));
+      rec.scale_y = sy;
+      if (el.dataset.fitSize) rec.fit_size = Number(el.dataset.fitSize);
+      // tight ink-ish box: union of child line boxes
+      const range = document.createRange(); range.selectNodeContents(el);
+      const rr = range.getBoundingClientRect();
+      rec.text_rect = { x: rr.x, y: rr.y, w: rr.width, h: rr.height };
+      if (el.dataset.fixedH === "1") { rec.scroll_h = el.scrollHeight; rec.client_h = el.clientHeight; }
+    }
+    let p = el.parentElement, clipAnc = null, parentBox = null;
+    while (p && p !== stageEl) {
+      if (p.classList.contains("node")) {
+        if (!parentBox && p.dataset.type === "box") parentBox = p;
+        if (p.dataset.clip === "1" && !clipAnc) clipAnc = p;
+      }
+      p = p.parentElement;
+    }
+    if (clipAnc) { const c = clipAnc.getBoundingClientRect(); rec.clip_by = { id: clipAnc.dataset.id, rect: { x: c.x, y: c.y, w: c.width, h: c.height } }; }
+    if (parentBox) { const c = parentBox.getBoundingClientRect(); rec.parent_box = { id: parentBox.dataset.id, clip: parentBox.dataset.clip === "1", rect: { x: c.x, y: c.y, w: c.width, h: c.height } }; }
+    if (el.closest('[data-moving="1"]')) rec.moving = true;
+    const layer = el.closest(".layer");
+    rec.shot = layer ? layer.dataset.shot : null;
+    out.push(rec);
+  }
+  return out;
+}
+
+window.__renderFrame = renderFrame;
+window.__measure = measure;
+window.__ready = true;
+</script>
+</body>
+</html>
