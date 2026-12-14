@@ -1,0 +1,35 @@
+{
+  "name": "cue",
+  "version": "0.1.0",
+  "description": "Deterministic AI-native video editor and agent harness (TypeScript + Playwright Chromium + FFmpeg).",
+  "type": "module",
+  "bin": {
+    "cue": "./bin/cue.js",
+    "cue-mcp": "./bin/cue-mcp.js"
+  },
+  "scripts": {
+    "cue": "tsx src/cli.ts",
+    "mcp": "tsx src/mcp.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:unit": "vitest run tests/math.test.ts tests/ops.test.ts",
+    "test:e2e": "vitest run tests/e2e.test.ts"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "playwright": "^1.66.0",
+    "sharp": "^0.35.6",
+    "ws": "^8.23.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
