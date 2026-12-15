@@ -19,11 +19,11 @@ import { extractSequence } from "./frames.js";
 export const CODECS = ["mp4", "prores-422-hq", "prores-4444", "dnxhr-hqx", "hevc-10bit", "h264-10bit", "vp9-10bit"] as const;
 export type Codec = (typeof CODECS)[number];
 
-interface CodecSpec { ext: string; deep: boolean; alpha: boolean; v: (q: "draft" | "final") => string[]; audio: "aac" | "pcm" | "opus"; vcodec: string; pix: string }
+interface CodecSpec { ext: string; deep: boolean; alpha: boolean; v: (q: "draft" | "final") => string[]; audio: "aac" | "pcm" | "opus"; vcodec: string; pix: string; /** pix_fmt ffprobe reports when it differs from the encode format */ probe_pix?: string }
 export const CODEC_SPECS: Record<Codec, CodecSpec> = {
   "mp4": { ext: ".mp4", deep: false, alpha: false, audio: "aac", vcodec: "h264", pix: "yuv420p", v: (q) => ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-profile:v", "high", ...(q === "final" ? ["-preset", "medium", "-crf", "17"] : ["-preset", "ultrafast", "-crf", "28"]), "-threads", "2"] },
   "prores-422-hq": { ext: ".mov", deep: true, alpha: false, audio: "pcm", vcodec: "prores", pix: "yuv422p10le", v: () => ["-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le", "-vendor", "apl0"] },
-  "prores-4444": { ext: ".mov", deep: true, alpha: true, audio: "pcm", vcodec: "prores", pix: "yuva444p10le", v: () => ["-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16", "-vendor", "apl0"] },
+  "prores-4444": { ext: ".mov", deep: true, alpha: true, audio: "pcm", vcodec: "prores", pix: "yuva444p10le", probe_pix: "yuva444p12le", v: () => ["-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16", "-vendor", "apl0"] },
   "dnxhr-hqx": { ext: ".mov", deep: true, alpha: false, audio: "pcm", vcodec: "dnxhd", pix: "yuv422p10le", v: () => ["-c:v", "dnxhd", "-profile:v", "dnxhr_hqx", "-pix_fmt", "yuv422p10le"] },
   "hevc-10bit": { ext: ".mp4", deep: true, alpha: false, audio: "aac", vcodec: "hevc", pix: "yuv420p10le", v: (q) => ["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1", "-preset", q === "final" ? "fast" : "ultrafast", "-crf", "18", "-x265-params", "log-level=error:pools=2"] },
   "h264-10bit": { ext: ".mp4", deep: true, alpha: false, audio: "aac", vcodec: "h264", pix: "yuv420p10le", v: (q) => ["-c:v", "libx264", "-pix_fmt", "yuv420p10le", "-profile:v", "high10", "-preset", q === "final" ? "medium" : "ultrafast", "-crf", "17", "-threads", "2"] },
@@ -237,7 +237,7 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
   fs.rmSync(work, { recursive: true, force: true });
 
   // 5. mandatory verification
-  const verify = await verifyVideo(out, { width: size.width, height: size.height, fps, duration_ms: total, needs_audio: audioInputs.length > 0, vcodec: spec.vcodec, pix: spec.pix, acodec: spec.audio === "pcm" ? "pcm" : spec.audio, ...(loud && audioInputs.length ? { lufs: -14 } : {}) });
+  const verify = await verifyVideo(out, { width: size.width, height: size.height, fps, duration_ms: total, needs_audio: audioInputs.length > 0, vcodec: spec.vcodec, pix: spec.probe_pix ?? spec.pix, acodec: spec.audio === "pcm" ? "pcm" : spec.audio, ...(loud && audioInputs.length ? { lufs: -14 } : {}) });
   if (!verify.ok) throw new Error(`export verification FAILED for ${out}: ${verify.errors.join("; ")}`);
   const totalS = (Date.now() - t0) / 1000;
   return {

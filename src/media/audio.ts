@@ -502,8 +502,8 @@ export async function mixAudio(root: string, project: Project, opts: { loudnorm?
   });
   const mixIn = finalLabels.map((l) => `[${l}]`).join("");
   let post = `${mixIn}amix=inputs=${finalLabels.length}:duration=longest:dropout_transition=0:normalize=0,asetpts=N/SR/TB,apad=whole_dur=${sec(total)},atrim=end=${sec(total)}`;
-  if (opts.loudnorm) post += ",loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000";
-  if (opts.range) post += `,atrim=start=${sec(opts.range.start_ms)}:end=${sec(opts.range.end_ms)},asetpts=PTS-STARTPTS`;
+  const rangeF = opts.range ? `,atrim=start=${sec(opts.range.start_ms)}:end=${sec(opts.range.end_ms)},asetpts=PTS-STARTPTS` : "";
+  if (!opts.loudnorm) post += rangeF;
   post += "[mix]";
   const filter = [...g.chains, post].join(";\n");
   const codec = opts.codec ?? "aac";
@@ -513,11 +513,38 @@ export async function mixAudio(root: string, project: Project, opts: { loudnorm?
   fs.writeFileSync(scriptPath, filter);
   const enc = codec === "pcm" ? ["-c:a", "pcm_s16le"] : codec === "opus" ? ["-c:a", "libopus", "-b:a", "160k"] : ["-c:a", "aac", "-b:a", "192k"];
   try {
-    await run("ffmpeg", [...args, ...(await filterScriptArgs(scriptPath)), "-map", "[mix]", ...enc, "-ar", "48000", "-ac", "2", outPath]);
+    if (!opts.loudnorm) await run("ffmpeg", [...args, ...(await filterScriptArgs(scriptPath)), "-map", "[mix]", ...enc, "-ar", "48000", "-ac", "2", outPath]);
+    else {
+      // two-pass EBU R128: render the raw mix (float), measure, then normalize linearly with the measured stats
+      const pre = `${outPath}.pre.wav`;
+      try {
+        await run("ffmpeg", [...args, ...(await filterScriptArgs(scriptPath)), "-map", "[mix]", "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "2", pre]);
+        await loudnormFile(pre, outPath, -14, rangeF, enc);
+      } finally { fs.rmSync(pre, { force: true }); }
+    }
   } finally {
     fs.rmSync(scriptPath, { force: true });
   }
   return { path: outPath, inputs, duration_ms: opts.range ? opts.range.end_ms - opts.range.start_ms : total, filter, speech_spans: speech };
+}
+
+/** Two-pass loudnorm (linear when the true-peak budget allows) to `target` LUFS / -1.5 dBTP, then a residual gain trim
+ *  through a true-peak limiter if the result is still >0.5 LU off (short or very dynamic mixes). */
+export async function loudnormFile(input: string, out: string, target: number, tail: string, enc: string[]): Promise<void> {
+  const m = await run("ffmpeg", ["-hide_banner", "-nostats", "-i", input, "-af", `loudnorm=I=${target}:TP=-1.5:LRA=11:print_format=json`, "-f", "null", "-"], { allowFail: true });
+  const j = JSON.parse(m.stderr.slice(m.stderr.lastIndexOf("{"), m.stderr.lastIndexOf("}") + 1) || "{}") as Record<string, string>;
+  const ok = ["input_i", "input_tp", "input_lra", "input_thresh"].every((k) => Number.isFinite(Number(j[k])));
+  const ln = ok && Number(j.input_i) > -70
+    ? `loudnorm=I=${target}:TP=-1.5:LRA=11:measured_I=${j.input_i}:measured_TP=${j.input_tp}:measured_LRA=${j.input_lra}:measured_thresh=${j.input_thresh}:offset=${j.target_offset ?? 0}:linear=true`
+    : `loudnorm=I=${target}:TP=-1.5:LRA=11`;
+  const mid = `${out}.ln.wav`;
+  try {
+    await run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-i", input, "-af", `${ln},aresample=48000`, "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "2", mid]);
+    const got = await measureLoudness(mid);
+    const d = target - got.lufs;
+    const trim = Number.isFinite(d) && Math.abs(d) > 0.5 && got.lufs > -70 ? `volume=${d.toFixed(2)}dB,alimiter=limit=${(10 ** (-1.5 / 20)).toFixed(4)}:level=false:attack=1:release=60,` : "";
+    await run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-i", mid, "-af", `${trim}aresample=48000${tail}`, ...enc, "-ar", "48000", "-ac", "2", out]);
+  } finally { fs.rmSync(mid, { force: true }); }
 }
 
 /** Waveform PNG of an audio file via showwavespic. */

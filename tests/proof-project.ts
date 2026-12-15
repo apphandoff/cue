@@ -1,9 +1,17 @@
 // Builds the v0.1 proof project: 4 shots, every element type, lanes + camera + transitions + ducked music.
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { run } from "../src/media/ffprobe.js";
 
-export const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+/** Link a repo file into a project dir: symlink, else hardlink (Windows without symlink rights), else copy. */
+export function linkAsset(src: string, dst: string): void {
+  if (fs.existsSync(dst)) return;
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  try { fs.symlinkSync(src, dst); } catch { try { fs.linkSync(src, dst); } catch { fs.copyFileSync(src, dst); } }
+}
 export const TALK = "assets/test-onto/IBl0wFSfAHpIyb7P.mp4"; // 1920×1080 25fps talking head, AAC
 export const CAFE = "assets/test-onto/Man_working_in_coffee_shop_c2b7a449.mp4"; // 1280×720 24fps, audio
 export const STUDIO = "assets/test-onto/clip (2).mp4"; // 1280×720 30fps, no audio
@@ -17,7 +25,7 @@ export async function prepareAssets(root: string): Promise<void> {
   fs.mkdirSync(path.join(a, "test-onto"), { recursive: true });
   for (const f of [TALK, CAFE, STUDIO, PODCAST]) {
     const dst = path.join(root, f);
-    if (!fs.existsSync(dst)) fs.symlinkSync(path.join(REPO, f), dst);
+    linkAsset(path.join(REPO, f), dst);
   }
   const music = path.join(a, "music_bed.m4a");
   if (!fs.existsSync(music)) {
