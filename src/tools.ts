@@ -14,9 +14,11 @@ import { sourceToTimeline } from "./ops/av.js";
 import { listBlueprintSlugs, makeOracle, readBlueprintFile } from "./oracle.js";
 import { CODECS, exportMp4, exportVideo } from "./media/export.js";
 import { measureFrame, type LintWarning } from "./renderer/measure.js";
-import { renderFilmstrip, renderStill } from "./renderer/filmstrip.js";
+import { renderFilmstrip } from "./renderer/filmstrip.js";
 import { Renderer } from "./renderer/browser.js";
 import { closeGlslCompiler } from "./renderer/glsl.js";
+import { SLOT_TYPES } from "./ops/power.js";
+import { codeToLayers, extractBrand, renderAb, renderStills, reverseMotion, runScript, saveBlueprint } from "./power.js";
 
 const projectArg = z.string().optional().describe("Project root directory (or path to project.json). Defaults to $CUE_PROJECT or the current directory.");
 const msArg = z.number().int().nonnegative();
@@ -299,13 +301,25 @@ export const TOOLS: ToolDef[] = [
   }),
 
   def({
-    name: "render_still",
-    aliases: ["render_stills"],
-    description: "Render a full-resolution PNG of a shot at a shot-local time (optionally cropped to zoom_rect). Saves to .cue/renders/ or output_path. Returns { path, width, height, warnings }.",
-    input: z.strictObject({ shot_id: z.string(), time_ms: msArg, output_path: z.string().optional(), zoom_rect: rectArg.optional(), project: projectArg }),
+    name: "render_stills",
+    aliases: ["render_still"],
+    description: "Render full-resolution PNG(s) of a shot at one or more shot-local times (time_ms or times_ms), optionally cropped to region (alias zoom_rect). Returns per still { path, width, height, layers: [{ id, type, stage_rect, px (box in the OUTPUT image's pixels, clipped to the region), visible_fraction }], warnings } — px calibrates what you see against layer ids.",
+    input: z.strictObject({ shot_id: z.string(), time_ms: msArg.optional(), times_ms: z.array(msArg).min(1).max(24).optional(), region: rectArg.optional(), zoom_rect: rectArg.optional(), layers: z.array(z.string()).optional(), output_path: z.string().optional(), project: projectArg }),
     async run(a) {
       const root = projectRoot(a.project);
-      return renderStill(root, readProject(root), a);
+      const times = a.times_ms ?? [a.time_ms ?? 0];
+      return renderStills(root, readProject(root), { shot_id: a.shot_id, times_ms: times, region: a.region ?? a.zoom_rect, layers: a.layers, output_path: a.output_path });
+    },
+  }),
+
+  def({
+    name: "render_ab",
+    description: "Before/after check: render shot_id at time_ms from a history snapshot (default: the state before the last edit; steps_back N, or before=<snapshot path>) or at before_time_ms, next to the current project plus a difference heat map. Returns { path, changed_fraction, mean_abs_diff, changed_bbox, identical }.",
+    input: z.strictObject({ shot_id: z.string(), time_ms: msArg, before: z.string().optional(), steps_back: z.number().int().min(1).optional(), before_time_ms: msArg.optional(), output_path: z.string().optional(), project: projectArg }),
+    long_running: true,
+    async run(a) {
+      const root = projectRoot(a.project);
+      return renderAb(root, readProject(root), a);
     },
   }),
 
@@ -376,7 +390,65 @@ export const TOOLS: ToolDef[] = [
     },
   }),
 
+  def({
+    name: "save_blueprint",
+    description: "Save a shot (with its anchored sounds, custom effects, components, easing presets and brand) as a reusable typed blueprint at blueprints/<slug>.json (scope: project) or ~/.cue/blueprints (scope: user). slots: [{ name, type: footage|text|brand|duration_ms|color|number|image|font, default?, doc?, bind: [{ item_id, field }] }] — omitted (or auto_slots) ⇒ every text/video layer, the duration and the brand become slots.",
+    input: z.strictObject({ shot_id: z.string(), slug: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/), name: z.string().optional(), description: z.string().optional(), slots: z.array(z.strictObject({ name: z.string().regex(/^[a-z][a-z0-9_]*$/), type: z.enum(SLOT_TYPES), default: z.unknown().optional(), doc: z.string().optional(), bind: z.array(z.strictObject({ item_id: z.string(), field: z.string() })).optional() })).max(64).optional(), auto_slots: z.boolean().optional(), scope: z.enum(["project", "user"]).optional(), overwrite: z.boolean().optional(), project: projectArg }),
+    async run(a) {
+      const root = projectRoot(a.project);
+      return saveBlueprint(root, readProject(root), a);
+    },
+  }),
+
   opTool("apply_blueprint"),
+
+  def({
+    name: "reverse_motion",
+    description: "Inverse-analyse a reference video: scene cuts + beats/BPM/words + sampled luma/saturation/motion energy + per-shot palettes → { pacing, shots[{ start_ms, duration_ms, cut_on_beat, motion_class, palette }], palette, suggested: { apply_edits ops skeleton, blueprint_slots } } ready to drive apply_edits or apply_blueprint.",
+    input: z.strictObject({ file: z.string(), threshold: z.number().gt(0).lt(1).optional(), sample_fps: z.number().min(1).max(12).optional(), palette_k: z.number().int().min(2).max(10).optional(), project: projectArg }),
+    long_running: true,
+    async run(a) { return reverseMotion(projectRoot(a.project), a.file, a); },
+  }),
+
+  def({
+    name: "run_script",
+    description: "Run JavaScript `async (api) => …` (or a bare body using api) against the live project with no op or time ceiling. api: project (current draft), args, apply(ops) → { refs, results } (atomic per batch, visible immediately), find(id), shot(id), offsets(), duration(), measure(shot_id, t), still(shot_id, t, path?), probe(src), hear(src), log(...). Everything applied commits as ONE undo step; a throw commits nothing. Returns { value, applied, modified_shots, logs }.",
+    input: z.strictObject({ code: z.string().min(1), args: z.unknown().optional(), dry_run: z.boolean().optional(), label: z.string().optional(), measure: z.boolean().optional(), project: projectArg }),
+    long_running: true,
+    async run(a) {
+      const root = projectRoot(a.project);
+      const r = await runScript(root, a, oracleFor(root));
+      const warnings = r.committed && a.measure !== false && r.modified_shots.length ? await measureShots(root, readProject(root), r.modified_shots) : [];
+      return { ...r, warnings };
+    },
+  }),
+
+  def({
+    name: "code_to_layers",
+    description: "Convert React TSX/JSX + Tailwind (a default-exported component or a bare JSX expression; lucide-react / tabler / heroicons icons supported) into native cue frames, text (real line breaks + inline style runs), shapes/paths, images and icons, laid out by Chromium at exactly the measured positions. Places the result at x,y (stage px) in a w×h viewport, or inside parent_id. Atomic, one undo step.",
+    input: z.strictObject({ shot_id: z.string(), code: z.string().min(1), props: z.record(z.string(), z.unknown()).optional(), x: z.number().optional(), y: z.number().optional(), w: z.number().positive().optional(), h: z.number().positive().optional(), parent_id: z.string().optional(), start_ms: msArg.optional(), prefix: z.string().optional(), dry_run: z.boolean().optional(), project: projectArg }),
+    long_running: true,
+    async run(a) {
+      const root = projectRoot(a.project);
+      const { ops, ids, warnings } = await codeToLayers(root, readProject(root), a, oracleFor(root));
+      const r = await runEdit(root, ops, { dry_run: a.dry_run, label: "code_to_layers" });
+      return { ...r, layer_ids: ids, conversion_warnings: warnings, ops: a.dry_run ? ops : undefined };
+    },
+  }),
+
+  def({
+    name: "extract_brand",
+    description: "Open a website URL (or a local .html) in Chromium and extract its brand: name, colors by role (background/text/primary/accent/surface/muted — weighted by painted area, text length and interactive elements), heading/body fonts, logo (saved to assets/brand/), and a motion rulebook (easing, duration_ms, stagger_ms, energy) from its own transitions. apply (default true) writes it to the project brand via update_brand.",
+    input: z.strictObject({ url: z.string().min(1), apply: z.boolean().optional(), save_logo: z.boolean().optional(), project: projectArg }),
+    long_running: true,
+    async run(a) {
+      const root = projectRoot(a.project);
+      const x = await extractBrand(root, a);
+      if (a.apply === false) return x;
+      const r = await runEdit(root, [{ op: "update_brand", ...x.brand }], { label: "extract_brand", measure: false });
+      return { ...x, applied: true, snapshot: r.snapshot };
+    },
+  }),
   opTool("bind_signal"),
   opTool("unbind_signal"),
   opTool("create_custom_effect"),

@@ -249,6 +249,15 @@ export class Renderer {
     return st;
   }
 
+  /** A plain page (own context) for helper work: code_to_layers layout, extract_brand. Close via page.context().close(). */
+  async rawPage(w: number, h: number): Promise<Page> {
+    const browser = await this.launch();
+    const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
+    // functions serialized into page.evaluate may carry esbuild keepNames helpers (tsx); make them no-ops in the page
+    await ctx.addInitScript("globalThis.__name = (f) => f;");
+    return ctx.newPage();
+  }
+
   async stage(w: number, h: number): Promise<Stage> {
     if (!this.main || this.main.w !== w || this.main.h !== h) {
       if (this.main) await this.main.close();

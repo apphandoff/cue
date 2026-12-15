@@ -80,6 +80,18 @@ const BUNDLED: Record<string, { normal: [string, string]; italic?: [string, stri
   "jetbrains mono": { normal: ["@fontsource-variable/jetbrains-mono", "jetbrains-mono-latin-wght-normal.woff2"], italic: ["@fontsource-variable/jetbrains-mono", "jetbrains-mono-latin-wght-italic.woff2"] },
 };
 export const BUNDLED_FONTS = ["Inter", "Fraunces", "Space Grotesk", "JetBrains Mono"];
+/** @font-face rules registering the bundled families under their plain names (for helper pages: code_to_layers). */
+export function bundledFontFaceCss(url: (file: string) => string): string {
+  const out: string[] = [];
+  for (const name of BUNDLED_FONTS) {
+    const b = BUNDLED[name.toLowerCase()];
+    for (const [style, f] of [["normal", b.normal], ["italic", b.italic]] as const) {
+      const file = f ? fontsourceFile(...f) : null;
+      if (file) out.push(`@font-face{font-family:"${name}";src:url("${url(file)}") format("woff2");font-weight:100 900;font-style:${style};font-display:block}`);
+    }
+  }
+  return out.join("\n");
+}
 const DEFAULT_FAMILY = "Inter";
 
 class Fonts {
