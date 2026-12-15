@@ -12,7 +12,7 @@ export interface HearResult {
   file: string;
   duration_ms: number;
   has_audio: boolean;
-  asr: "groq" | "whisper-cli" | "none";
+  asr: "groq" | "whisper-cli" | "local" | "none";
   language?: string;
   words: Word[];
   pauses: Pause[];
@@ -45,7 +45,7 @@ export async function hear(root: string, file: string, opts: { language?: string
   const cachePath = hearCachePath(root, file, opts.language);
   if (fs.existsSync(cachePath)) return JSON.parse(fs.readFileSync(cachePath, "utf8")) as HearResult;
   const noAsrPath = cachePath.replace(/\.json$/, ".noasr.json");
-  if (fs.existsSync(noAsrPath) && !process.env.GROQ_API_KEY && (await run("sh", ["-c", "command -v whisper"], { allowFail: true })).code !== 0) {
+  if (fs.existsSync(noAsrPath) && !process.env.GROQ_API_KEY && !(await localAsrAvailable()) && (await run("sh", ["-c", "command -v whisper"], { allowFail: true })).code !== 0) {
     return JSON.parse(fs.readFileSync(noAsrPath, "utf8")) as HearResult;
   }
   ensureDir(path.dirname(cachePath));
@@ -70,12 +70,16 @@ export async function hear(root: string, file: string, opts: { language?: string
       notes.push(`Groq ASR failed: ${(e as Error).message}`);
     }
   }
+  if (base.asr === "none" && (await localAsrAvailable())) {
+    const local = await transformersWords(file, opts.language).catch((e: Error) => { notes.push(`local ASR failed: ${e.message}`); return null; });
+    if (local) { base.words = local; base.asr = "local"; }
+  }
   if (base.asr === "none") {
     const local = await localWhisper(file, opts.language).catch((e: Error) => { notes.push(`local whisper failed: ${e.message}`); return null; });
     if (local) { base.words = local; base.asr = "whisper-cli"; }
   }
   if (base.asr === "none") {
-    notes.push(`no ASR available (set GROQ_API_KEY or install the \`whisper\` CLI); returned pauses + beats only, words: []`);
+    notes.push(`no ASR available (set GROQ_API_KEY, install @huggingface/transformers for offline Whisper, or the \`whisper\` CLI); returned pauses + beats only, words: []`);
   }
   if (notes.length) base.note = notes.join("; ");
   base.language = opts.language;
@@ -185,6 +189,39 @@ async function groqWords(file: string, language?: string): Promise<Word[]> {
   } finally {
     fs.rmSync(tmp, { force: true });
   }
+}
+
+/** Offline Whisper (word timestamps) through transformers.js + onnxruntime-node; model cached under ~/.cache/huggingface.
+ *  CUE_ASR=none disables it; CUE_ASR_MODEL picks the model (default onnx-community/whisper-base_timestamped). */
+let asrAvail: boolean | null = null;
+export async function localAsrAvailable(): Promise<boolean> {
+  if (process.env.CUE_ASR === "none") return false;
+  if (asrAvail === null) asrAvail = await import("@huggingface/transformers").then(() => true, () => false);
+  return asrAvail;
+}
+type AsrPipe = (pcm: Float32Array, o: Record<string, unknown>) => Promise<{ chunks?: Array<{ text: string; timestamp: [number, number | null] }> }>;
+let asrPipe: Promise<AsrPipe> | null = null;
+async function transformersWords(file: string, language?: string): Promise<Word[]> {
+  if (!asrPipe) asrPipe = (async () => {
+    const { pipeline } = await import("@huggingface/transformers");
+    return (await pipeline("automatic-speech-recognition", process.env.CUE_ASR_MODEL ?? "onnx-community/whisper-base_timestamped", { dtype: "fp32" })) as unknown as AsrPipe;
+  })();
+  const asr = await asrPipe;
+  const r = await run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-i", file, "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"]);
+  const b = r.stdout;
+  const pcm = new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + (b.byteLength & ~3)));
+  const out = await asr(pcm, { return_timestamps: "word", chunk_length_s: 30, stride_length_s: 5, ...(language ? { language } : {}) });
+  const words: Word[] = [];
+  for (const c of out.chunks ?? []) {
+    const text = c.text.trim();
+    if (!text) continue;
+    const s = Math.round(c.timestamp[0] * 1000);
+    const e = Math.max(s + 60, Math.round((c.timestamp[1] ?? c.timestamp[0] + 0.3) * 1000));
+    words.push({ text, start_ms: s, end_ms: e });
+  }
+  // monotonic, non-overlapping
+  for (let i = 1; i < words.length; i++) if (words[i].start_ms < words[i - 1].end_ms) words[i - 1].end_ms = Math.max(words[i - 1].start_ms + 30, words[i].start_ms);
+  return words;
 }
 
 async function localWhisper(file: string, language?: string): Promise<Word[] | null> {

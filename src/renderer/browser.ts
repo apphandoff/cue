@@ -42,6 +42,7 @@ export class FileServer {
     if (this.server) return;
     this.server = http.createServer((req, res) => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/favicon.ico") { res.writeHead(204); res.end(); return; }
       if (req.method === "POST" && url.pathname === "/sink") {
         const parts: Buffer[] = [];
         req.on("data", (d: Buffer) => parts.push(d));
@@ -237,7 +238,7 @@ export class Renderer {
     const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
     const page = await ctx.newPage();
     page.on("pageerror", (e) => process.stderr.write(`[stage] ${e.message}\n`));
-    page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") process.stderr.write(`[stage ${m.type()}] ${m.text()}\n`); });
+    page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") process.stderr.write(`[stage ${m.type()}] ${m.text()}${m.location()?.url ? ` (${m.location().url})` : ""}\n`); });
     await page.goto(htmlUrl);
     await page.waitForFunction(() => (window as unknown as { __cueReady?: boolean }).__cueReady === true);
     const st = new Stage(page, w, h);

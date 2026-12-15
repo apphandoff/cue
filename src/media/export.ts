@@ -87,7 +87,7 @@ async function encodeChunkHw(st: Stage, scenes: FrameScene[], from: number, to: 
     for (let i = from; i < to; i++) { await st.frameEnc(scenes[i]); tick(); }
   } finally { await st.encEnd(); }
   await run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-fflags", "+genpts", "-r", String(fps), "-f", "h264", "-i", es, "-c:v", "copy",
-    "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0", "-an", out]);
+    "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0", "-color_range", "tv", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-an", out]);
   fs.rmSync(es, { force: true });
   return true;
 }
