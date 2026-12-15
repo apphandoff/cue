@@ -47,14 +47,11 @@ export async function renderStill(root: string, project: Project, args: { shot_i
 
 function labelSvg(w: number, h: number, label: string, sub?: string): Buffer {
   const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
-  const fs1 = Math.round(Math.max(14, w * 0.06));
-  const pad = Math.round(fs1 * 0.5);
-  const textW = Math.round(fs1 * 0.62 * Math.max(label.length, (sub ?? "").length * 0.8)) + pad * 2;
-  const boxH = sub ? fs1 * 2 + pad * 2 : fs1 + pad * 2;
   return Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
-    <rect x="${pad}" y="${pad}" width="${textW}" height="${boxH}" rx="${pad}" fill="rgba(0,0,0,0.72)"/>
-    <text x="${pad * 2}" y="${pad + fs1 * 0.95}" font-family="Inter, DejaVu Sans, sans-serif" font-weight="700" font-size="${fs1}" fill="#FFFFFF">${esc(label)}</text>
-    ${sub ? `<text x="${pad * 2}" y="${pad + fs1 * 1.95}" font-family="Inter, DejaVu Sans, sans-serif" font-weight="500" font-size="${Math.round(fs1 * 0.8)}" fill="#9FB3C8">${esc(sub)}</text>` : ""}
+    <g font-family="Consolas, DejaVu Sans Mono, monospace" font-size="14">
+      <text x="0" y="21" fill="#f6f6f4">${esc(label)}</text>
+      ${sub ? `<text x="${w}" y="21" text-anchor="end" fill="#a9b0ba">${esc(sub)}</text>` : ""}
+    </g>
   </svg>`);
 }
 
@@ -63,16 +60,17 @@ export async function contactSheet(tiles: Array<{ png: Buffer; label: string; su
   const cols = 3, rows = Math.ceil(tiles.length / cols);
   const tileW = stage.width >= stage.height ? 640 : 360;
   const tileH = Math.round((tileW * stage.height) / stage.width);
-  const gap = 12, pad = 16;
+  // Keep time and shot labels outside the image. Corner detail is part of the review.
+  const gap = 12, pad = 16, footer = 30;
   const W = pad * 2 + cols * tileW + (cols - 1) * gap;
-  const H = pad * 2 + rows * tileH + (rows - 1) * gap;
+  const H = pad * 2 + rows * (tileH + footer) + (rows - 1) * gap;
   const composites: Array<{ input: Buffer; left: number; top: number }> = [];
   for (let i = 0; i < tiles.length; i++) {
     const t = tiles[i];
-    const left = pad + (i % cols) * (tileW + gap), top = pad + Math.floor(i / cols) * (tileH + gap);
+    const left = pad + (i % cols) * (tileW + gap), top = pad + Math.floor(i / cols) * (tileH + footer + gap);
     const resized = await sharp(t.png).resize(tileW, tileH, { fit: "fill", kernel: "lanczos3" }).png().toBuffer();
     composites.push({ input: resized, left, top });
-    composites.push({ input: labelSvg(tileW, tileH, t.label, t.sub), left, top });
+    composites.push({ input: labelSvg(tileW, footer, t.label, t.sub), left, top: top + tileH });
   }
   ensureDir(path.dirname(out));
   await sharp({ create: { width: W, height: H, channels: 3, background: "#15171c" } }).composite(composites).png().toFile(out);
@@ -119,4 +117,3 @@ export async function renderFilmstrip(root: string, project: Project, args: { sh
   const sheet = await contactSheet(tiles, project.stage, out);
   return { ...sheet, times_ms: times, count, warnings };
 }
-

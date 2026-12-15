@@ -16,7 +16,7 @@ import { REPO, TALK, CAFE, linkAsset } from "./proof-project.js";
 const exec = promisify(execFile);
 /** Every tool the v0.2 plan names (Part IV §4 + Part II/III entry points). */
 const PLAN_TOOLS = [
-  "project_init", "project_read", "media_hear", "media_scenes", "apply_edits", "get_op_reference", "edit_undo", "cut_silences",
+  "project_init", "project_read", "media_hear", "extract_matte", "media_scenes", "apply_edits", "get_op_reference", "edit_undo", "cut_silences",
   "measure_frame", "explain_pose", "get_shot_details", "check_sync", "render_stills", "render_ab", "render_filmstrip", "render_waveform",
   "preview_serve", "export_video", "get_brand", "update_brand", "extract_brand", "save_blueprint", "list_blueprints", "apply_blueprint",
   "reverse_motion", "run_script", "code_to_layers", "bind_signal", "unbind_signal", "create_custom_effect", "update_custom_effect",
@@ -56,6 +56,41 @@ describe("tool surface", () => {
     const p = JSON.parse(fs.readFileSync(path.join(root, "project.json"), "utf8"));
     expect(p.shots).toEqual([]);
   }, 60_000);
+
+  it("CLI and MCP share the extract_matte schema, real local model and cache", async () => {
+    const bin = path.join(REPO, "bin", "cue.js");
+    const help = JSON.parse((await exec("node", [bin, "help", "extract_matte"], { cwd: REPO })).stdout);
+    expect(help.input_schema.required).toEqual(["project"]);
+    expect(help.input_schema.oneOf).toEqual([{ required: ["file"] }, { required: ["item_id"] }]);
+    const result = JSON.parse((await exec("node", [bin, "extract_matte", "--project", root, "--file", TALK,
+      "--start-ms", "53340", "--end-ms", "53440"], { cwd: REPO })).stdout);
+    expect(result).toMatchObject({ width: 1920, height: 1080, fps: 30, frames: 3, duration_ms: 100, cached: false, backend: "local" });
+    // The raised hand crosses a dark window in these frames. An all-white matte,
+    // a head-only cutout or an empty decode would pass a stream metadata check.
+    const { stdout: pixels } = await exec("ffmpeg", ["-v", "error", "-i", path.join(root, result.matte_src),
+      "-vf", "scale=512:288", "-pix_fmt", "gray", "-f", "rawvideo", "-"], { encoding: "buffer" });
+    expect(pixels.length).toBe(512 * 288 * 3);
+    for (let i = 0; i < 3; i++) {
+      const luma = (x: number, y: number) => pixels[(i * 288 + y) * 512 + x];
+      expect(luma(137, 160)).toBeGreaterThan(235); // hand
+      expect(luma(225, 60)).toBeGreaterThan(235); // hair
+      expect(luma(130, 60)).toBeLessThan(12); // window
+    }
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const server = createServer();
+    const client = new Client({ name: "test", version: "0" });
+    await server.connect(a);
+    await client.connect(b);
+    try {
+      const tool = (await client.listTools()).tools.find((t) => t.name === "extract_matte")!;
+      expect(tool.inputSchema.properties).toEqual(help.input_schema.properties);
+      expect(tool.inputSchema.required).toEqual(help.input_schema.required);
+      const args = { project: root, file: TALK, start_ms: 53340, end_ms: 53440 };
+      const hit = await client.callTool({ name: "extract_matte", arguments: args });
+      expect(hit.structuredContent).toEqual({ ...result, cached: true });
+      expect((await client.callTool({ name: "extract_matte", arguments: { ...args, item_id: "bad" } })).isError).toBe(true);
+    } finally { await client.close(); }
+  }, 120_000);
 
   it("MCP server lists the same tools with JSON schemas and calls them", async () => {
     const [a, b] = InMemoryTransport.createLinkedPair();

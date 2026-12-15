@@ -5,6 +5,8 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     fileParallelism: false,
+    // Never send test footage to external transcription services, even on a configured workstation.
+    env: { GROQ_API_KEY: "", CUE_ASR: "compact-en" },
     hookTimeout: 60_000,
   },
 });

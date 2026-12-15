@@ -20,7 +20,7 @@ const SPACES = ["srgb", "rec709", "linear", "slog2", "slog3", "logc3", "logc4", 
 const NEGS = ["kodak-5219", "kodak-5207", "kodak-5203", "fuji-eterna-500"];
 const PRINTS = ["kodak-2383", "kodak-2393", "fuji-3513", "bleach-print"];
 const CURVES = ["master", "red", "green", "blue", "hue_vs_hue", "hue_vs_sat", "hue_vs_lum", "lum_vs_sat", "sat_vs_sat"];
-const BLOOM_SHAPES = ["round", "star", "streak", "anamorphic", "cross", "hexagon", "drip", "dots", "image"];
+const BLOOM_SHAPES = ["round", "star", "streak", "anamorphic", "cross", "hexagon", "drip", "dots"];
 
 const s2l = (v: number) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
 
@@ -388,7 +388,7 @@ export class Compositor {
       const a = ang + (deg * Math.PI) / 180;
       return this.blur(br, len, [Math.cos(a), Math.sin(a)]);
     };
-    if (shape === "round" || shape === "dots" || shape === "image") {
+    if (shape === "round" || shape === "dots") {
       const copies = Math.max(1, Math.min(12, Number(u.copies ?? 6)));
       for (let i = 0; i < copies; i++) add(this.blur(br, (base * Math.pow(1.7, i)) / 2 / Math.pow(1.5, copies / 3)), 1 / copies * 2);
     } else if (shape === "star") { for (const d of [0, 45, 90, 135]) add(dirBlur(d, base * 3), 0.5); }
@@ -467,11 +467,11 @@ export class Compositor {
         key = this.tex();
         const shapes = wins.map((w) => ["circle", "linear", "rectangle", "polygon"].indexOf(String(w.shape)));
         const pts: number[] = [], pn: number[] = [];
-        for (const w of wins) { const p = (w.points as number[][]) ?? []; pn.push(p.length); for (const xy of p) pts.push(xy[0], xy[1]); }
+        for (const w of wins) { const p = (w.points as number[][]) ?? []; pn.push(p.length); for (const xy of p) pts.push(xy[0] * this.W, xy[1] * this.H); }
         this.run("grade.key", GRADE_FS.key, key, {
           u_hasq: q ? 1 : 0, u_qh: (q?.hue as number[]) ?? [0, 360], u_qc: (q?.chroma as number[]) ?? [0, 1], u_ql: (q?.lightness as number[]) ?? [0, 1], u_qs: Number(q?.softness ?? 0.1), u_qinv: q?.invert ? 1 : 0,
           u_nw: wins.length, u_wshape0: pad(shapes.slice(0, 4), 4), u_wshape1: pad(shapes.slice(4, 8), 4),
-          u_wr: wins.flatMap((w) => [Number(w.x), Number(w.y), Number(w.w), Number(w.h)]), u_wx: wins.flatMap((w) => [Number(w.rotation_deg ?? 0), Number(w.softness ?? 0.2), w.invert ? 1 : 0, 0]),
+          u_wr: wins.flatMap((w) => [Number(w.x) * this.W, Number(w.y) * this.H, Number(w.w) * this.W, Number(w.h) * this.H]), u_wx: wins.flatMap((w) => [Number(w.rotation_deg ?? 0), Number(w.softness ?? 0.2), w.invert ? 1 : 0, 0]),
           u_wp: pts.length ? pts : [0, 0], u_wpn: pn.length ? pn : [0],
         }, { u_src: cur });
         const cl = node.cleanup as Record<string, number> | undefined;
@@ -581,6 +581,13 @@ export class Compositor {
       }
       if (p.dof && p.dof.r > 0.3) {
         const o = this.tex();
+        // Pre-filter a sample footprint for broad disks. Sparse taps otherwise leave
+        // stepped, repeated silhouettes on high-contrast edges. Keep the portrait center sharp.
+        const sigma = p.dof.r * 0.55 / Math.sqrt(p.dof.samples);
+        if (sigma > 0.45 && p.dof.bokeh !== "portrait") {
+          const filtered = this.blur(L, sigma);
+          this.rel(L); L = filtered;
+        }
         const shapes = ["spherical", "anamorphic", "vintage", "portrait"];
         this.run("core.dof", CORE.dof, o, { u_r: p.dof.r, u_shape: Math.max(0, shapes.indexOf(p.dof.bokeh)), u_cat: p.dof.cat_eye, u_ana: p.dof.anamorphic, u_boost: p.dof.boost, u_n: Math.min(64, p.dof.samples), u_portrait: p.dof.portrait ?? [0.5, 0.42, 0.28] }, { u_src: L });
         this.rel(L); L = o;

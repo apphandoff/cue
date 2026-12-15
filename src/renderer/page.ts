@@ -188,13 +188,29 @@ function patchChildren(parent: El, nodes: NodeScene[]): void {
   for (const el of byKey.values()) el.remove();
 }
 
+// Inline SVG fragment URLs resolve against the whole document. Stacked layers and
+// offscreen plates can share the same "rs" reveal mask ID, even across two shots.
+// Namespace only self-contained references, preserving filters used by sibling images.
+let svgSerial = 0;
+function scopeSvg(markup: string): string {
+  if (!markup.includes("url(#")) return markup;
+  const prefix = "cue-svg-" + (++svgSerial) + "-";
+  const ids = new Set(Array.from(markup.matchAll(/ id="([\w-]+)"/g), m => m[1]));
+  const refs = new Set(Array.from(markup.matchAll(/url\(#([\w-]+)\)/g), m => m[1]).filter(id => ids.has(id)));
+  return markup.replace(/ id="([\w-]+)"|url\(#([\w-]+)\)/g, (token, id, ref) => {
+    if (ref) return refs.has(ref) ? "url(#" + prefix + ref + ")" : token;
+    return refs.has(id) ? ' id="' + prefix + id + '"' : token;
+  });
+}
+
 function patchNode(el: El, n: NodeScene): void {
   if (n.cls !== undefined && el.className !== n.cls) el.className = n.cls;
   patchStyle(el, n.st);
   patchAttrs(el, n.at);
   if (n.html !== undefined) {
     if (el.__html !== n.html) {
-      el.innerHTML = n.html.includes("GEN{") ? resolveGen(n.html) : n.html;
+      const html = n.html.includes("GEN{") ? resolveGen(n.html) : n.html;
+      el.innerHTML = n.tag === "svg-html" ? scopeSvg(html) : html;
       el.__html = n.html;
       for (const im of Array.from(el.querySelectorAll("img"))) pending.push(im.decode().catch(() => undefined));
     }

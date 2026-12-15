@@ -72,14 +72,15 @@ const require_ = createRequire(import.meta.url);
 function fontsourceFile(pkg: string, file: string): string | null {
   try { const p = path.join(path.dirname(require_.resolve(`${pkg}/package.json`)), "files", file); return fs.existsSync(p) ? p : null; } catch { return null; }
 }
-/** Bundled variable families (OFL, via @fontsource-variable). */
+/** Bundled OFL families. */
 const BUNDLED: Record<string, { normal: [string, string]; italic?: [string, string] }> = {
+  anton: { normal: ["@fontsource/anton", "anton-latin-400-normal.woff2"] },
   inter: { normal: ["@fontsource-variable/inter", "inter-latin-opsz-normal.woff2"], italic: ["@fontsource-variable/inter", "inter-latin-opsz-italic.woff2"] },
   fraunces: { normal: ["@fontsource-variable/fraunces", "fraunces-latin-full-normal.woff2"], italic: ["@fontsource-variable/fraunces", "fraunces-latin-full-italic.woff2"] },
   "space grotesk": { normal: ["@fontsource-variable/space-grotesk", "space-grotesk-latin-wght-normal.woff2"] },
   "jetbrains mono": { normal: ["@fontsource-variable/jetbrains-mono", "jetbrains-mono-latin-wght-normal.woff2"], italic: ["@fontsource-variable/jetbrains-mono", "jetbrains-mono-latin-wght-italic.woff2"] },
 };
-export const BUNDLED_FONTS = ["Inter", "Fraunces", "Space Grotesk", "JetBrains Mono"];
+export const BUNDLED_FONTS = ["Inter", "Fraunces", "Space Grotesk", "JetBrains Mono", "Anton"];
 /** @font-face rules registering the bundled families under their plain names (for helper pages: code_to_layers). */
 export function bundledFontFaceCss(url: (file: string) => string): string {
   const out: string[] = [];
@@ -1297,7 +1298,7 @@ class ShotBuilder {
 // ───────────────────────────── emission (RT → nodes) & plates ─────────────────────────────
 
 /** Emit an RT subtree as nodes. vis(rt) → explicit visibility for that item's outer (undefined = inherit). */
-function emit(rt: RT, vis: (r: RT) => boolean | undefined, sil?: Set<RT>): NodeScene {
+function emit(rt: RT, vis: (r: RT) => boolean | undefined, sil?: Set<RT>, parentVisible = true): NodeScene {
   const v = vis(rt);
   const st = { ...(rt.outer.st ?? {}) };
   if (v === true) st.visibility = "visible";
@@ -1305,7 +1306,11 @@ function emit(rt: RT, vis: (r: RT) => boolean | undefined, sil?: Set<RT>): NodeS
   const at = { ...(rt.outer.at ?? {}) };
   if (v === false) at["data-ghost"] = "1";
   const useSil = sil?.has(rt);
-  const ch = useSil ? (rt.sil ?? []) : [...rt.vis, ...rt.kids.map((k) => emit(k, vis, sil))];
+  // Preserve the layout box and all descendants. A hidden plate has no use for
+  // the absolute image or SVG paints that would otherwise be decoded for every copy.
+  const visible = v ?? parentVisible;
+  const skipPaint = !visible && ["video", "image", "path", "shape", "icon"].includes(rt.it.type);
+  const ch = useSil ? (rt.sil ?? []) : [...(skipPaint ? [] : rt.vis), ...rt.kids.map((k) => emit(k, vis, sil, visible))];
   return { ...rt.outer, st, at, ch };
 }
 
@@ -1340,9 +1345,7 @@ class PlateAsm {
     for (const s of all.filter((r) => r.matteSource || r.maskSource)) {
       const p = this.newPlate("matte", false, nocam);
       p.key = `${this.shotKey}:matte:${s.it.id}`;
-      const inSub = new Set(dfs(s));
-      p.nodes.push(emit(top, (r) => (r === top ? inSub.has(r) : inSub.has(r) ? true : r === s ? true : undefined) ?? (r === top ? false : undefined)));
-      p.nodes[0] = emit(top, (r) => (r === s ? true : r === top && r !== s ? false : undefined));
+      p.nodes.push(emit(top, (r) => r === s ? true : r === top ? false : undefined));
     }
     // segments in DFS order: an item with gpu owns its whole subtree (minus nested gpu items)
     const owner = new Map<RT, RT | null>();

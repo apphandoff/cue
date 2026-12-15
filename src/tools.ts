@@ -9,6 +9,7 @@ import { ProjectSchema, walkItems, type Item, type Project, type Shot, type Vide
 import { assetPath, cueDir, ensureDir, projectFile, projectRoot, readProject, snapshot, undo, writeProject } from "./store.js";
 import { AUDIO_EXT, FONT_EXT, IMAGE_EXT, VIDEO_EXT, checkBinaries, detectScenes, probe } from "./media/ffprobe.js";
 import { hear } from "./media/hear.js";
+import { extractMatte } from "./media/matte.js";
 import { collectAudio, measureLoudness, mixAudio, spectrogramPng, waveformPng } from "./media/audio.js";
 import { sourceToTimeline } from "./ops/av.js";
 import { listBlueprintSlugs, makeOracle, readBlueprintFile } from "./oracle.js";
@@ -168,13 +169,38 @@ export const TOOLS: ToolDef[] = [
 
   def({
     name: "media_hear",
-    description: "Word-level transcript { text, start_ms, end_ms }[] (Groq whisper-large-v3-turbo if GROQ_API_KEY is set, else local `whisper` CLI, else none), silent pauses (silencedetect), voiced spans and beat/transient onsets. Cached in .cue/cache/hear/.",
-    input: z.strictObject({ file: z.string(), language: z.string().optional(), noise_db: z.number().optional(), min_silence_ms: z.number().int().positive().optional(), project: projectArg }),
+    description: "Word-level transcript { text, start_ms, end_ms }[] (provider compact-en runs English Whisper Tiny locally without cloud fallback. auto tries configured Groq, Transformers.js, then Whisper CLI), silent pauses (silencedetect), voiced spans and beat/transient onsets. Cached in .cue/cache/hear/.",
+    input: z.strictObject({ file: z.string(), provider: z.enum(["auto", "compact-en"]).optional(), language: z.string().optional(), noise_db: z.number().optional(), min_silence_ms: z.number().int().positive().optional(), project: projectArg }),
     long_running: true,
     async run(a) {
       const root = projectRoot(a.project);
-      const r = await hear(root, mediaFile(root, a.file), { language: a.language, noise_db: a.noise_db, min_silence_ms: a.min_silence_ms });
+      const r = await hear(root, mediaFile(root, a.file), { provider: a.provider, language: a.language, noise_db: a.noise_db, min_silence_ms: a.min_silence_ms });
       return { ...r, file: a.file, cache: path.relative(root, r.cache) };
+    },
+  }),
+
+  def({
+    name: "extract_matte",
+    description: "Extract a silent grayscale portrait matte locally. Provide exactly one of file or item_id. Defaults to the full file or visible item edit (cuts, speed and holds included). Optional start_ms/end_ms select an absolute source range. Use matte_src in add_video and set_layer_matte with mode luma or lumaInverted. auto uses local quantized SegFormer with edge refinement. No API backend is configured.",
+    input: z.strictObject({
+      project: z.string().min(1), file: z.string().min(1).optional(), item_id: z.string().min(1).optional(),
+      start_ms: msArg.optional(), end_ms: msArg.optional(), fps: z.number().positive().optional(),
+      erode_px: z.number().min(0).max(4).default(0.75),
+      feather_px: z.number().min(0).max(8).default(1.25),
+      temporal_smooth: z.number().min(0).max(0.9).default(0.35),
+      backend: z.enum(["auto", "local", "api"]).default("auto"),
+    }).refine((a) => !!a.file !== !!a.item_id, "provide exactly one of file or item_id")
+      .meta({ oneOf: [{ required: ["file"] }, { required: ["item_id"] }] }),
+    long_running: true,
+    async run(a) {
+      if (a.backend === "api") throw new Error("No API matte backend is configured. Use local or auto.");
+      const root = projectRoot(a.project);
+      const project = readProject(root);
+      const item = a.item_id ? findItem(project, a.item_id)?.item : undefined;
+      if (a.item_id && item?.type !== "video") throw new Error(`expected a video item: ${a.item_id}`);
+      const video = item?.type === "video" ? item : undefined;
+      const file = mediaFile(root, a.file ?? video!.src);
+      return extractMatte(root, file, { ...a, fps: a.fps ?? project.stage.fps }, video);
     },
   }),
 

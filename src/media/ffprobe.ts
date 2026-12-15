@@ -52,6 +52,8 @@ export interface MediaInfo {
   height?: number;
   fps?: number;
   duration_ms: number;
+  video_frames?: number;
+  video_duration_ms?: number;
   has_audio: boolean;
   video_codec?: string;
   audio_codec?: string;
@@ -85,6 +87,9 @@ export async function probe(file: string): Promise<MediaInfo> {
     file, kind, width, height,
     fps: v && kind === "video" ? parseRate(String(v.avg_frame_rate ?? v.r_frame_rate)) : undefined,
     duration_ms: kind === "image" ? 0 : Math.round(dur * 1000),
+    // The container can outlast its picture by several AAC packets.
+    video_frames: kind === "video" && Number(v?.nb_frames) > 0 ? Number(v?.nb_frames) : undefined,
+    video_duration_ms: kind === "video" && Number(v?.duration) > 0 ? Math.round(Number(v?.duration) * 1000) : undefined,
     has_audio: !!a,
     video_codec: v ? String(v.codec_name) : undefined,
     audio_codec: a ? String(a.codec_name) : undefined,

@@ -60,16 +60,20 @@ export async function buildScenes(r: Renderer, root: string, project: Project, n
     const T = (i * 1000) / fps;
     scenes.push(JSON.stringify(sceneAtGlobal(sc, T, activeAt(project, T))));
   }
-  // one ffmpeg extraction per source covering the used range at stage fps
+  // Never decode minutes of unused footage between far-apart trims of one source.
   const maxDim = Math.max(project.stage.width, project.stage.height);
   const urls = new Map<string, string>();
   for (const [src, set] of reqs) {
     const ms = [...set].sort((a, b) => a - b);
     const file = assetPath(root, src);
     if (!fs.existsSync(file)) throw new Error(`missing video asset: ${src}`);
-    const lo = ms[0], hi = ms[ms.length - 1];
-    const seq = await extractSequence(root, "export", file, lo, hi - lo + 1000 / fps, fps, 1, maxDim);
-    for (const m of ms) urls.set(`${src}@${m}`, r.files.url(seq.frameAt(m - lo)));
+    for (let i = 0, end; i < ms.length; i = end) {
+      end = i + 1;
+      while (end < ms.length && ms[end] - ms[end - 1] < 1000) end++;
+      const lo = ms[i], hi = ms[end - 1];
+      const seq = await extractSequence(root, "export", file, lo, hi - lo + 1000 / fps, fps, 1, maxDim);
+      for (let j = i; j < end; j++) urls.set(`${src}@${ms[j]}`, r.files.url(seq.frameAt(ms[j] - lo)));
+    }
   }
   return scenes.map((s) => JSON.parse(s.replace(/VF\{(.*?)\}VF/g, (_, k: string) => urls.get(k) ?? "about:blank")) as FrameScene);
 }
@@ -210,6 +214,7 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
   const trailsFrames = Math.ceil((Math.max(0, ...scenes.flatMap((s) => s.shots.flatMap((sh) => sh.plates.map((p) => p.trails?.length ?? 0)))) * fps) / 1000);
   const work = ensureDir(cueDir(root, "cache", "export_chunks", `${process.pid}_${Date.now()}`));
   const chunks: string[] = [];
+  const encoders = new Set<string>();
   let doneFrames = 0;
   const tick = () => { doneFrames++; if (args.progress && (doneFrames % 30 === 0 || doneFrames === nFrames)) args.progress(doneFrames, nFrames); };
   const tr = Date.now();
@@ -219,7 +224,9 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
       const file = path.join(work, `chunk_${String(k).padStart(2, "0")}${spec.ext}`);
       chunks[k] = file;
       // warm-up: first frame compiles shaders / loads fonts
-      if (!(await encodeChunkHw(st, scenes, from, to, trailsFrames, spec, quality, size, fps, file, tick))) await encodeChunk(st, scenes, from, to, trailsFrames, spec, quality, size, fps, file, tick);
+      const encoded = await encodeChunkHw(st, scenes, from, to, trailsFrames, spec, quality, size, fps, file, tick);
+      encoders.add(encoded ? "webcodecs" : "ffmpeg");
+      if (!encoded) await encodeChunk(st, scenes, from, to, trailsFrames, spec, quality, size, fps, file, tick);
     }));
   } finally {
     await Promise.all(browsers.map((b) => b.close()));
@@ -242,7 +249,7 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
   const totalS = (Date.now() - t0) / 1000;
   return {
     path: out, codec, width: verify.width, height: verify.height, fps: verify.fps, duration_ms: verify.duration_ms,
-    has_audio: verify.audio_codec !== null, size_bytes: fs.statSync(out).size, frames: verify.frames, quality, workers: W,
+    has_audio: verify.audio_codec !== null, size_bytes: fs.statSync(out).size, frames: verify.frames, quality, workers: W, encoder: [...encoders].sort().join("+"),
     audio_inputs: audioInputs.map((a) => a.label), render_seconds: Math.round(totalS * 10) / 10,
     render_fps: Math.round((nFrames / (renderMs / 1000)) * 10) / 10, end_to_end_fps: Math.round((nFrames / totalS) * 10) / 10, scene_build_ms: buildMs, verify,
   };

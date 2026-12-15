@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { cueDir, ensureDir } from "../store.js";
-import { probe, run } from "./ffprobe.js";
+import { probe, run, type MediaInfo } from "./ffprobe.js";
 
 export function fileKey(file: string): string {
   const st = fs.statSync(file);
@@ -31,26 +31,30 @@ async function scaleFilter(src: string, maxDim: number): Promise<string | null> 
   return `scale=${w}:${h}:flags=lanczos`;
 }
 
-/** Clamp a source timestamp to the last decodable frame. */
-async function clampMs(src: string, ms: number): Promise<number> {
-  const info = await probe(src);
-  const frame = info.fps ? 1000 / info.fps : 40;
-  return Math.max(0, Math.min(ms, Math.max(0, info.duration_ms - Math.ceil(frame * 1.5))));
+/** Use one absolute native-frame grid for stills, export, and generated masks. Rounding
+ *  independently after a seek can shift the matte a frame relative to fast edges. */
+export function nativeFrame(info: MediaInfo, ms: number) {
+  const fps = info.fps || 30;
+  const count = info.video_frames ?? Math.round((info.video_duration_ms ?? info.duration_ms) * fps / 1000);
+  const last = Math.max(0, count - 1);
+  return Math.max(0, Math.min(last, Math.round(Math.round(ms) * fps / 1000)));
 }
 
-/**
- * Exact single frame at `ms` via fast input seek (`-ss <sec> -i <src> -frames:v 1`).
- * Cached in .cue/cache/frames/<hash>/<ms>.jpg.
- */
+/** Seek just before the intended PTS so a rounded-up fractional timestamp never skips a frame. */
+export function seekFrame(info: MediaInfo, index: number) {
+  return Math.max(0, index / (info.fps || 30) - 0.0001).toFixed(6);
+}
+
 export async function extractStill(root: string, src: string, ms: number, maxDim = 1920): Promise<string> {
-  const t = await clampMs(src, Math.round(ms));
-  const dir = ensureDir(cueDir(root, "cache", "frames", `${fileKey(src)}_${maxDim}`));
+  const info = await probe(src);
+  const t = nativeFrame(info, ms);
+  const dir = ensureDir(cueDir(root, "cache", "frames", `${fileKey(src)}_${maxDim}_native`));
   const out = path.join(dir, `${String(t).padStart(8, "0")}.jpg`);
   if (fs.existsSync(out) && fs.statSync(out).size > 0) return out;
   const vf = await scaleFilter(src, maxDim);
   const tmp = `${out}.${process.pid}.tmp.jpg`;
-  await run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-ss", (t / 1000).toFixed(3), "-i", src, "-frames:v", "1", ...(vf ? ["-vf", vf] : []), "-q:v", "2", tmp]);
-  if (!fs.existsSync(tmp) || fs.statSync(tmp).size === 0) throw new Error(`ffmpeg produced no frame for ${src} @ ${t}ms`);
+  await run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-ss", seekFrame(info, t), "-i", src, "-frames:v", "1", ...(vf ? ["-vf", vf] : []), "-q:v", "2", tmp]);
+  if (!fs.existsSync(tmp) || fs.statSync(tmp).size === 0) throw new Error(`ffmpeg produced no frame for ${src} @ frame ${t}`);
   fs.renameSync(tmp, out);
   return out;
 }
@@ -62,28 +66,26 @@ export interface FrameSequence {
   frameAt(offsetMs: number): string;
 }
 
-/**
- * Batch-extract every frame a video item needs for export in ONE ffmpeg call:
- *   -ss <srcStart> -i <src> -t <srcDuration> -vf fps=<stageFps/speed>
- * Frame k corresponds to source time srcStart + k * speed / stageFps, i.e. output offset k / stageFps.
- */
+/** Batch-extract the native frames in a used source interval. Reuse duplicates across stage frames. */
 export async function extractSequence(
   root: string, cacheName: string, src: string,
   srcStartMs: number, outDurationMs: number, stageFps: number, speed = 1, maxDim = 1920,
 ): Promise<FrameSequence> {
-  const startMs = await clampMs(src, srcStartMs);
   const info = await probe(src);
+  const first = nativeFrame(info, srcStartMs);
+  const rate = info.fps || stageFps;
+  const startMs = first * 1000 / rate;
   const srcDur = Math.min(outDurationMs * speed + 200, Math.max(1, info.duration_ms - startMs));
-  const key = crypto.createHash("sha1").update(`${fileKey(src)}|${startMs}|${srcDur}|${stageFps}|${speed}|${maxDim}`).digest("hex").slice(0, 12);
+  const key = crypto.createHash("sha1").update(`native|${fileKey(src)}|${first}|${srcDur}|${rate}|${maxDim}`).digest("hex").slice(0, 12);
   const dir = ensureDir(cueDir(root, "cache", cacheName, key));
   const done = path.join(dir, ".done");
   if (!fs.existsSync(done)) {
     for (const f of fs.readdirSync(dir)) fs.rmSync(path.join(dir, f));
     const scale = await scaleFilter(src, maxDim);
-    const vf = [`fps=${stageFps / speed}`, scale].filter(Boolean).join(",");
+    const vf = [`fps=${rate}:start_time=0`, scale].filter(Boolean).join(",");
     await run("ffmpeg", [
       "-hide_banner", "-loglevel", "error", "-y",
-      "-ss", (startMs / 1000).toFixed(3), "-i", src, "-t", (srcDur / 1000).toFixed(3),
+      "-ss", seekFrame(info, first), "-i", src, "-t", (srcDur / 1000).toFixed(3),
       "-an", "-vf", vf, "-q:v", "2", "-start_number", "0", path.join(dir, "%06d.jpg"),
     ]);
     fs.writeFileSync(done, "");
@@ -94,7 +96,7 @@ export async function extractSequence(
     dir,
     count: frames.length,
     frameAt(offsetMs: number) {
-      const k = Math.min(frames.length - 1, Math.max(0, Math.round((offsetMs * stageFps) / 1000)));
+      const k = Math.min(frames.length - 1, Math.max(0, nativeFrame(info, srcStartMs + offsetMs * speed) - first));
       return path.join(dir, frames[k]);
     },
   };

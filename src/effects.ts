@@ -23,7 +23,6 @@ const C = (name: string, def: string, doc?: string): ParamDef => ({ name, type: 
 const E = (name: string, def: string, options: readonly string[], doc?: string): ParamDef => ({ name, type: "enum", default: def, options, doc });
 const B = (name: string, def: boolean, doc?: string): ParamDef => ({ name, type: "bool", default: def, doc });
 const V = (name: string, def: [number, number], doc?: string): ParamDef => ({ name, type: "vec2", default: def, doc });
-const S = (name: string, def: string, doc?: string): ParamDef => ({ name, type: "string", default: def, doc });
 
 // ───────────────────────────── color science tables ─────────────────────────────
 
@@ -35,7 +34,7 @@ export const OUTPUT_TRANSFORMS = ["auto", "drt", "film", "lut", "none"] as const
 export const FILM_NEGATIVES = ["kodak-5219", "kodak-5207", "kodak-5203", "fuji-eterna-500"] as const;
 export const FILM_PRINTS = ["kodak-2383", "kodak-2393", "fuji-3513", "bleach-print"] as const;
 export const GRAIN_STOCKS = ["daylight", "tungsten", "kodak-5219", "kodak-5207", "fuji-eterna", "ilford-hp5", "kodak-tri-x"] as const; // 7
-export const BLOOM_SHAPES = ["round", "star", "streak", "anamorphic", "cross", "hexagon", "drip", "dots", "image"] as const; // 9
+export const BLOOM_SHAPES = ["round", "star", "streak", "anamorphic", "cross", "hexagon", "drip", "dots"] as const;
 export const BOKEH_SHAPES = ["spherical", "anamorphic", "vintage", "portrait"] as const; // 4
 export const CURVE_NAMES = ["master", "red", "green", "blue", "hue_vs_hue", "hue_vs_sat", "hue_vs_lum", "lum_vs_sat", "sat_vs_sat"] as const; // 9
 export const GRADIENT_MAP_PRESETS = ["duotone-blue", "sunset", "noir", "mint", "infrared"] as const; // 5
@@ -46,6 +45,7 @@ const rgbm = z.strictObject({ r: z.number().optional(), g: z.number().optional()
 export const GradeWindowSchema = z.strictObject({
   id: z.string().optional(),
   shape: z.enum(["circle", "linear", "rectangle", "polygon"]),
+  // Center and dimensions in normalized stage coordinates, as returned by track_grade_window.
   x: z.number(), y: z.number(), w: z.number().positive(), h: z.number().positive(),
   rotation_deg: z.number().optional(), softness: z.number().min(0).max(1).optional(), invert: z.boolean().optional(),
   points: z.array(z.tuple([z.number(), z.number()])).min(3).max(16).optional(),
@@ -98,9 +98,9 @@ export const EFFECTS: Record<string, { params: ParamDef[]; doc: string; scope?: 
     E("bokeh", "spherical", BOKEH_SHAPES), N("focus_z", 0, -5000, 5000, "depth in focus (px)"), N("aperture", 0.5, 0, 1), N("max_blur", 24, 0, 96),
     N("focal_range", 60, 0, 4000), N("anamorphic_ratio", 1.8, 1, 3), N("cat_eye", 0.4, 0, 1), N("highlight_boost", 1, 0, 4), V("portrait_center", [0.5, 0.42]), N("portrait_radius", 0.28, 0.05, 1), I("samples", 32, 8, 64),
   ] },
-  bloom: { doc: "HDR bloom on linear light with threshold/knee, 9 kernel shapes, tone mapping and dispersion", params: [
+  bloom: { doc: "HDR bloom on linear light with threshold/knee, 8 kernel shapes, tone mapping and dispersion", params: [
     E("mode", "classic", ["classic", "deep"]), E("shape", "round", BLOOM_SHAPES), N("intensity", 0.8, 0, 4), N("threshold", 0.8, 0, 2), N("knee", 0.3, 0, 1),
-    N("radius", 0.5, 0, 1), I("copies", 6, 1, 12), E("tone_map", "soft", ["none", "soft", "filmic", "burn"]), N("dispersion", 0, 0, 1), C("tint", "#ffffff"), N("angle", 0, -180, 180), S("image_src", ""),
+    N("radius", 0.5, 0, 1), I("copies", 6, 1, 12), E("tone_map", "soft", ["none", "soft", "filmic", "burn"]), N("dispersion", 0, 0, 1), C("tint", "#ffffff"), N("angle", 0, -180, 180),
   ] },
   atmosphere: { doc: "volumetric fog/mist/haze with height falloff and drifting noise, depth-aware", params: [
     E("kind", "haze", ["fog", "mist", "haze", "mistHeight"]), N("density", 0.3, 0, 1), C("color", "#c8d2e0"), N("height", 0.5, 0, 1), N("falloff", 0.5, 0, 1), N("noise", 0.4, 0, 1), N("speed", 0.4, 0, 3), N("depth_mix", 0.5, 0, 1),

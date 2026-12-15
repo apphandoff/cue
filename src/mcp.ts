@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// cue v0.1 MCP server (stdio). Exposes exactly the tools in src/tools.ts with JSON Schemas generated from their Zod inputs.
+// cue v0.2 MCP server (stdio). Exposes exactly the tools in src/tools.ts with JSON Schemas generated from their Zod inputs.
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -8,10 +8,10 @@ import { EditError } from "./ops.js";
 import { TOOLS, callTool, shutdown } from "./tools.js";
 
 export function createServer(): Server {
-  const server = new Server({ name: "cue", version: "0.1.0" }, { capabilities: { tools: {} } });
+  const server = new Server({ name: "cue", version: "0.2.0" }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: TOOLS.map((t) => {
-      const schema = z.toJSONSchema(t.input as z.ZodType, { target: "draft-7" }) as Record<string, unknown>;
+      const schema = z.toJSONSchema(t.input as z.ZodType, { target: "draft-7", io: "input" }) as Record<string, unknown>;
       delete schema.$schema;
       return { name: t.name, description: t.description, inputSchema: { type: "object" as const, ...schema } };
     }),

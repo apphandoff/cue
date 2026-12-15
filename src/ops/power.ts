@@ -85,8 +85,9 @@ export async function instantiateBlueprint(ctx: OpCtx, bp: Blueprint, slots: Rec
         for (const b of s.bind) {
           const it = byId.get(idMap.get(b.item_id) ?? "");
           if (!it) throw new Error(`blueprint slot "${s.name}" binds missing layer "${b.item_id}"`);
+          // Reusing a slot's own source must preserve its edited trim and matte sync.
+          if (s.type === "footage" && it.type === "video" && b.field === "src" && it.src !== v) it.pieces = [{ src_in_ms: 0 }];
           setPath(it as unknown as Record<string, unknown>, b.field, v);
-          if (s.type === "footage" && it.type === "video" && b.field === "src") it.pieces = [{ src_in_ms: 0 }];
           if (s.type === "text" && it.type === "text" && b.field === "content") delete it.styles;
         }
       }

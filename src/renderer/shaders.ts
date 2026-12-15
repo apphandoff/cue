@@ -186,9 +186,11 @@ export const CORE: Record<string, string> = {
   mb: fs(`uniform mat3 u_m[32]; uniform int u_n; void main(){
     vec2 p = v_uv * u_res; vec4 acc = vec4(0.0); float ws = 0.0;
     for (int i = 0; i < 32; i++){ if (i >= u_n) break; vec3 q = u_m[i] * vec3(p, 1.0); vec2 uv = q.xy / q.z / u_res;
-      float w = 1.0; if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0){ ws += w; continue; }
-      acc += texture(u_src, uv) * w; ws += w; }
-    o = acc / max(ws, 1e-5); }`),
+      // The shutter can move a full-bleed plate outside the captured viewport.
+      // Normalize only over available samples to avoid transparency bands at the frame edge.
+      if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) continue;
+      acc += texture(u_src, uv); ws += 1.0; }
+    o = ws > 0.0 ? acc / ws : S(v_uv); }`),
   /** depth of field bokeh: golden-angle disk with 4 kernel shapes + highlight boost */
   dof: fs(`uniform float u_r; uniform int u_shape; uniform float u_cat; uniform float u_ana; uniform float u_boost; uniform int u_n; uniform vec3 u_portrait;
     void main(){
@@ -517,7 +519,7 @@ export const GRADE_FS: Record<string, string> = {
       float d = abs(mod(h - c + 540.0, 360.0) - 180.0); return 1.0 - smoothstep(w, w + s * 60.0 + 0.001, d); }
     int wshape(int i){ return i < 4 ? u_wshape0[i] : u_wshape1[i - 4]; }
     float win(int i, vec2 p){
-      vec4 r = u_wr[i]; vec4 x = u_wx[i]; int sh = wshape(i); vec2 c = r.xy + r.zw * 0.5; vec2 q = rot2(radians(x.x)) * (p - c); float s = max(x.y, 0.001); float m;
+      vec4 r = u_wr[i]; vec4 x = u_wx[i]; int sh = wshape(i); vec2 c = r.xy; vec2 q = rot2(radians(x.x)) * (p - c); float s = max(x.y, 0.001); float m;
       if (sh == 0){ vec2 e = q / max(r.zw * 0.5, vec2(1.0)); m = 1.0 - smoothstep(1.0 - s, 1.0 + s, length(e)); }
       else if (sh == 1){ float e = q.y / max(r.w * 0.5, 1.0); m = 1.0 - smoothstep(-s, s, e); }
       else if (sh == 2){ vec2 e = abs(q) / max(r.zw * 0.5, vec2(1.0)); m = (1.0 - smoothstep(1.0 - s, 1.0 + s, e.x)) * (1.0 - smoothstep(1.0 - s, 1.0 + s, e.y)); }

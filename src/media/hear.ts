@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { cueDir, ensureDir } from "../store.js";
 import { contentHash } from "./frames.js";
+import { COMPACT_EN, compactEnglish } from "./compact-en.js";
 import { probe, run } from "./ffprobe.js";
 
 export interface Word { text: string; start_ms: number; end_ms: number }
@@ -14,6 +15,7 @@ export interface HearResult {
   has_audio: boolean;
   asr: "groq" | "whisper-cli" | "local" | "none";
   language?: string;
+  model?: string;
   words: Word[];
   pauses: Pause[];
   beats_ms: number[];
@@ -41,11 +43,16 @@ export function cachedHear(root: string, file: string, language?: string): HearR
   return any ? (JSON.parse(fs.readFileSync(path.join(dir, any), "utf8")) as HearResult) : null;
 }
 
-export async function hear(root: string, file: string, opts: { language?: string; noise_db?: number; min_silence_ms?: number } = {}): Promise<HearResult> {
+export async function hear(root: string, file: string, opts: { provider?: "auto" | "compact-en"; language?: string; noise_db?: number; min_silence_ms?: number } = {}): Promise<HearResult> {
   const cachePath = hearCachePath(root, file, opts.language);
-  if (fs.existsSync(cachePath)) return JSON.parse(fs.readFileSync(cachePath, "utf8")) as HearResult;
+  const compact = (opts.provider ?? process.env.CUE_ASR) === "compact-en";
+  if (compact && opts.language && opts.language !== "en") throw new Error("compact-en supports English only");
+  if (fs.existsSync(cachePath)) {
+    const cached = JSON.parse(fs.readFileSync(cachePath, "utf8")) as HearResult;
+    if (!compact || cached.model === COMPACT_EN || !cached.has_audio) return cached;
+  }
   const noAsrPath = cachePath.replace(/\.json$/, ".noasr.json");
-  if (fs.existsSync(noAsrPath) && !process.env.GROQ_API_KEY && !(await localAsrAvailable()) && (await run("sh", ["-c", "command -v whisper"], { allowFail: true })).code !== 0) {
+  if (!compact && fs.existsSync(noAsrPath) && !process.env.GROQ_API_KEY && !(await localAsrAvailable()) && (await run("sh", ["-c", "command -v whisper"], { allowFail: true })).code !== 0) {
     return JSON.parse(fs.readFileSync(noAsrPath, "utf8")) as HearResult;
   }
   ensureDir(path.dirname(cachePath));
@@ -62,7 +69,11 @@ export async function hear(root: string, file: string, opts: { language?: string
   base.beats_ms = detectBeats(pcm, 16000);
 
   const notes: string[] = [];
-  if (process.env.GROQ_API_KEY) {
+  if (compact) {
+    base.words = await compactEnglish(root, pcm);
+    base.model = COMPACT_EN;
+    base.asr = "local";
+  } else if (process.env.GROQ_API_KEY) {
     try {
       base.words = await groqWords(file, opts.language);
       base.asr = "groq";
@@ -82,7 +93,7 @@ export async function hear(root: string, file: string, opts: { language?: string
     notes.push(`no ASR available (set GROQ_API_KEY, install @huggingface/transformers for offline Whisper, or the \`whisper\` CLI); returned pauses + beats only, words: []`);
   }
   if (notes.length) base.note = notes.join("; ");
-  base.language = opts.language;
+  base.language = compact ? "en" : opts.language;
   // Only cache successful ASR runs or definitive no-ASR runs (so adding a key later re-runs ASR).
   if (base.asr !== "none") fs.writeFileSync(cachePath, JSON.stringify(base, null, 2));
   else fs.writeFileSync(cachePath.replace(/\.json$/, ".noasr.json"), JSON.stringify(base, null, 2));

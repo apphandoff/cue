@@ -114,8 +114,14 @@ export async function pageBundle(): Promise<string> {
   return bundle;
 }
 
+/** Leave native backend selection to Chromium except on platforms with a preferred ANGLE path. */
+export function angleArgs(platform: NodeJS.Platform, override?: string): string[] {
+  const backend = override?.trim() || (platform === "win32" ? "d3d11" : platform === "darwin" ? "metal" : undefined);
+  return backend ? [`--use-angle=${backend}`] : [];
+}
+
 export const CHROMIUM_ARGS = [
-  "--enable-blink-features=CanvasDrawElement", "--use-angle=d3d11", "--force_high_performance_gpu", "--enable-gpu", "--ignore-gpu-blocklist", "--enable-unsafe-swiftshader",
+  "--enable-blink-features=CanvasDrawElement", ...angleArgs(process.platform, process.env.CUE_ANGLE_BACKEND), "--force_high_performance_gpu", "--enable-gpu", "--ignore-gpu-blocklist", "--enable-unsafe-swiftshader",
   "--font-render-hinting=none", "--disable-lcd-text", "--force-color-profile=srgb", "--hide-scrollbars", "--disable-background-timer-throttling",
   "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
 ];
