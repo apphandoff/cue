@@ -1,4 +1,5 @@
-// cue v0.1 — live preview server: same stage.html + scene resolver as export, hot reload over WebSocket.
+// cue v0.2 — live preview server: background draft renders through the export GPU pipeline, served to a <video>
+// element with Range support (smooth, seekable playback with audio); hot reload over WebSocket on every edit.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -6,17 +7,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
 import { shotOffsets, totalDuration } from "../math.js";
-import type { ImageItem, Project, VideoItem } from "../schema.js";
+import type { Project } from "../schema.js";
 import { assetPath, cueDir, ensureDir, projectFile, readProject } from "../store.js";
-import { extractStill } from "../media/frames.js";
-import { mixAudio } from "../media/audio.js";
-import { mediaDims, mimeOf, STAGE_HTML } from "../renderer/browser.js";
-import { sceneAtGlobal, type MediaCtx } from "../renderer/scene.js";
+import { exportVideo } from "../media/export.js";
+import { mimeOf } from "../renderer/browser.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PREVIEW_HTML = path.join(HERE, "preview.html");
-/** Preview frames are extracted at this max dimension (export always uses native resolution). */
-const PREVIEW_MAX_DIM = 960;
 
 export interface PreviewHandle { url: string; port: number; close(): Promise<void> }
 
@@ -24,26 +21,30 @@ export async function startPreview(root: string, port = 3456): Promise<PreviewHa
   let project: Project = readProject(root);
   let version = 1;
   let lastError: string | null = null;
-  let dims = await mediaDims(root, project);
-  let audio: { version: number; file: string | null; pending?: Promise<string | null> } = { version: 0, file: null };
-
-  const enc = (s: string) => Buffer.from(s).toString("base64url");
-  const dec = (s: string) => Buffer.from(s, "base64url").toString();
-  const ctx: MediaCtx = {
-    frameUrl(item: VideoItem | ImageItem, srcMs: number) {
-      return item.type === "video" ? `/vframe?src=${enc(item.src)}&ms=${Math.round(srcMs)}` : `/asset?src=${enc(item.src)}`;
-    },
-    dims: (src) => dims.get(src) ?? { w: 1, h: 1 },
-    fontUrl: (src) => `/asset?src=${enc(src)}`,
-  };
-
-  const mixFor = (v: number): Promise<string | null> => {
-    if (audio.version === v && audio.pending) return audio.pending;
-    const out = path.join(ensureDir(cueDir(root, "cache", "preview")), `mix_${v}.m4a`);
-    const pending = mixAudio(root, project, { out }).then((m) => m?.path ?? null);
-    audio = { version: v, file: null, pending };
-    pending.then((f) => { if (audio.version === v) audio.file = f; }).catch(() => undefined);
-    return pending;
+  // draft renders (same GPU pipeline as export, 720p, parallel workers); newest finished render is served to <video>
+  let video: { version: number; file: string } | null = null;
+  let rendering: number | null = null;
+  let queued = false;
+  const notify = (msg: object) => { for (const c of clients) c.send(JSON.stringify(msg)); };
+  const renderLatest = async (): Promise<void> => {
+    if (rendering !== null) { queued = true; return; }
+    const v = version;
+    rendering = v;
+    try {
+      const out = path.join(ensureDir(cueDir(root, "cache", "preview")), `preview_${v}.mp4`);
+      await exportVideo(root, project, { output_path: out, quality: "draft", codec: "mp4", normalize_audio: true });
+      const old = video?.file;
+      video = { version: v, file: out };
+      if (old && old !== out) fs.rmSync(old, { force: true });
+      lastError = null;
+      notify({ type: "reload", version, video_version: v });
+    } catch (e) {
+      lastError = (e as Error).message;
+      notify({ type: "error", message: lastError });
+    } finally {
+      rendering = null;
+      if (queued) { queued = false; void renderLatest(); }
+    }
   };
 
   const send = (res: http.ServerResponse, code: number, body: string | Buffer, type = "application/json") => {
@@ -75,30 +76,11 @@ export async function startPreview(root: string, port = 3456): Promise<PreviewHa
       switch (url.pathname) {
         case "/":
         case "/preview.html": return sendFile(req, res, PREVIEW_HTML);
-        case "/stage.html": return sendFile(req, res, STAGE_HTML);
         case "/project":
-          return send(res, 200, JSON.stringify({ version, error: lastError, stage: project.stage, total_duration_ms: totalDuration(project), shots: shotOffsets(project).map(({ id, start_ms, end_ms }) => ({ id, start_ms, end_ms })) }));
-        case "/scene": {
-          const t = Math.max(0, Math.min(Number(url.searchParams.get("t") ?? 0), Math.max(0, totalDuration(project) - 1)));
-          return send(res, 200, JSON.stringify(sceneAtGlobal(project, t, ctx)));
-        }
-        case "/vframe": {
-          const src = dec(url.searchParams.get("src") ?? "");
-          if (!referenced(src)) return send(res, 403, "not referenced by project", "text/plain");
-          const file = await extractStill(root, assetPath(root, src), Number(url.searchParams.get("ms") ?? 0), PREVIEW_MAX_DIM);
-          return sendFile(req, res, file);
-        }
-        case "/asset": {
-          const src = dec(url.searchParams.get("src") ?? "");
-          if (!referenced(src)) return send(res, 403, "not referenced by project", "text/plain");
-          const f = assetPath(root, src);
-          if (!fs.existsSync(f)) return send(res, 404, "missing", "text/plain");
-          return sendFile(req, res, f);
-        }
-        case "/audio": {
-          const f = await mixFor(version);
-          if (!f || !fs.existsSync(f)) return send(res, 204, "");
-          return sendFile(req, res, f);
+          return send(res, 200, JSON.stringify({ version, video_version: video?.version ?? null, rendering: rendering !== null, error: lastError, stage: project.stage, total_duration_ms: totalDuration(project), shots: shotOffsets(project).map(({ id, start_ms, end_ms }) => ({ id, start_ms, end_ms })) }));
+        case "/video": {
+          if (!video || !fs.existsSync(video.file)) return send(res, 204, "");
+          return sendFile(req, res, video.file);
         }
         default: return send(res, 404, "not found", "text/plain");
       }
@@ -130,11 +112,10 @@ export async function startPreview(root: string, port = 3456): Promise<PreviewHa
       lastHash = h;
       try {
         project = readProject(root);
-        dims = await mediaDims(root, project);
         lastError = null;
         version++;
-        audio = { version: 0, file: null };
         for (const c of clients) c.send(JSON.stringify({ type: "reload", version }));
+        void renderLatest();
       } catch (e) {
         lastError = (e as Error).message;
         for (const c of clients) c.send(JSON.stringify({ type: "error", message: lastError }));
@@ -149,6 +130,7 @@ export async function startPreview(root: string, port = 3456): Promise<PreviewHa
     server.listen(port, "127.0.0.1", () => resolve());
   });
   const actual = (server.address() as { port: number }).port;
+  void renderLatest();
   return {
     url: `http://127.0.0.1:${actual}/`,
     port: actual,

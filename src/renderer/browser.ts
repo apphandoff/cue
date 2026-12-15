@@ -1,46 +1,82 @@
-// cue v0.1 — persistent headless Chromium + localhost static server for stage.html, assets and frame caches.
+// cue v0.2 — persistent headless Chromium with HTML-in-Canvas + WebGL2, a token-gated localhost file server, the
+// esbuild-bundled page runtime, CDP frame capture, and the media context (asset URLs, probed dims, exact video frames).
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium, type Browser, type Page } from "playwright";
-import { activeAt } from "../math.js";
-import { walkItems, type ImageItem, type Project, type Shot, type VideoItem } from "../schema.js";
+import { WebSocketServer, type WebSocket } from "ws";
+import { chromium, type Browser, type CDPSession, type Page } from "playwright";
+import { walkItems, type Project, type VideoItem } from "../schema.js";
 import { assetPath } from "../store.js";
 import { probe } from "../media/ffprobe.js";
 import { extractStill } from "../media/frames.js";
-import { visibleMedia, type FrameScene, type MediaCtx } from "./scene.js";
+import type { MediaCtx, SceneCtx } from "./scene.js";
+import type { FrameScene, MeasuredNode } from "./types.js";
+
+export type { MeasuredNode, Rect } from "./types.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-export const STAGE_HTML = path.join(HERE, "stage.html");
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".json": "application/json", ".png": "image/png",
   ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".svg": "image/svg+xml",
   ".avif": "image/avif", ".ttf": "font/ttf", ".otf": "font/otf", ".woff": "font/woff", ".woff2": "font/woff2",
-  ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".mp4": "video/mp4",
+  ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+  ".cube": "text/plain",
 };
 export const mimeOf = (f: string) => MIME[path.extname(f).toLowerCase()] ?? "application/octet-stream";
 
-/** Localhost-only static server: files are reachable only after being registered (no arbitrary path access). */
+/** Localhost-only static server: files are reachable only after being registered (no arbitrary path access). Range-capable. */
 export class FileServer {
   private server: http.Server | null = null;
   private files = new Map<string, string>();
   private byPath = new Map<string, string>();
+  private mem = new Map<string, { body: Buffer | string; type: string }>();
+  private wss: WebSocketServer | null = null;
+  /** binary frame sinks: stage id → resolver queue (pixels streamed page → node over a local WebSocket) */
+  readonly sinks = new Map<string, (b: Buffer) => void>();
   port = 0;
 
   async start(): Promise<void> {
     if (this.server) return;
     this.server = http.createServer((req, res) => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
-      const file = url.pathname === "/stage.html" ? STAGE_HTML : this.files.get(url.pathname.split("/")[2] ?? "");
+      if (req.method === "POST" && url.pathname === "/sink") {
+        const parts: Buffer[] = [];
+        req.on("data", (d: Buffer) => parts.push(d));
+        req.on("end", () => { res.writeHead(204, { "access-control-allow-origin": "*" }); res.end(); this.sinks.get(url.searchParams.get("id") ?? "")?.(Buffer.concat(parts)); });
+        return;
+      }
+      const m = this.mem.get(url.pathname);
+      if (m) { res.writeHead(200, { "content-type": m.type, "cache-control": "no-store" }); res.end(m.body); return; }
+      const file = this.files.get(url.pathname.split("/")[2] ?? "");
       if (!file || !fs.existsSync(file)) { res.writeHead(404); res.end("not found"); return; }
-      res.writeHead(200, { "content-type": mimeOf(file), "cache-control": "no-store", "access-control-allow-origin": "*" });
+      const size = fs.statSync(file).size;
+      const range = /bytes=(\d*)-(\d*)/.exec(String(req.headers.range ?? ""));
+      const head = { "content-type": mimeOf(file), "cache-control": "max-age=3600", "access-control-allow-origin": "*", "accept-ranges": "bytes" };
+      if (range) {
+        const start = range[1] ? parseInt(range[1], 10) : 0, end = range[2] ? Math.min(size - 1, parseInt(range[2], 10)) : size - 1;
+        res.writeHead(206, { ...head, "content-range": `bytes ${start}-${end}/${size}`, "content-length": end - start + 1 });
+        fs.createReadStream(file, { start, end }).pipe(res);
+        return;
+      }
+      res.writeHead(200, { ...head, "content-length": size });
       fs.createReadStream(file).pipe(res);
+    });
+    this.wss = new WebSocketServer({ server: this.server, path: "/sink", maxPayload: 512 * 1024 * 1024 });
+    this.wss.on("connection", (ws: WebSocket, req) => {
+      const id = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("id") ?? "";
+      ws.binaryType = "nodebuffer";
+      ws.on("message", (data: Buffer) => this.sinks.get(id)?.(data));
     });
     await new Promise<void>((r) => this.server!.listen(0, "127.0.0.1", r));
     this.port = (this.server.address() as { port: number }).port;
+  }
+
+  serve(pathname: string, body: Buffer | string, type: string): string {
+    this.mem.set(pathname, { body, type });
+    return `http://127.0.0.1:${this.port}${pathname}`;
   }
 
   url(file: string): string {
@@ -56,133 +92,268 @@ export class FileServer {
 
   async stop(): Promise<void> {
     if (!this.server) return;
+    for (const c of this.wss?.clients ?? []) c.terminate();
+    this.wss?.close();
+    this.wss = null;
     await new Promise<void>((r) => this.server!.close(() => r()));
     this.server = null;
   }
 }
 
+let bundle: string | null = null;
+/** Bundle the page runtime (page.ts + gl.ts + shaders) once per process. */
+export async function pageBundle(): Promise<string> {
+  if (bundle) return bundle;
+  const prebuilt = path.join(HERE, "page.bundle.js");
+  const src = fs.existsSync(path.join(HERE, "page.ts")) ? path.join(HERE, "page.ts") : null;
+  if (!src && fs.existsSync(prebuilt)) return (bundle = fs.readFileSync(prebuilt, "utf8"));
+  const esbuild = await import("esbuild");
+  const r = await esbuild.build({ entryPoints: [src ?? path.join(HERE, "page.js")], bundle: true, write: false, format: "iife", platform: "browser", target: "chrome120", external: ["playwright", "node:*"], logLevel: "silent", minify: false });
+  bundle = r.outputFiles[0].text;
+  return bundle;
+}
+
+export const CHROMIUM_ARGS = [
+  "--enable-blink-features=CanvasDrawElement", "--use-angle=d3d11", "--force_high_performance_gpu", "--enable-gpu", "--ignore-gpu-blocklist", "--enable-unsafe-swiftshader",
+  "--font-render-hinting=none", "--disable-lcd-text", "--force-color-profile=srgb", "--hide-scrollbars", "--disable-background-timer-throttling",
+  "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
+];
+
+/** One stage page (viewport = stage size) running the cue page runtime. */
+export class Stage {
+  cdp!: CDPSession;
+  constructor(public page: Page, public w: number, public h: number) {}
+  async frame(scene: FrameScene): Promise<{ ms: number; plates: number }> {
+    return this.page.evaluate((s) => (window as unknown as { __cueFrame: (x: unknown) => Promise<{ ms: number; plates: number }> }).__cueFrame(s), scene as unknown as Record<string, unknown>);
+  }
+  async layout(scene: FrameScene): Promise<void> {
+    await this.page.evaluate((s) => (window as unknown as { __cueLayout: (x: unknown) => Promise<void> }).__cueLayout(s), scene as unknown as Record<string, unknown>);
+  }
+  async measure(): Promise<MeasuredNode[]> {
+    return this.page.evaluate(() => (window as unknown as { __cueMeasure: () => MeasuredNode[] }).__cueMeasure());
+  }
+  async jpeg(quality = 92): Promise<Buffer> {
+    const s = await this.cdp.send("Page.captureScreenshot", { format: "jpeg", quality, optimizeForSpeed: true, clip: { x: 0, y: 0, width: this.w, height: this.h, scale: 1 } });
+    return Buffer.from(s.data, "base64");
+  }
+  async png(): Promise<Buffer> {
+    const s = await this.cdp.send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: this.w, height: this.h, scale: 1 } });
+    return Buffer.from(s.data, "base64");
+  }
+  /** 16-bit RGB (or RGBA) little-endian of the last frame (float pipeline, no 8-bit quantization). */
+  async read16(alpha: boolean): Promise<Buffer> {
+    const b64 = await this.page.evaluate(([a, wa]) => (window as unknown as { __cueRead16: (a: boolean, w: boolean) => string }).__cueRead16(a, wa), [alpha, alpha] as const);
+    return Buffer.from(b64, "base64");
+  }
+  async read8(): Promise<Buffer> {
+    const b64 = await this.page.evaluate(() => (window as unknown as { __cueRead8: () => string }).__cueRead8());
+    return Buffer.from(b64, "base64");
+  }
+  /** stream the last frame's pixels over the binary sink: 8-bit RGBA, or 16-bit RGB(A) little-endian */
+  private sinkQ: ((b: Buffer) => void)[] = [];
+  private sinkBuf: Buffer[] = [];
+  sinkId = "";
+  onSink = (b: Buffer): void => { const r = this.sinkQ.shift(); if (r) r(b); else this.sinkBuf.push(b); };
+  private nextSink(): Promise<Buffer> {
+    const b = this.sinkBuf.shift();
+    return b ? Promise.resolve(b) : new Promise((r) => this.sinkQ.push(r));
+  }
+  /** raw RGBA8 of the last frame (top row first), via GPU readPixels + binary WebSocket */
+  async rgba8(): Promise<Buffer> {
+    const got = this.nextSink();
+    await this.page.evaluate(() => (window as unknown as { __cuePush: (k: number) => void }).__cuePush(8));
+    return got;
+  }
+  /** raw 16-bit RGB (or RGBA) little-endian of the last frame (float pipeline, no 8-bit quantization) */
+  async raw16(alpha: boolean): Promise<Buffer> {
+    const got = this.nextSink();
+    await this.page.evaluate((a) => (window as unknown as { __cuePush: (k: number) => void }).__cuePush(a ? 64 : 48), alpha);
+    return got;
+  }
+  // ── hardware encode: bitstream chunks arrive on the sink and are appended to a file in order
+  private encFile: fs.WriteStream | null = null;
+  private encGot = 0;
+  private encWait: (() => void) | null = null;
+  private encWant = -1;
+  /** start in-page WebCodecs encoding to an Annex-B elementary stream file; false if the GPU encoder is unavailable */
+  async encStart(cfg: { codec: string; fps: number; q: number; kind: "avc" | "hevc"; gop: number }, file: string): Promise<boolean> {
+    this.encFile = fs.createWriteStream(file);
+    this.encGot = 0; this.encWant = -1;
+    this.onSink = (b) => { this.encFile!.write(b); this.encGot++; if (this.encGot === this.encWant) this.encWait?.(); };
+    const ok = await this.page.evaluate((c) => (window as unknown as { __cueEncStart: (x: unknown) => Promise<boolean> }).__cueEncStart(c), { ...cfg, width: this.w, height: this.h });
+    if (!ok) { this.encFile.close(); this.encFile = null; }
+    return ok;
+  }
+  async frameEnc(scene: FrameScene): Promise<void> {
+    await this.page.evaluate((s) => (window as unknown as { __cueFrameEnc: (x: unknown) => Promise<unknown> }).__cueFrameEnc(s), scene as unknown as Record<string, unknown>);
+  }
+  async encEnd(): Promise<void> {
+    const n = await this.page.evaluate(() => (window as unknown as { __cueEncEnd: () => Promise<number> }).__cueEncEnd());
+    if (this.encGot < n) await new Promise<void>((r) => { this.encWant = n; this.encWait = r; });
+    await new Promise<void>((r) => this.encFile!.end(r));
+    this.encFile = null;
+  }
+  async close(): Promise<void> { await this.page.context().close().catch(() => undefined); }
+}
+
 let shared: Renderer | null = null;
 
-/** Persistent renderer: one Chromium + one page sized exactly to the stage (deviceScaleFactor 1). */
+/** Persistent renderer: one Chromium; a main stage page plus optional worker stages for parallel export. */
 export class Renderer {
   private browser: Browser | null = null;
-  private page: Page | null = null;
-  private size = "";
-  readonly files = new FileServer();
+  private main: Stage | null = null;
+  readonly files: FileServer;
+  private ownFiles: boolean;
+  /** pass a FileServer to share one asset/sink server between several browser processes (parallel export) */
+  constructor(files?: FileServer) { this.files = files ?? new FileServer(); this.ownFiles = !files; }
 
   static async get(): Promise<Renderer> {
     if (!shared) shared = new Renderer();
     return shared;
   }
-
   static async closeShared(): Promise<void> {
     if (shared) await shared.close();
     shared = null;
   }
 
-  async pageFor(width: number, height: number): Promise<Page> {
+  private async launch(): Promise<Browser> {
     await this.files.start();
-    if (!this.browser) {
-      const executablePath = process.env.CUE_CHROMIUM_PATH || undefined;
-      try {
-        this.browser = await chromium.launch({ headless: true, executablePath, args: ["--font-render-hinting=none", "--disable-lcd-text", "--force-color-profile=srgb", "--hide-scrollbars"] });
-      } catch (e) {
-        throw new Error(`could not launch Chromium (run \`npx playwright install chromium\` or set CUE_CHROMIUM_PATH): ${(e as Error).message.split("\n")[0]}`);
-      }
+    if (this.browser) return this.browser;
+    const executablePath = process.env.CUE_CHROMIUM_PATH || undefined;
+    try {
+      this.browser = await chromium.launch({ headless: true, channel: executablePath ? undefined : "chromium", executablePath, args: CHROMIUM_ARGS });
+    } catch (e) {
+      throw new Error(`could not launch Chromium (run \`npx playwright install chromium\` or set CUE_CHROMIUM_PATH): ${(e as Error).message.split("\n")[0]}`);
     }
-    const key = `${width}x${height}`;
-    if (!this.page || this.size !== key) {
-      if (this.page) await this.page.close();
-      const ctx = await this.browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 });
-      this.page = await ctx.newPage();
-      this.page.on("pageerror", (e) => process.stderr.write(`[stage] ${e.message}\n`));
-      await this.page.goto(`http://127.0.0.1:${this.files.port}/stage.html`);
-      await this.page.waitForFunction(() => (window as unknown as { __ready?: boolean }).__ready === true);
-      this.size = key;
-    }
-    return this.page;
+    return this.browser;
   }
 
-  async render(scene: FrameScene): Promise<Page> {
-    const page = await this.pageFor(scene.stage.width, scene.stage.height);
-    await page.evaluate(async (s) => {
-      await (window as unknown as { __renderFrame: (x: unknown) => Promise<unknown> }).__renderFrame(s);
-    }, scene as unknown as Record<string, unknown>);
-    return page;
+  /** A fresh stage page (own context) sized to the stage. */
+  async newStage(w: number, h: number, transparent = false): Promise<Stage> {
+    const browser = await this.launch();
+    const js = await pageBundle();
+    const jsUrl = this.files.serve("/cue-page.js", js, "text/javascript");
+    const htmlUrl = this.files.serve("/stage.html", `<!doctype html><html><head><meta charset="utf-8"></head><body><script src="${jsUrl}"></script></body></html>`, "text/html; charset=utf-8");
+    const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
+    const page = await ctx.newPage();
+    page.on("pageerror", (e) => process.stderr.write(`[stage] ${e.message}\n`));
+    page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") process.stderr.write(`[stage ${m.type()}] ${m.text()}\n`); });
+    await page.goto(htmlUrl);
+    await page.waitForFunction(() => (window as unknown as { __cueReady?: boolean }).__cueReady === true);
+    const st = new Stage(page, w, h);
+    st.sinkId = crypto.randomBytes(8).toString("hex");
+    this.files.sinks.set(st.sinkId, (b) => st.onSink(b));
+    await page.evaluate(([url]) => (window as unknown as { __cueSink: (u: string) => Promise<void> }).__cueSink(url), [`ws://127.0.0.1:${this.files.port}/sink?id=${st.sinkId}`] as const);
+    st.cdp = await ctx.newCDPSession(page);
+    if (transparent) await st.cdp.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } });
+    return st;
   }
 
+  async stage(w: number, h: number): Promise<Stage> {
+    if (!this.main || this.main.w !== w || this.main.h !== h) {
+      if (this.main) await this.main.close();
+      this.main = await this.newStage(w, h, true);
+    }
+    return this.main;
+  }
+
+  async renderJpeg(scene: FrameScene, q = 92): Promise<Buffer> {
+    const st = await this.stage(scene.w, scene.h);
+    await st.frame(scene);
+    return st.jpeg(q);
+  }
   async renderPng(scene: FrameScene): Promise<Buffer> {
-    const page = await this.render(scene);
-    return page.screenshot({ type: "png", clip: { x: 0, y: 0, width: scene.stage.width, height: scene.stage.height }, animations: "disabled", caret: "hide", scale: "css" });
+    const st = await this.stage(scene.w, scene.h);
+    await st.frame(scene);
+    return st.png();
   }
-
   async measure(scene: FrameScene): Promise<MeasuredNode[]> {
-    const page = await this.render(scene);
-    return page.evaluate(() => (window as unknown as { __measure: () => MeasuredNode[] }).__measure());
+    const st = await this.stage(scene.w, scene.h);
+    await st.layout(scene);
+    return st.measure();
   }
 
   async close(): Promise<void> {
     await this.browser?.close().catch(() => undefined);
-    this.browser = null; this.page = null; this.size = "";
-    await this.files.stop();
+    this.browser = null; this.main = null;
+    if (this.ownFiles) await this.files.stop();
   }
 }
 
-export interface Rect { x: number; y: number; w: number; h: number }
-export interface MeasuredNode {
-  id: string; type: string; rect: Rect; line_count?: number; fit_size?: number; text_rect?: Rect;
-  scroll_h?: number; client_h?: number; shot: string | null; moving?: boolean;
-  clip_by?: { id: string; rect: Rect };
-  parent_box?: { id: string; clip: boolean; rect: Rect };
-}
+// ───────────────────────────── media context ─────────────────────────────
 
-/** Natural dims for every media src in the project (probed once). */
+/** Natural dims for every media src in the project (probed once per file, cached by mtime). */
+const dimsCache = new Map<string, { w: number; h: number; m: number }>();
 export async function mediaDims(root: string, project: Project): Promise<Map<string, { w: number; h: number }>> {
   const out = new Map<string, { w: number; h: number }>();
   const srcs = new Set<string>();
-  for (const s of project.shots) walkItems(s.items, (it) => { if (it.type === "video" || it.type === "image") srcs.add(it.src); });
+  const add = (s?: string) => { if (s && !/^https?:/.test(s)) srcs.add(s); };
+  const visit = (items: Project["shots"][number]["items"]) => walkItems(items, (it) => {
+    const a = it as unknown as Record<string, unknown>;
+    if (it.type === "video" || it.type === "image") add(it.src);
+    for (const f of it.fills ?? []) if (f.type === "image") add(f.image?.src);
+    void a;
+  });
+  for (const s of project.shots) { visit(s.items); if (typeof s.background === "object" && s.background.mode === "image") add(s.background.src); }
+  for (const c of project.comps) for (const s of c.shots) visit(s.items);
+  for (const c of project.components) visit([c.root]);
+  if (typeof project.stage.background === "object") { const b = project.stage.background as { mode?: string; src?: string }; if (b.mode === "image") add(b.src); }
   for (const src of srcs) {
     const f = assetPath(root, src);
     if (!fs.existsSync(f)) continue;
+    const m = fs.statSync(f).mtimeMs;
+    const c = dimsCache.get(f);
+    if (c && c.m === m) { out.set(src, { w: c.w, h: c.h }); continue; }
     const info = await probe(f);
-    out.set(src, { w: info.width ?? 1, h: info.height ?? 1 });
+    const d = { w: info.width ?? 1, h: info.height ?? 1 };
+    dimsCache.set(f, { ...d, m });
+    out.set(src, d);
   }
   return out;
 }
 
-/**
- * MediaCtx for stills: extracts the exact source frame of every visible video item via ffmpeg seek
- * (cached), and serves images / fonts directly.
- */
-export async function stillCtx(r: Renderer, root: string, project: Project, layers: Array<{ shot: Shot; local_ms: number }>): Promise<MediaCtx> {
+/** Base media context (no video frames prepared). */
+export async function baseMedia(r: Renderer, root: string, project: Project): Promise<MediaCtx> {
   await r.files.start();
   const dims = await mediaDims(root, project);
-  const frames = new Map<string, string>();
-  const maxDim = Math.max(project.stage.width, project.stage.height);
-  const { videoSourceMs } = await import("../math.js");
-  for (const l of layers) {
-    for (const it of visibleMedia(l.shot, l.local_ms)) {
-      const f = assetPath(root, it.src);
-      if (!fs.existsSync(f)) throw new Error(`missing asset for item "${it.id}": ${it.src}`);
-      if (it.type === "video") {
-        const ms = Math.round(videoSourceMs(it, l.local_ms));
-        frames.set(`${it.id}@${ms}`, r.files.url(await extractStill(root, f, ms, maxDim)));
-      } else {
-        frames.set(`${it.id}@0`, r.files.url(f));
-      }
-    }
-  }
   return {
-    frameUrl(item: VideoItem | ImageItem, srcMs: number) {
-      const u = frames.get(`${item.id}@${Math.round(srcMs)}`);
-      if (!u) throw new Error(`frame not prepared for ${item.id}@${Math.round(srcMs)}`);
-      return u;
-    },
+    url: (abs) => r.files.url(abs),
+    asset: (src) => assetPath(root, src),
     dims: (src) => dims.get(src) ?? { w: 1, h: 1 },
-    fontUrl: (src) => r.files.url(assetPath(root, src)),
+    videoFrame: (item) => { throw new Error(`frame not prepared for ${item.id}`); },
   };
 }
 
-export function layersAtGlobal(project: Project, T: number) {
-  return activeAt(project, T).layers;
+/**
+ * Scene builder for stills: dry-runs the build to learn which exact video frames are visible, extracts them with
+ * ffmpeg (cached), then builds again with those frames.
+ */
+export async function stillScene(r: Renderer, root: string, project: Project, build: (sc: SceneCtx) => FrameScene, extra: Partial<SceneCtx> = {}): Promise<FrameScene> {
+  const base = await baseMedia(r, root, project);
+  if (extra.signals === undefined) extra = { ...extra, signals: await signalBus(r, root, project) };
+  const reqs: Array<{ item: VideoItem; src_ms: number; piece: number }> = [];
+  build({ project, media: { ...base, videoFrame: (item, src_ms, piece) => { reqs.push({ item, src_ms: Math.round(src_ms), piece }); return "about:blank"; } }, ...extra });
+  const frames = new Map<string, string>();
+  const maxDim = Math.max(project.stage.width, project.stage.height);
+  for (const q of reqs) {
+    const f = assetPath(root, q.item.src);
+    if (!fs.existsSync(f)) throw new Error(`missing asset for item "${q.item.id}": ${q.item.src}`);
+    frames.set(`${q.item.src}@${q.src_ms}`, r.files.url(await extractStill(root, f, q.src_ms, maxDim)));
+  }
+  const media: MediaCtx = { ...base, videoFrame: (item, src_ms) => frames.get(`${item.src}@${Math.round(src_ms)}`) ?? "about:blank" };
+  return build({ project, media, ...extra });
+}
+
+/** The project's signal bus (bind_signal + spectrum layers), loaded for rendering; null when nothing is bound. */
+export async function signalBus(r: Renderer, root: string, project: Project): Promise<import("../media/signals.js").SignalBus | null> {
+  void r;
+  const { SignalBus } = await import("../media/signals.js");
+  const hasSpectrum = JSON.stringify(project.shots).includes('"spectrum"') || JSON.stringify(project.comps).includes('"spectrum"');
+  if (!SignalBus.bindingsOf(project).length && !hasSpectrum) return null;
+  const bus = new SignalBus(root, project, (src) => assetPath(root, src));
+  let mix: Promise<string | null> | null = null;
+  const getMix = () => (mix ??= import("../media/audio.js").then((a) => a.mixAudio(root, project, { codec: "pcm" })).then((m) => m?.path ?? null));
+  await bus.load(getMix);
+  await bus.loadSpectra(getMix);
+  return bus;
 }

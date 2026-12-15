@@ -5,7 +5,7 @@ import { activeAt, totalDuration } from "../math.js";
 import type { Project } from "../schema.js";
 import { cueDir, ensureDir } from "../store.js";
 import { findShot } from "../ops.js";
-import { Renderer, stillCtx } from "./browser.js";
+import { Renderer, stillScene } from "./browser.js";
 import { lint, type LintWarning } from "./measure.js";
 import { sceneAtGlobal, sceneAtShot } from "./scene.js";
 
@@ -15,18 +15,16 @@ async function renderShotPng(root: string, project: Project, shotId: string, t: 
   const shot = findShot(project, shotId);
   const local = Math.max(0, Math.min(t, shot.duration_ms - 1));
   const r = await Renderer.get();
-  const ctx = await stillCtx(r, root, project, [{ shot, local_ms: local }]);
-  const scene = sceneAtShot(project, shot, local, ctx);
+  const scene = await stillScene(r, root, project, (sc) => sceneAtShot(sc, shot, local));
   const png = await r.renderPng(scene);
-  const nodes = await (await r.pageFor(project.stage.width, project.stage.height)).evaluate(() => (window as unknown as { __measure: () => import("./browser.js").MeasuredNode[] }).__measure());
+  const nodes = await (await r.stage(scene.w, scene.h)).measure();
   return { png, warnings: lint(nodes, project.stage, shotId, local), local };
 }
 
 export async function renderGlobalPng(root: string, project: Project, T: number): Promise<Buffer> {
   const r = await Renderer.get();
   const f = activeAt(project, T);
-  const ctx = await stillCtx(r, root, project, f.layers.map((l) => ({ shot: l.shot, local_ms: l.local_ms })));
-  return r.renderPng(sceneAtGlobal(project, T, ctx, f));
+  return r.renderPng(await stillScene(r, root, project, (sc) => sceneAtGlobal(sc, T, f)));
 }
 
 export async function renderStill(root: string, project: Project, args: { shot_id: string; time_ms: number; output_path?: string; zoom_rect?: ZoomRect }) {

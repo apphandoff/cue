@@ -27,7 +27,7 @@ const UNIFORM_TYPE: Record<string, string> = { float: "float", color: "vec3", ve
 
 export function customEffectSource(cx: Pick<CustomEffect, "glsl" | "controls" | "maps">): string {
   const ctl = cx.controls.map((c) => `uniform ${UNIFORM_TYPE[c.type]} u_${c.name};`).join("\n");
-  const maps = cx.maps.map((m) => `uniform sampler2D u_map_${m};\nvec4 map_${m}(vec2 uv){ return texture(u_map_${m}, vec2(uv.x, 1.0 - uv.y)); }`).join("\n");
+  const maps = cx.maps.map((m) => `uniform sampler2D u_map_${m};\nvec4 map_${m}(vec2 uv){ return texture(u_map_${m}, uv); }`).join("\n");
   return `#version 300 es
 precision highp float;
 precision highp sampler2D;
@@ -40,12 +40,12 @@ ${ctl}
 ${maps}
 in vec2 v_uv;
 out vec4 o_color;
-vec4 src(vec2 uv){ return texture(u_src, vec2(uv.x, 1.0 - uv.y)); }
+vec4 src(vec2 uv){ return texture(u_src, uv); }
 ${GLSL_HELPERS}
 #line 1
 ${cx.glsl}
 void main(){
-  vec2 uv = vec2(v_uv.x, 1.0 - v_uv.y);
+  vec2 uv = v_uv; // textures are stored top row first, so uv (0,0) is the top-left
   vec4 base = src(uv);
   vec4 c = effect(base, uv);
   o_color = mix(base, c, clamp(u_mix, 0.0, 1.0));

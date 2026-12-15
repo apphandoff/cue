@@ -8,13 +8,11 @@
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.4 Inter, system-ui, sans-serif; }
   body { display: grid; grid-template-rows: 1fr auto; }
-  #viewport { position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center; }
-  #frame-wrap { position: relative; box-shadow: 0 0 0 1px var(--line), 0 20px 60px #0008; }
-  #stage { border: 0; position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; }
+  #viewport { position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center; padding: 20px; }
+  video { max-width: 100%; max-height: 100%; box-shadow: 0 0 0 1px var(--line), 0 20px 60px #0008; background: #000; }
   #bar { background: var(--panel); border-top: 1px solid var(--line); padding: 10px 14px; display: grid; gap: 8px; }
   #row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   button, select { background: #222733; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; font: inherit; cursor: pointer; }
-  button:hover { border-color: var(--accent); }
   #time { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 150px; }
   #scrub { position: relative; height: 26px; cursor: pointer; }
   #scrub .shot { position: absolute; top: 4px; height: 18px; border-radius: 4px; background: #273042; border: 1px solid #36405a; overflow: hidden; color: var(--muted); font-size: 11px; padding: 1px 5px; white-space: nowrap; }
@@ -24,7 +22,7 @@
 </style>
 </head>
 <body>
-<div id="viewport"><div id="frame-wrap"><iframe id="stage" src="/stage.html"></iframe></div></div>
+<div id="viewport"><video id="v" playsinline preload="auto"></video></div>
 <div id="bar">
   <div id="scrub"></div>
   <div id="row">
@@ -36,30 +34,19 @@
     <span id="status">connecting…</span>
   </div>
 </div>
-<audio id="audio" preload="auto"></audio>
 <script>
 "use strict";
-// cue live preview. Frames come from the same scene resolver + stage.html that export_mp4 uses;
-// video frames are extracted on demand by ffmpeg (no <video> playback), so playback fps depends on decode speed.
+// cue live preview: the server renders a draft of the project with the same GPU pipeline as export (parallel workers)
+// and this page plays it in a <video> element (smooth, seekable, Range-served, audio included). Reloads on every edit.
 const $ = (id) => document.getElementById(id);
-const iframe = $("stage"), audio = $("audio");
-let meta = null, t = 0, playing = false, playStart = 0, playFrom = 0, inflight = false, pendingT = null, hasAudio = false;
-
-function fit() {
-  if (!meta) return;
-  const vp = $("viewport").getBoundingClientRect();
-  const W = meta.stage.width, H = meta.stage.height;
-  const s = Math.min((vp.width - 40) / W, (vp.height - 40) / H);
-  iframe.style.width = W + "px"; iframe.style.height = H + "px"; iframe.style.transform = `scale(${s})`;
-  $("frame-wrap").style.width = W * s + "px"; $("frame-wrap").style.height = H * s + "px";
-}
-const frameMs = () => 1000 / meta.stage.fps;
-const quant = (x) => Math.round(Math.floor(x / frameMs() + 1e-6) * frameMs());
-
-async function loadMeta() {
+const v = $("v");
+let meta = null;
+const fms = () => 1000 / (meta ? meta.stage.fps : 30);
+async function load() {
   meta = await (await fetch("/project")).json();
-  $("status").textContent = meta.error ? meta.error : `v${meta.version} · ${meta.stage.width}×${meta.stage.height} @ ${meta.stage.fps}fps · ${(meta.total_duration_ms / 1000).toFixed(2)}s`;
-  $("status").className = meta.error ? "err" : "";
+  const st = $("status");
+  st.className = meta.error ? "err" : "";
+  st.textContent = meta.error ? meta.error : meta.rendering ? `rendering v${meta.version}…` : `v${meta.version} · ${meta.stage.width}×${meta.stage.height} @ ${meta.stage.fps}fps · ${(meta.total_duration_ms / 1000).toFixed(2)}s`;
   const sel = $("shots"); sel.replaceChildren();
   const scrub = $("scrub"); scrub.replaceChildren();
   const total = Math.max(1, meta.total_duration_ms);
@@ -70,86 +57,32 @@ async function loadMeta() {
     scrub.appendChild(b);
   }
   const head = document.createElement("div"); head.className = "head"; head.id = "head"; scrub.appendChild(head);
-  audio.src = "/audio?v=" + meta.version;
-  hasAudio = true;
-  audio.onerror = () => { hasAudio = false; };
-  fit();
-}
-
-async function draw(at) {
-  if (inflight) { pendingT = at; return; }
-  inflight = true;
-  try {
-    const scene = await (await fetch("/scene?t=" + at)).json();
-    if (scene.error) throw new Error(scene.error);
-    await iframe.contentWindow.__renderFrame(scene);
-    $("time").textContent = `${(at / 1000).toFixed(3)}s · ${scene.label || ""}`;
-    $("head").style.left = (at / Math.max(1, meta.total_duration_ms) * 100) + "%";
-  } catch (e) {
-    $("status").textContent = "render error: " + e.message; $("status").className = "err";
-  } finally {
-    inflight = false;
-    if (pendingT !== null) { const p = pendingT; pendingT = null; draw(p); }
+  if (meta.video_version) {
+    const keep = v.currentTime, wasPlaying = !v.paused;
+    v.src = "/video?v=" + meta.video_version;
+    v.addEventListener("loadedmetadata", () => { v.currentTime = Math.min(keep, v.duration || 0); if (wasPlaying) v.play(); }, { once: true });
   }
 }
-
-function seek(ms) {
-  t = Math.max(0, Math.min(quant(ms), meta.total_duration_ms - frameMs()));
-  if (playing) { playFrom = t; playStart = performance.now(); if (hasAudio) audio.currentTime = t / 1000; }
-  draw(t);
+function tickUi() {
+  if (meta) {
+    $("time").textContent = v.currentTime.toFixed(3) + "s";
+    const h = $("head"); if (h) h.style.left = (v.currentTime * 1000 / Math.max(1, meta.total_duration_ms) * 100) + "%";
+  }
+  requestAnimationFrame(tickUi);
 }
-
-function tick() {
-  if (!playing) return;
-  const now = hasAudio && !audio.paused ? audio.currentTime * 1000 : playFrom + (performance.now() - playStart);
-  if (now >= meta.total_duration_ms) { setPlaying(false); seek(0); return; }
-  const q = quant(now);
-  if (q !== t && !inflight) { t = q; draw(t); }
-  requestAnimationFrame(tick);
-}
-
-function setPlaying(p) {
-  playing = p; $("play").textContent = p ? "Pause" : "Play";
-  if (p) {
-    playFrom = t; playStart = performance.now();
-    if (hasAudio) { audio.currentTime = t / 1000; audio.play().catch(() => { hasAudio = false; }); }
-    requestAnimationFrame(tick);
-  } else audio.pause();
-}
-
-$("play").onclick = () => setPlaying(!playing);
-$("prev").onclick = () => { setPlaying(false); seek(t - frameMs()); };
-$("next").onclick = () => { setPlaying(false); seek(t + frameMs()); };
-$("shots").onchange = (e) => seek(Number(e.target.value));
-$("scrub").onpointerdown = (e) => {
-  const move = (ev) => { const r = $("scrub").getBoundingClientRect(); seek((ev.clientX - r.left) / r.width * meta.total_duration_ms); };
-  move(e);
-  window.onpointermove = move; window.onpointerup = () => { window.onpointermove = null; };
-};
-window.onkeydown = (e) => {
-  if (e.key === " ") { e.preventDefault(); setPlaying(!playing); }
-  if (e.key === "ArrowLeft") $("prev").click();
-  if (e.key === "ArrowRight") $("next").click();
-};
-window.onresize = fit;
-
+$("play").onclick = () => (v.paused ? v.play() : v.pause());
+$("prev").onclick = () => { v.pause(); v.currentTime = Math.max(0, v.currentTime - fms() / 1000); };
+$("next").onclick = () => { v.pause(); v.currentTime = v.currentTime + fms() / 1000; };
+$("shots").onchange = (e) => { v.currentTime = Number(e.target.value) / 1000; };
+$("scrub").onpointerdown = (e) => { const r = $("scrub").getBoundingClientRect(); v.currentTime = (e.clientX - r.left) / r.width * meta.total_duration_ms / 1000; };
+document.onkeydown = (e) => { if (e.code === "Space") { e.preventDefault(); $("play").click(); } if (e.code === "ArrowLeft") $("prev").click(); if (e.code === "ArrowRight") $("next").click(); };
+v.onplay = () => ($("play").textContent = "Pause"); v.onpause = () => ($("play").textContent = "Play");
 function connect() {
   const ws = new WebSocket(`ws://${location.host}/ws`);
-  ws.onmessage = async (ev) => {
-    const msg = JSON.parse(ev.data);
-    if (msg.type === "reload") { const was = playing; setPlaying(false); await loadMeta(); seek(t); if (was) setPlaying(true); }
-    if (msg.type === "error") { $("status").textContent = "project.json invalid: " + msg.message; $("status").className = "err"; }
-  };
+  ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.type === "error") { $("status").textContent = d.message; $("status").className = "err"; } else load(); };
   ws.onclose = () => setTimeout(connect, 1000);
 }
-
-iframe.onload = async () => {
-  const wait = () => new Promise((r) => { const c = () => iframe.contentWindow.__ready ? r() : setTimeout(c, 20); c(); });
-  await wait();
-  await loadMeta();
-  connect();
-  seek(0);
-};
+load(); connect(); tickUi();
 </script>
 </body>
 </html>

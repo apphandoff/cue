@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { walkItems, type Project } from "../schema.js";
 import { assetPath } from "../store.js";
 import { assetRefs, findShot } from "../ops.js";
-import { Renderer, stillCtx, type MeasuredNode, type Rect } from "./browser.js";
+import { Renderer, stillScene, type MeasuredNode, type Rect } from "./browser.js";
 import { sceneAtShot } from "./scene.js";
 
 export type LintCode = "off_screen" | "outside_title_safe" | "text_overflow" | "text_overlap" | "missing_asset";
@@ -93,8 +93,7 @@ export async function measureFrame(root: string, project: Project, shotId: strin
   const missing = missingAssets(root, project, shotId, t);
   if (missing.length) return { shot_id: shotId, time_ms: t, items: [], warnings: missing };
   const r = await Renderer.get();
-  const ctx = await stillCtx(r, root, project, [{ shot, local_ms: t }]);
-  const nodes = await r.measure(sceneAtShot(project, shot, t, ctx));
-  const items = nodes.map((n) => ({ id: n.id, type: n.type, rect: rr(n.rect), ...(n.line_count !== undefined ? { line_count: n.line_count } : {}), ...(n.fit_size !== undefined ? { fit_size: n.fit_size } : {}) }));
+  const nodes = await r.measure(await stillScene(r, root, project, (sc) => sceneAtShot(sc, shot, t)));
+  const items = nodes.map((n) => ({ id: n.id, type: n.type, rect: rr(n.rect), ...(n.line_count !== undefined ? { line_count: n.line_count } : {}), }));
   return { shot_id: shotId, time_ms: t, items, warnings: lint(nodes, project.stage, shotId, t) };
 }

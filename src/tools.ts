@@ -12,7 +12,7 @@ import { hear } from "./media/hear.js";
 import { collectAudio, measureLoudness, mixAudio, spectrogramPng, waveformPng } from "./media/audio.js";
 import { sourceToTimeline } from "./ops/av.js";
 import { listBlueprintSlugs, makeOracle, readBlueprintFile } from "./oracle.js";
-import { exportMp4 } from "./media/export.js";
+import { CODECS, exportMp4, exportVideo } from "./media/export.js";
 import { measureFrame, type LintWarning } from "./renderer/measure.js";
 import { renderFilmstrip, renderStill } from "./renderer/filmstrip.js";
 import { Renderer } from "./renderer/browser.js";
@@ -347,12 +347,12 @@ export const TOOLS: ToolDef[] = [
   def({
     name: "export_video",
     aliases: ["export_mp4"],
-    description: "Render the full deterministic video with the mastered audio mix (-14 LUFS), then verify with ffprobe. Returns { path, width, height, fps, duration_ms, has_audio, size_bytes, render_fps }.",
-    input: z.strictObject({ output_path: z.string(), quality: z.enum(["draft", "final"]).optional(), normalize_audio: z.boolean().optional(), project: projectArg }),
+    description: "Render the full deterministic video on a parallel pool of GPU stage workers with the mastered audio mix (-14 LUFS), then verify with ffprobe (resolution, fps, duration, codec, pix_fmt, loudness). codec: mp4 (H.264) | prores-422-hq | prores-4444 (alpha) | dnxhr-hqx | hevc-10bit | h264-10bit | vp9-10bit. Returns { path, codec, width, height, fps, duration_ms, has_audio, size_bytes, workers, render_fps, verify }.",
+    input: z.strictObject({ output_path: z.string(), quality: z.enum(["draft", "final"]).optional(), codec: z.enum(CODECS).optional(), workers: z.number().int().min(1).max(8).optional(), normalize_audio: z.boolean().optional(), project: projectArg }),
     long_running: true,
     async run(a) {
       const root = projectRoot(a.project);
-      return exportMp4(root, readProject(root), { ...a, progress: process.stderr.isTTY ? (d, t) => process.stderr.write(`\r[export] frame ${d}/${t}`) : undefined });
+      return exportVideo(root, readProject(root), { ...a, progress: process.stderr.isTTY ? (d, t) => process.stderr.write(`\r[export] frame ${d}/${t}`) : undefined });
     },
   }),
 

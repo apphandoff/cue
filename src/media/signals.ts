@@ -266,9 +266,68 @@ export class SignalBus implements SignalSampler {
     return sampleTrack(tr, local);
   }
 
+  private spec = new Map<string, Float32Array>();
+  /** Preload PCM for every spectrum layer (sound_id or the mix). */
+  async loadSpectra(getMix?: () => Promise<string | null>): Promise<void> {
+    const ids = new Set<string | undefined>();
+    for (const s of [...this.project.shots, ...this.project.comps.flatMap((c) => c.shots)]) walkItems(s.items, (it) => { if (it.layer_fx?.spectrum) ids.add(it.layer_fx.spectrum.sound_id); });
+    for (const id of ids) {
+      if (id === undefined) { if (!this.mixFile && getMix) this.mixFile = await getMix(); if (this.mixFile) this.spec.set('', await spectrumPcm(this.mixFile)); continue; }
+      const src = this.sourceOf(id);
+      if (src) this.spec.set(id, await spectrumPcm(src.file));
+    }
+  }
+  /** Spectrum bars for a sound/video (or the mix) at global ms. */
+  spectrum(soundId: string | undefined, tGlobal: number, bars: number, smoothing?: number): number[] {
+    const pcm = this.spec.get(soundId ?? '');
+    if (!pcm) return new Array(bars).fill(0);
+    let local: number | null = tGlobal;
+    if (soundId) local = this.sourceOf(soundId)?.map(tGlobal) ?? null;
+    if (local === null) return new Array(bars).fill(0);
+    return spectrumAt(pcm, local, bars, smoothing);
+  }
+
   /** Raw (unprocessed) onsets for a source (render_waveform beat markers / reverse_motion). */
   onsets(soundId?: string): number[] {
     const file = soundId ? this.sourceOf(soundId)?.file : this.mixFile;
     return file ? this.tracks.get(file)?.onsets_ms ?? [] : [];
   }
+}
+
+// ───────────── live spectrum (layer_fx.spectrum) ─────────────
+
+const SPEC_RATE = 22050;
+const pcmMem = new Map<string, Float32Array>();
+const specRe = new Float64Array(FFT_N), specIm = new Float64Array(FFT_N);
+const HANN = Float64Array.from({ length: FFT_N }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (FFT_N - 1)));
+
+/** Decoded mono PCM (22.05 kHz) for spectrum rendering, cached in memory. */
+export async function spectrumPcm(file: string): Promise<Float32Array> {
+  let p = pcmMem.get(file);
+  if (!p) { p = await decodeFloat(file, SPEC_RATE); pcmMem.set(file, p); }
+  return p;
+}
+
+/** `bars` log-spaced magnitudes (0..1) at source ms; smoothing averages the previous 0..240 ms of frames. */
+export function spectrumAt(pcm: Float32Array, ms: number, bars: number, smoothing = 0.5): number[] {
+  const frames = 1 + Math.round(smoothing * 6);
+  const acc = new Float64Array(bars);
+  for (let f = 0; f < frames; f++) {
+    const center = Math.round(((ms - f * 40) / 1000) * SPEC_RATE);
+    const start = center - FFT_N / 2;
+    for (let i = 0; i < FFT_N; i++) { const j = start + i; specRe[i] = j >= 0 && j < pcm.length ? pcm[j] * HANN[i] : 0; specIm[i] = 0; }
+    fft(specRe, specIm);
+    const w = 1 / (1 + f);
+    for (let b = 0; b < bars; b++) {
+      const f0 = 40 * Math.pow(16000 / 40, b / bars), f1 = 40 * Math.pow(16000 / 40, (b + 1) / bars);
+      const k0 = Math.max(1, Math.floor((f0 / SPEC_RATE) * FFT_N)), k1 = Math.max(k0 + 1, Math.ceil((f1 / SPEC_RATE) * FFT_N));
+      let e = 0;
+      for (let k = k0; k < k1 && k < FFT_N / 2; k++) e = Math.max(e, Math.hypot(specRe[k], specIm[k]));
+      const db = 20 * Math.log10(e / (FFT_N / 4) + 1e-9);
+      acc[b] += w * Math.min(1, Math.max(0, (db + 60) / 54));
+    }
+  }
+  let wsum = 0;
+  for (let f = 0; f < frames; f++) wsum += 1 / (1 + f);
+  return Array.from(acc, (v) => +(v / wsum).toFixed(4));
 }
