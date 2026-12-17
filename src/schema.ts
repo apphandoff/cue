@@ -1,8 +1,12 @@
 // cue v0.2 — project.json schema (Zod) + TS types + v0.1 → v0.2 migration.
 // Spatial unit: canvas px. Time unit: integer ms (shot-local for items/moves/camera, global for sounds/markers).
 import { z } from "zod";
+import { TypeDesign } from "./typography.js";
+import { diagramSchema } from "./graphics.js";
+import { studioMaterial,groundSchema } from "./materials.js";
 import { defaults, tokenSchema } from "./tokens.js";
 import { linkSchema, macroSchema, spaceSchema } from "./recipe.js";
+import { OpticsSchema, motionBase, revealBase } from "./optics.js";
 
 // ───────────────────────────── enums ─────────────────────────────
 
@@ -11,7 +15,8 @@ export const FPS_VALUES = [24, 25, 30, 50, 60] as const;
 export const EASING_NAMES = [
   "linear", "hold", "ease-in", "ease-out", "ease-in-out", "snap", "snap-in", "snap-out", "overshoot",
   "smooth", "expo-in", "expo-out", "expo-in-out", "circ-in", "circ-out", "back-in", "anticipate", "bounce", "elastic",
-] as const; // 19
+  "settle","monotone_spline","expo_out","quint_in","ease_in","ease_out","ease_in_out",
+] as const;
 
 export const BLEND_MODES = [
   "normal", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light",
@@ -76,11 +81,16 @@ export const SpringSchema = z.strictObject({
 export const EasingSchema = z.union([
   z.enum(EASING_NAMES),
   z.tuple([z.number(), z.number(), z.number(), z.number()]),
+  z.strictObject({custom_bezier:z.tuple([z.number().min(0).max(1),z.number(),z.number().min(0).max(1),z.number()])}),
   z.strictObject({ knots: z.array(KnotSchema).min(1).max(32) }),
   z.strictObject({ spring: SpringSchema }),
   z.strictObject({ preset: z.string().min(1) }),
 ]);
 export type Easing = z.infer<typeof EasingSchema>;
+export const StudioMotionSchema=z.strictObject({...motionBase,speed_curve:EasingSchema.default("settle")});
+export type StudioMotion=z.infer<typeof StudioMotionSchema>;
+export const RevealSchema=z.strictObject({...revealBase,speed_curve:EasingSchema.default("linear")});
+export type Reveal=z.infer<typeof RevealSchema>;
 export type Knot = z.infer<typeof KnotSchema>;
 export type Spring = z.infer<typeof SpringSchema>;
 
@@ -331,7 +341,24 @@ export type AudioFx = z.infer<typeof AudioFxSchema>;
 export const AutomationSchema = z.partialRecord(z.enum(AUTO_LANES), z.array(z.strictObject({ t: ms, v: z.number(), ease: EasingSchema.optional() })).min(1).max(2000));
 export type Automation = z.infer<typeof AutomationSchema>;
 
-const ClipAudioSchema = z.strictObject({
+export const dropSchema = z.strictObject({
+  at_ms: ms, resume_ms: ms, ramp_ms: z.number().min(15).max(30).default(20),
+}).refine(d => d.resume_ms >= d.at_ms + d.ramp_ms, "mute drop must last at least one ramp");
+export const loudnessSchema = z.strictObject({
+  target_lufs: z.number().min(-36).max(-8).default(-14),
+  true_peak_dbtp: z.number().min(-9).max(0).default(-1),
+});
+export const mixFields = {
+  pitch_shift: z.number().min(-24).max(24).optional(),
+  fade_curve: z.enum(["linear", "log", "exp"]).optional(),
+  hard_mute_drop: z.array(dropSchema).max(64).optional(),
+  ducking: z.strictObject({duck_db:z.number().min(-70).max(0),attack_ms:ms,release_ms:ms}).optional(),
+  volume_db: z.union([z.number().min(-70).max(12), z.array(z.strictObject({
+    t:ms, v:z.number().min(-70).max(12), ease:EasingSchema.optional(),
+  })).min(1)]).optional(),
+};
+export const ClipAudioSchema = z.strictObject({
+  ...mixFields,
   volume: z.number().min(0).max(4).optional(), muted: z.boolean().optional(), pan: z.number().min(-1).max(1).optional(),
   fade_in_ms: ms.optional(), fade_out_ms: ms.optional(), effects: AudioFxSchema.optional(), automation: AutomationSchema.optional(),
 });
@@ -343,8 +370,35 @@ export const stackFields = {
   plane: z.enum(planes).optional(), layer_order: z.number().min(0).max(99).optional(),
   layer_depth_z: z.number().optional(),
 };
+const factor=z.number().min(0).max(1),positivePx=z.number().nonnegative();
+const point01=z.tuple([factor,factor]);
+export const isolationModes=["person","object","white_bg_key","black_bg_key","luma_key","chroma_key"] as const;
+export const isolationStyles=["natural","glowing_silhouette","monochrome_print","painted_halo","translucent_glass"] as const;
+export const isolationSchema=z.strictObject({
+  mode:z.enum(isolationModes),time_range:z.tuple([positivePx,positivePx]).optional(),
+  object_box:z.tuple([factor,factor,factor,factor]).optional(),
+  key_color:z.string().optional(),threshold:factor.optional(),softness:factor.default(.08),
+  edge_feather:positivePx.default(.6),edge_choke:z.number().min(-64).max(64).default(0),
+  halo_clean:z.union([z.boolean(),factor]).default(true),invert:z.boolean().default(false),
+  temporal_smooth:factor.default(0),style:z.enum(isolationStyles).default("natural"),
+  silhouette_dials:z.strictObject({fill_color:z.string().optional(),glow_color:z.string().optional(),glow_radius:positivePx.optional(),glow_intensity:positivePx.optional()}).optional(),
+  halo_dials:z.strictObject({halo_color:z.string().optional(),halo_width_px:positivePx.optional(),brush_roughness:factor.optional()}).optional(),
+  drop_shadow:z.strictObject({angle:z.number(),distance_px:positivePx,blur_px:positivePx,color:z.string(),opacity:factor}).optional(),
+  light_wrap:z.strictObject({radius_px:positivePx,intensity:factor}).optional(),
+  clone_count:z.number().int().min(1).max(64).default(1),
+  clone_layout:z.strictObject({offset_x:z.number().optional(),offset_y:z.number().optional(),scale_step:z.number().optional(),mirror_x:z.boolean().optional()}).optional(),
+  echo_delay_frames:ms.default(0),opacity_falloff:factor.default(.75),tint_color:z.string().optional(),echo_index:ms.optional(),
+  split_mask:z.strictObject({line:z.enum(["straight","curved","zigzag"]),at:point01.default([.5,.5]),angle_deg:z.number().default(0),amplitude:factor.default(.06),frequency:z.number().positive().default(9)}).optional(),
+  hinge_pivot:point01.optional(),open_angle:z.union([z.number(),z.array(z.strictObject({t:ms,v:z.number(),ease:EasingSchema.optional()})).min(1)]).optional(),
+  interior_fill:z.union([z.string(),z.strictObject({colors:z.tuple([z.string(),z.string()]),angle_deg:z.number().default(90)}),z.strictObject({src:z.string()})]).optional(),
+  edge_ao_shadow:z.strictObject({width_px:positivePx,opacity:factor}).optional(),clean_plate_fill:z.string().optional(),
+});
+export type Isolation=z.infer<typeof isolationSchema>;
 const baseFields = {
+  ...studioMaterial,
   ...stackFields,
+  motions:z.array(StudioMotionSchema).optional(),
+  reveal:RevealSchema.optional(),
   id,
   name: z.string().optional(),
   start_ms: ms,
@@ -395,18 +449,21 @@ export const PieceSchema = z.strictObject({
   speed: z.number().min(0.1).max(16).optional(),
   reversed: z.boolean().optional(),
   hold_ms: z.number().int().positive().optional(),
+  ramp: z.boolean().optional(),
 });
 export type Piece = z.infer<typeof PieceSchema>;
 
 const FitSchema = z.enum(["cover", "contain", "fill"]);
 
 export const VideoItemSchema = z.strictObject({
-  ...baseFields, type: z.literal("video"), src: z.string().min(1),
-  pieces: z.array(PieceSchema).min(1).max(512),
+  ...baseFields, cutout:isolationSchema.optional(), type: z.literal("video"), src: z.string().min(1),
+  pieces: z.array(PieceSchema).min(1).max(8192),
+  reframe_crop:z.strictObject({focus_x:z.number().min(0).max(1),focus_y:z.number().min(0).max(1),zoom:z.number().min(1)}).optional(),
+  blurred_bg_dials:z.strictObject({blur_radius:z.number().nonnegative(),dim_brightness:z.number().nonnegative(),desaturate:z.number().min(0).max(1)}).optional(),
   fit: FitSchema.optional(),
   audio: ClipAudioSchema.optional(),
 });
-export const ImageItemSchema = z.strictObject({ ...baseFields, type: z.literal("image"), src: z.string().min(1), fit: FitSchema.optional() });
+export const ImageItemSchema = z.strictObject({ ...baseFields, cutout:isolationSchema.optional(), type: z.literal("image"), src: z.string().min(1), fit: FitSchema.optional() });
 
 export const TextStyleSchema = z.strictObject({
   family: z.string().optional(), font_url: z.string().optional(), weight: z.number().optional(), size: pos.optional(), color: color.optional(), bg: color.optional(),
@@ -422,7 +479,7 @@ export type TextStyle = z.infer<typeof TextStyleSchema>;
 export const TextRunSchema = z.strictObject({ start: z.number().int().nonnegative(), end: z.number().int().positive(), style: TextStyleSchema });
 
 export const TextItemSchema = z.strictObject({
-  ...baseFields, type: z.literal("text"),
+  ...baseFields, type: z.literal("text"),design:TypeDesign.optional(),
   content: z.string(),
   styles: z.array(TextRunSchema).max(256).optional(),
   font: z.string().optional(), font_url: z.string().optional(),
@@ -469,6 +526,8 @@ export const StrokeSchema = z.strictObject({
 export type Stroke = z.infer<typeof StrokeSchema>;
 
 export const ShapeItemSchema = z.strictObject({
+  diagram:diagramSchema.optional(),
+  ground:groundSchema.optional(),
   ...baseFields, type: z.literal("shape"),
   kind: z.enum(["rectangle", "ellipse", "polygon", "line", "arrow"]),
   points: z.array(vec2).optional(),
@@ -647,6 +706,7 @@ export const CameraCutSchema = z.strictObject({ id, at_ms: ms, ...camPose, align
 export type CameraCut = z.infer<typeof CameraCutSchema>;
 
 export const CameraSchema = z.strictObject({
+  optics:OpticsSchema.optional(),
   rest: CameraRestSchema.default({}),
   moves: z.array(CameraMoveSchema).default([]),
   cuts: z.array(CameraCutSchema).default([]),
@@ -678,6 +738,8 @@ export const SpeedCutSchema = z.strictObject({
 export type SpeedCut = z.infer<typeof SpeedCutSchema>;
 
 export const ShotSchema = z.strictObject({
+  ...studioMaterial,
+  ground:groundSchema.optional(),
   id,
   name: z.string().optional(),
   duration_ms: z.number().int().positive(),
@@ -697,6 +759,7 @@ export type Shot = z.infer<typeof ShotSchema>;
 // ───────────────────────────── sounds, markers, comps, project ─────────────────────────────
 
 export const SoundSchema = z.strictObject({
+  ...mixFields,
   id,
   name: z.string().optional(),
   src: z.string().min(1),
@@ -732,6 +795,7 @@ export const MarkerSchema = z.strictObject({
 export type Marker = z.infer<typeof MarkerSchema>;
 
 export const StageSchema = z.strictObject({
+  color_space:z.literal("bt709").optional(),
   width: z.number().int().min(16).max(8192),
   height: z.number().int().min(16).max(8192),
   fps: z.union([z.literal(24), z.literal(25), z.literal(30), z.literal(50), z.literal(60)]).default(30),
@@ -787,16 +851,31 @@ export const BrandSchema = z.strictObject({
 });
 export type Brand = z.infer<typeof BrandSchema>;
 
+export const spliceTypes=["hard_cut","whip_throw","silhouette_flash","rack_focus_cut","slide_push","window_reveal","tile_flash_cut","flash_frame","glitch_cut","dissolve"] as const;
+export const SpliceSchema=z.strictObject({
+  id, to_shot_id:id, to_item_id:id.optional(),start_ms:ms.optional(),end_ms:ms.optional(),
+  type:z.enum(spliceTypes),duration_ms:ms.default(300),
+  straddle_bias:z.union([z.number().min(-1).max(1),z.strictObject({pre_frames:ms,post_frames:ms}),z.string().regex(/^-\d+f\/\+\d+f$/)]).optional(),
+  direction_angle:z.number().default(0),blur_strength:z.number().nonnegative().default(1),
+  speed_curve:z.union([EasingSchema,z.strictObject({out:EasingSchema,in:EasingSchema})]).optional(),
+  flash_color:z.string().optional(),glow_radius:positivePx.default(24),
+  target_track:z.enum(["background","foreground","all"]).default("all"),
+  carry_velocity:z.boolean().default(true),window:z.enum(["slit","diagonal_band","iris","sliding_window"]).default("slit"),
+  blend_space:z.enum(["oklab","linear"]).default("oklab"),
+});
+export type Splice=z.infer<typeof SpliceSchema>;
 export const ProjectSchema = z.strictObject({
   version: z.enum(["0.2", "0.3"]),
   tokens: tokenSchema.default(() => ({ ...defaults })),
   macros: z.array(macroSchema).optional(),
   anchors: z.array(linkSchema).optional(),
+  splices:z.array(SpliceSchema).optional(),
   space: spaceSchema.optional(),
   stage: StageSchema,
   shots: z.array(ShotSchema),
   comps: z.array(CompSchema).default([]),
   sounds: z.array(SoundSchema).default([]),
+  loudness_master: loudnessSchema.optional(),
   markers: z.array(MarkerSchema).default([]),
   brand: BrandSchema.optional(),
   easing_presets: z.record(z.string(), EasingSchema).default({}),

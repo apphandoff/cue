@@ -13,6 +13,7 @@ const builtin: MacroSpec[] = [
     exposed_dials: {
       shot_id: shot, clips: {type:"array"}, cadence_frames:{type:"array",default:[2,3,2,4]},
       start_ms:number(0,0), duration_ms:{type:"number",min:1,required:false}, mask:{type:"object",required:false},
+      reveals:{type:"array",required:false},grade:{type:"object",required:false},
       plane:{type:"string",options:["bg","behind_subject","subject","front","hud"],default:"behind_subject"},
       parent_id:{type:"string",required:false},
     },
@@ -21,6 +22,8 @@ const builtin: MacroSpec[] = [
         {op:"add_video", id:"{{it.id}}", shot_id:"{{shot_id}}", src:"{{it.src}}", start_ms:"{{it.start}}", end_ms:"{{it.end}}", src_in_ms:"{{it.in}}",
           muted:true, plane:"{{plane}}", parent_id:"{{parent_id}}"},
         {when:"mask", op:"set_layer_mask", item_id:"{{it.id}}", mask:"{{mask}}"},
+        {when:"reveals",op:"masks_and_reveals",item_id:"{{it.id}}","$spread":"{{it.reveal}}"},
+        {when:"grade",op:"color_grade_and_looks",item_id:"{{it.id}}","$spread":"{{grade}}"},
       ]},
     ],
   },
@@ -133,12 +136,13 @@ function layout(ctx: OpCtx, name: string, d: Dict) {
     const end = Math.min(s.duration_ms,start + Number(d.duration_ms ?? s.duration_ms));
     const cadence = z.array(z.number().int().positive()).min(1).parse(d.cadence_frames);
     const clips = z.array(z.unknown()).min(1).parse(d.clips).map(clip);
+    const reveals=d.reveals?z.array(z.record(z.string(),z.unknown())).min(1).parse(d.reveals):[];
     const beats = [];
     for (let i=0, frame=0, a=start; a<end; i++) {
       const c = clips[i%clips.length];
       frame += cadence[i%cadence.length];
       const b = Math.min(end,start + Math.round(frame * 1000/fps));
-      beats.push({id:ctx.fresh("beat"),start:a,end:b,src:c.src,in:Math.round(c.start)});
+      beats.push({id:ctx.fresh("beat"),start:a,end:b,src:c.src,in:Math.round(c.start),reveal:reveals[i%reveals.length]});
       c.start += b-a; a=b;
       if (i > 2000) throw new Error("too many flicker cuts");
     }

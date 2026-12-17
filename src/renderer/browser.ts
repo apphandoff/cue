@@ -332,7 +332,20 @@ export async function mediaDims(root: string, project: Project): Promise<Map<str
 export async function baseMedia(r: Renderer, root: string, project: Project): Promise<MediaCtx> {
   await r.files.start();
   const dims = await mediaDims(root, project);
+  const masks=new Map<string,string>();
+  const sources:VideoItem[]=[];
+  for(const s of [...project.shots,...project.comps.flatMap(c=>c.shots)])walkItems(s.items,it=>{
+    if(it.type==="video"&&(it.cutout?.mode==="person"||it.cutout?.mode==="object")&&!it.hidden)sources.push(it);
+  });
+  if(sources.length){
+    const {prepareMatte}=await import("../media/matte.js");
+    for(const item of sources) {
+      const result=await prepareMatte(root,item,project.stage.fps,assetPath(root,item.src));
+      masks.set(item.id,result.matte_src);
+    }
+  }
   return {
+    masks,
     url: (abs) => r.files.url(abs),
     asset: (src) => assetPath(root, src),
     dims: (src) => dims.get(src) ?? { w: 1, h: 1 },

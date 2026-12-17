@@ -275,6 +275,7 @@ defOp({
     const duration = a.duration_ms ?? (media && media.kind === "video" ? Math.round(media.duration_ms) : 3000);
     const id = a.id ?? (a.shot?.id as string | undefined) ?? ctx.fresh("shot");
     const shot = ShotSchema.parse({ items: [], ...(a.shot ?? {}), id, name: a.name ?? a.shot?.name, duration_ms: a.shot?.duration_ms ?? duration, background: a.background ?? a.shot?.background });
+    if(ctx.p.version==="0.3") shot.camera.optics ??= {log_zoom:true,overscan_clamp:false};
     let idx = a.index ?? shots.length;
     if (a.after_shot_id) idx = shots.indexOf(findShot(ctx.p, a.after_shot_id)) + 1;
     if (a.insert_at_ms !== undefined) {
@@ -430,6 +431,26 @@ defOp({
     if (a.width) ctx.p.stage.width = a.width;
     if (a.height) ctx.p.stage.height = a.height;
     if (a.background) ctx.p.stage.background = a.background;
+  },
+});
+
+const resolutions = ["1080x1920","1920x1080","1080x1350","1080x1080"] as const;
+export const resolution=z.union([z.enum(resolutions), z.tuple([dim,dim]), z.strictObject({width:dim,height:dim})]);
+export function canvasSize(value:z.infer<typeof resolution>) {
+  if(typeof value==="string") { const [width,height]=value.split("x").map(Number);return {width,height}; }
+  if(Array.isArray(value)) return {width:value[0],height:value[1]};
+  return value;
+}
+defOp({
+  name:"project_and_export",group:"studio",
+  doc:"Set resolution (preset or custom width and height), frame rate and BT.709 output space. The tool also accepts render, export, space and history actions.",
+  schema:z.strictObject({action:z.literal("canvas").default("canvas"),resolution:resolution.optional(),fps:fpsArg.optional(),background:z.string().optional(),color_space:z.literal("bt709").default("bt709")}),
+  run(ctx,a){
+    if(a.resolution)Object.assign(ctx.p.stage,canvasSize(a.resolution));
+    if(a.fps)ctx.p.stage.fps=a.fps;
+    if(a.background)ctx.p.stage.background=a.background;
+    ctx.p.stage.color_space=a.color_space;
+    for(const shot of ctx.p.shots)ctx.modified.add(shot.id);
   },
 });
 

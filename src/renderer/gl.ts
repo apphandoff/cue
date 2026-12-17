@@ -3,6 +3,10 @@
 // blend modes, backdrops/liquid glass, DoF, motion blur, trails, per-shot post (34 effects incl. a node colour grade),
 // shader backgrounds and transitions. Everything stays in half-float until the final sRGB encode.
 import { BG_FS, CORE, EFFECT_FS, GRADE_FS, VS } from "./shaders.js";
+import { GRADE,GROUND } from "./material-shaders.js";
+import { SPLICE } from "./splice-shader.js";
+import { KEY, CLEAN, HINGE, MATERIAL,PATCH_HOLES } from "./isolation-shaders.js";
+import { STUDIO_FS } from "./studio-shaders.js";
 import { customEffectSource } from "./glsl.js";
 import type { CustomScene, FrameScene, FxScene, PlateScene, ShotScene } from "./types.js";
 
@@ -159,6 +163,7 @@ export class Compositor {
   passProf: Record<string, number> | null = null;
   /** present in studio-range-compensated RGB (set while a full-range hardware encoder consumes the canvas) */
   tvRange = false;
+  dither = 1;
   passT0 = 0;
   run(key: string, src: string, target: Tex | null, u: Record<string, UVal | undefined>, texs: Record<string, Tex | WebGLTexture | { t3: WebGLTexture } | undefined>): void {
     const gl = this.gl;
@@ -277,10 +282,65 @@ export class Compositor {
   }
 
   /** src → effect → (sockets) → new texture. `src` is not released. */
-  private fx(src: Tex, f: FxScene, ctx: { time: number; named: Map<string, Tex>; depth?: Tex; bounds?: [number, number, number, number]; progress?: number }): Tex {
+  private cutout(src:Tex,f:FxScene,named:Map<string,Tex>,acc:Tex|undefined,T:number){
+    const u=Object.fromEntries(Object.entries(f.u!).map(([k,v])=>["u_"+k,v]));
+    const get=(key:string)=>named.get(String(f.p[key]));
+    const raw=this.tex();
+    this.run("cut.key",KEY,raw,u,{u_src:src,u_mask:get("mask"),u_prev:get("prev"),u_next:get("next")});
+    let layer=this.tex();
+    let holes:Tex|null=null;
+    if((u.u_mode===2||u.u_mode===3)&&!u.u_invert){
+      const scale=Math.min(1,320/Math.max(this.W,this.H));
+      for(const axis of [0,1,2,1,2,1]){
+        const next=this.tex(this.W*scale,this.H*scale);
+        this.run("cut.holes",PATCH_HOLES,next,{u_axis:axis},{u_src:holes??raw});
+        this.rel(holes);holes=next;
+      }
+    }
+    this.run("cut.clean",CLEAN,layer,u,{u_src:raw,u_main:src,u_holes:holes??undefined});this.rel(raw);this.rel(holes);
+    const sigma=(u.u_edge as number[])[1];
+    if(sigma>=.3){const blur=this.blur(layer,sigma);this.rel(layer);layer=blur;}
+    if(u.u_line){
+      const rig=this.tex();this.run("cut.pivot",HINGE,rig,u,{u_src:layer,u_inside:get("inside")});
+      this.rel(layer);layer=rig;
+    }
+    const shade=u.u_shade as number[],wrap=u.u_wrap as number[],bloom=u.u_bloom as number[];
+    if(!u.u_style&&!shade[3]&&!wrap[1]&&u.u_opacity===1&&!(u.u_tint as number[])[3])return layer;
+    const shadow=shade[3]?this.blur(layer,shade[2]*.5):null;
+    const light=wrap[1]&&acc?this.blur(acc,wrap[0]*.5):null;
+    const glow=u.u_style===1?this.blur(layer,bloom[0]*.5):null;
+    const result=this.tex();
+    this.run("cut.material",MATERIAL,result,{...u,u_time:T},{u_src:layer,u_shadowMap:shadow??undefined,u_background:light??undefined,u_glowMap:glow??undefined});
+    this.rel(layer);this.rel(shadow);this.rel(light);this.rel(glow);
+    return result;
+  }
+
+  private fx(src: Tex, f: FxScene, ctx: { time: number; named: Map<string, Tex>; acc?:Tex; depth?: Tex; bounds?: [number, number, number, number]; progress?: number }): Tex {
     const u = Object.fromEntries(Object.entries(f.u ?? {}).map(([k, v]) => [`u_${k}`, v]));
     let out: Tex;
     const T = ctx.time;
+    if(f.type==="studioCut")return this.cutout(src,f,ctx.named,ctx.acc,T);
+    if(f.type==="studioGrade"){
+      const c=f.p.curves as Record<string,unknown>|undefined;
+      const curves=c?this.curves({curves:{master:c.master,red:c.r,green:c.g,blue:c.b}}):null;
+      const cube=f.p.lut?this.luts.get(String(f.p.lut)):undefined;
+      if(f.p.lut&&!cube)throw new Error("Grade LUT failed to load");
+      const hal=u.u_hal as number[];
+      let glow:Tex|null=null;
+      if(hal[0]>0){
+        const bright=this.tex(Math.ceil(this.W/2),Math.ceil(this.H/2));
+        this.run("core.bright",CORE.bright,bright,{u_threshold:s2l(hal[2]),u_knee:.15,u_tint:[1,1,1,1]},{u_src:src});
+        glow=this.blur(bright,hal[1]/4);this.rel(bright);
+      }
+      out=this.tex();this.run(f.type,GRADE,out,{...u,u_hasCurves:!!curves,u_lutSize:cube?.size??0},
+        {u_src:src,u_curves:curves??undefined,u_cube:cube?{t3:cube.t}:undefined,u_bleed:glow??undefined});
+      this.rel(glow);return out;
+    }
+    if(Object.hasOwn(STUDIO_FS,f.type)) {
+      out=this.tex();
+      this.run(f.type,STUDIO_FS[f.type],out,{u_time:T,...u},{u_src:src,u_map:f.p.name?ctx.named.get(String(f.p.name)):this.imgTex.get(String(f.p.image))});
+      return out;
+    }
     switch (f.type) {
       case "blur": out = this.blur(src, Number(f.u?.radius ?? f.p.radius ?? 12) * 0.5); break;
       case "directionalBlur": {
@@ -375,7 +435,7 @@ export class Compositor {
     const br = this.tex(Math.ceil(this.W / 2), Math.ceil(this.H / 2));
     this.run("core.bright", CORE.bright, br, { u_threshold: Number(u.threshold ?? 0.8), u_knee: Number(u.knee ?? 0.3), u_tint: tint }, { u_src: src });
     const radius = Number(u.radius ?? 0.5) * (deep ? 1.6 : 1);
-    const base = Math.max(this.W, this.H) * 0.02 * (0.3 + radius * 1.7);
+    const base = f.p.radius_px===undefined?Math.max(this.W, this.H) * 0.02 * (0.3 + radius * 1.7):Number(f.p.radius_px);
     let acc: Tex | null = null;
     const add = (t: Tex, w = 1) => {
       if (!acc) { acc = t; if (w !== 1) { const o = this.tex(t.w, t.h); this.run("core.copy", CORE.copy, o, { u_op: w }, { u_src: t }); this.rel(t); acc = o; } return; }
@@ -525,7 +585,8 @@ export class Compositor {
   // ─────────── shots ───────────
   private background(acc: Tex, s: ShotScene, bgEl: HTMLElement | null, alpha: boolean): void {
     const b = s.bg;
-    if (b.kind === "color") this.run("core.solid", CORE.solid, acc, { u_color: [s2l(b.color[0]) * b.color[3], s2l(b.color[1]) * b.color[3], s2l(b.color[2]) * b.color[3], b.color[3]] }, {});
+    if(b.kind==="studio")this.run("studioGround",GROUND,acc,Object.fromEntries(Object.entries(b.u).map(([k,v])=>["u_"+k,v])),{});
+    else if (b.kind === "color") this.run("core.solid", CORE.solid, acc, { u_color: [s2l(b.color[0]) * b.color[3], s2l(b.color[1]) * b.color[3], s2l(b.color[2]) * b.color[3], b.color[3]] }, {});
     else if (b.kind === "clear") this.clear(acc, alpha ? [0, 0, 0, 0] : [0, 0, 0, 1]);
     else if (b.kind === "noise") this.run("core.noise", CORE.noise, acc, { u_color: [s2l(b.color[0]), s2l(b.color[1]), s2l(b.color[2]), b.color[3]], u_intensity: b.intensity, u_seed: b.seed, u_time: b.time }, {});
     else if (b.kind === "shader") {
@@ -554,7 +615,11 @@ export class Compositor {
     this.background(acc, s, bgEl, alpha);
     const named = new Map<string, Tex>();
     // matte / silhouette plates first (any order dependency)
-    for (const p of s.plates) if (p.kind === "matte" || p.kind === "shape") { const el = els.get(p.key); if (el) named.set(p.key, this.capture(el)); }
+    for (const p of s.plates) if (p.kind === "matte" || p.kind === "shape") { const el = els.get(p.key); if (el) {
+      let mask=this.capture(el);
+      for(const f of p.fx){const n=this.fx(mask,f,{time:s.tc/1000,named});this.rel(mask);mask=n;}
+      named.set(p.key,mask);
+    } }
     const needDepth = s.post.some((f) => f.type === "atmosphere");
     let depth: Tex | null = null;
     if (needDepth) { depth = this.tex(); this.clear(depth, [-3000, 0, 0, 1]); }
@@ -573,6 +638,7 @@ export class Compositor {
         continue;
       }
       let L = this.capture(el, 1);
+      if(p.fx[0]?.type==="studioCut"){const n=this.fx(L,p.fx[0],{time:T,named,acc});this.rel(L);L=n;}
       if (p.mb && p.mb.length > 1) {
         const o = this.tex();
         const mats = p.mb.slice(0, 32).flatMap((m) => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]]);
@@ -602,7 +668,7 @@ export class Compositor {
         if (prev) this.rel(prev);
         const keep = this.copyOf(L); this.trailHist.set(p.key, keep);
       }
-      for (const f of p.fx) { const n = this.fx(L, f, { time: T, named, bounds: b }); this.rel(L); L = n; }
+      for (const f of p.fx) { if(f.type==="studioCut")continue; const n = this.fx(L, f, { time: T, named, acc,bounds: b }); this.rel(L); L = n; }
       if (p.amask) {
         const m = named.get(p.amask.src);
         if (m) { const o = this.tex(); this.run("core.matte", CORE.matte, o, { u_mode: p.amask.inverted ? 1 : 0, u_op: p.amask.opacity }, { u_src: L, u_m: m }); this.rel(L); L = o; }
@@ -643,9 +709,41 @@ export class Compositor {
   /** Render a full frame to the canvas (and keep the float result in `last`). */
   render(scene: FrameScene, els: Map<string, HTMLElement>, bgEls: Map<string, HTMLElement>, bounds: Map<string, [number, number, number, number]>): void {
     this.customs = scene.customs;
-    const frameMs = 1000 / 30;
+    const frameMs = 1000 / (scene.fps??30);
     let frame: Tex | null = null;
-    for (const s of scene.shots) {
+    if(scene.splice){
+      const {kind,track,after,u}=scene.splice;
+      const renderPart=(i:number,part:string)=>{
+        const s=scene.shots[i];
+        const clear=part==="foreground"||part==="subject";
+        const selected=part==="all"?s:{...s,
+          bg:clear?{kind:"clear" as const}:s.bg,
+          bgPost:clear?undefined:s.bgPost,
+          plates:s.plates.filter(p=>!p.composite||(part==="subject"?p.subject:p.track===part)),
+          post:part==="subject"?[]:s.post};
+        return this.renderShot(selected,els,bgEls.get(s.key)??null,clear||scene.alpha,frameMs,bounds);
+      };
+      const one=["whip_throw","glitch_cut","flash_frame","rack_focus_cut","hard_cut"].includes(kind);
+      const a=one&&after?null:renderPart(0,track);
+      const b=one&&!after?null:renderPart(1,kind==="silhouette_flash"?"subject":track);
+      if(kind==="rack_focus_cut")frame=this.blur((a??b)!,Number(u.energy)*Number(u.blur)*12);
+      else {
+        const light=kind==="silhouette_flash"&&b?this.blur(b,Number(u.glow)*.5):null;
+        frame=this.tex();
+        this.run("studio.splice",SPLICE,frame,Object.fromEntries(Object.entries(u).map(([k,v])=>["u_"+k,v])),
+          {u_src:a??undefined,u_inc:b??undefined,u_light:light??undefined});
+        this.rel(light);
+      }
+      this.rel(a);this.rel(b);
+      if(track!=="all"){
+        const held=renderPart(after?1:0,track==="foreground"?"background":"foreground");
+        const result=this.tex();
+        this.run("core.composite",CORE.composite,result,{u_mode:0,u_op:1},
+          track==="background"?{u_src:held,u_dst:frame}:{u_src:frame,u_dst:held});
+        this.rel(frame);this.rel(held);frame=result;
+      }
+    }
+    for (const s of scene.splice?[]:scene.shots) {
       let sa = this.renderShot(s, els, bgEls.get(s.key) ?? null, scene.alpha, frameMs, bounds);
       if (!s.tr && scene.shots.length === 1) { frame = sa; break; }
       const tr = s.tr ?? { opacity: 1, tx: 0, ty: 0, scale: 1, blur: 0 };
@@ -664,7 +762,8 @@ export class Compositor {
       this.run("core.overlay", CORE.overlay, o, { u_color: [s2l(c[0]), s2l(c[1]), s2l(c[2]), scene.overlay.opacity] }, { u_src: frame });
       this.rel(frame); frame = o;
     }
-    this.run("core.present", CORE.present, null, { u_alpha: scene.alpha ? 1 : 0, u_tv: this.tvRange ? 1 : 0 }, { u_src: frame });
+    this.dither=scene.shots[scene.splice?.after?1:0]?.dither??.75;
+    this.run("core.present", CORE.present, null, { u_dither:this.dither,u_alpha: scene.alpha ? 1 : 0, u_tv: this.tvRange ? 1 : 0 }, { u_src: frame });
     if (this.last) this.rel(this.last);
     this.last = frame;
     // drop trail history of plates that are gone
@@ -677,7 +776,7 @@ export class Compositor {
     const gl = this.gl;
     if (!this.last) throw new Error("no frame");
     const enc = this.tex();
-    this.run("core.encode", CORE.encode, enc, { u_alpha: alpha ? 1 : 0 }, { u_src: this.last });
+    this.run("core.encode", CORE.encode, enc, { u_dither:0,u_alpha: alpha ? 1 : 0 }, { u_src: this.last });
     gl.bindFramebuffer(gl.FRAMEBUFFER, enc.fb);
     const f = new Float32Array(this.W * this.H * 4);
     gl.readPixels(0, 0, this.W, this.H, gl.RGBA, gl.FLOAT, f);
@@ -691,7 +790,7 @@ export class Compositor {
   read8(): Uint8Array {
     const gl = this.gl;
     const enc = this.tex();
-    this.run("core.encode", CORE.encode, enc, { u_alpha: 1 }, { u_src: this.last! });
+    this.run("core.encode", CORE.encode, enc, { u_dither:this.dither,u_alpha: 1 }, { u_src: this.last! });
     gl.bindFramebuffer(gl.FRAMEBUFFER, enc.fb);
     const f = new Float32Array(this.W * this.H * 4);
     gl.readPixels(0, 0, this.W, this.H, gl.RGBA, gl.FLOAT, f);
@@ -717,13 +816,22 @@ export class Compositor {
       this.rt8 = { tex, fb };
       this.buf8 = new Uint8Array(this.W * this.H * 4);
     }
-    this.run("core.encode", CORE.encode, { t: this.rt8.tex, fb: this.rt8.fb, w: this.W, h: this.H, key: "rt8" }, { u_alpha: 0, u_dither: 1 }, { u_src: this.last });
+    this.run("core.encode", CORE.encode, { t: this.rt8.tex, fb: this.rt8.fb, w: this.W, h: this.H, key: "rt8" }, { u_alpha: 0, u_dither:this.dither }, { u_src: this.last });
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.rt8.fb);
     gl.readPixels(0, 0, this.W, this.H, gl.RGBA, gl.UNSIGNED_BYTE, this.buf8!);
     return this.buf8!;
   }
 
-  setImage(key: string, img: HTMLImageElement): void { void key; void img; void this.imgTex; }
+  async loadImage(key:string){
+    if(this.imgTex.has(key))return;
+    const img=new Image();img.src=key;await img.decode();
+    const gl=this.gl,t=gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D,t);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,img);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+    this.imgTex.set(key,t);
+  }
 }
 
 function pad(a: number[], n: number): number[] { const o = a.slice(0, n); while (o.length < n) o.push(0); return o; }

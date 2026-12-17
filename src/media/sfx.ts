@@ -297,6 +297,63 @@ const LIBRARY: Entry[] = [
   { name: "paper_swipe", category: "foley", tags: ["paper", "page", "slide", "swipe"], make: () => paper(0.5, 92) },
 ];
 
+export const studioSfx = ["camera_shutter","whoosh","pop","tick","crack","boom","glitch","riser","shimmer"] as const;
+export type StudioSfx = typeof studioSfx[number];
+
+// Each hit has a reproducible variation. The shutter is a spring-loaded curtain
+// and mirror return, while the crack is a tight packet of irregular fractures.
+function synthHit(name:StudioSfx, seed:number):Buf {
+  const r=rng(seed^0x56a9fc21);
+  const detune=2**(r()*.095);
+  switch(name) {
+    case "whoosh": return whoosh(.52+.055*r(),410*detune,4700*detune,1.18,seed+19,.87);
+    case "pop": return pop(.29,1040*detune,284*detune,seed+27);
+    case "tick": return click(.11,3560*detune,seed+13,125);
+    case "boom": return impact(1.56,164*detune,45*detune,.24,seed+43,.37);
+    case "riser": return riser(1.37,seed+37,true);
+    case "shimmer": {
+      const b=make(1.63);
+      for(let n=0;n<10;n++) bell(b,.021*n+.008*Math.abs(r()),detune*880*2**([0,7,12,16,19,24][n%6]/12),.3/(1+n*.14),4+.8*r(),r()*.85);
+      reverb(b.L,b.R,.75,.29);
+      return master(b,-3);
+    }
+    case "glitch": {
+      const b=make(.36),bp=new Biquad("bp",.75).set(2400*detune);
+      let next=0,word=0,skip=0;
+      for(let i=0;i<b.L.length;i++) {
+        if(i>=next) {next+=Math.round(SR*(.021+.016*r()));skip=Math.round(5+4*r());}
+        if(i%skip===0) word=Math.round(7*r())/7;
+        const v=bp.run(word)*(next-i>99?1:.07)*Math.exp(-i*9/SR);
+        b.L[i]=v;b.R[i]=i>87?.83*b.L[i-87]:0;
+      }
+      return master(b,-3);
+    }
+    case "camera_shutter":
+    case "crack": {
+      const shutter=name==="camera_shutter", b=make(shutter?.39:.28);
+      const events=shutter?[0,.005,.018,.068+.004*r(),.081,.123]:[0,.002,.004,.006,.011,.018,.025,.04];
+      events.forEach((at,j)=>{
+        const f=(shutter?[1130,3850,630,2540,916,680][j]:2700+2200*r())*detune;
+        const bp=new Biquad("bp",shutter?1.5:.65).set(f);
+        const offset=Math.floor(at*SR),pan=r()*.18;
+        for(let i=offset;i<b.L.length;i++) {
+          const t=(i-offset)/SR;
+          const v=(bp.run(r())+.17*Math.sin(2*Math.PI*f*.45*t))*Math.exp(-t*(shutter?108:226))*(shutter?[.74,.58,1,.91,.55,.24][j]:Math.exp(-.31*j));
+          b.L[i]+=v*(1-pan);b.R[i]+=v*(1+pan);
+        }
+      });
+      reverb(b.L,b.R,.24,.12);
+      return master(b,-2);
+    }
+  }
+}
+
+export function studioHit(root:string,name:StudioSfx,seed:number) {
+  const file=path.join(ensureDir(cueDir(root,"sfx","studio")),`${name}-${seed}.wav`);
+  if(!fs.existsSync(file)) writeWav(file,synthHit(name,seed));
+  return path.relative(root,file).replaceAll("\\","/");
+}
+
 export function sfxDir(root: string) { return cueDir(root, "sfx"); }
 
 /** Render (once) and return every library sound as { src (project-relative), name, category, tags, duration_ms }. */

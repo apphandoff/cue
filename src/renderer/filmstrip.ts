@@ -57,7 +57,7 @@ function labelSvg(w: number, h: number, label: string, sub?: string): Buffer {
 
 /** Stitch tiles (PNG buffers) into a 3-column grid with time labels. */
 export async function contactSheet(tiles: Array<{ png: Buffer; label: string; sub?: string }>, stage: { width: number; height: number }, out: string): Promise<{ path: string; width: number; height: number }> {
-  const cols = 3, rows = Math.ceil(tiles.length / cols);
+  const cols = tiles.length===4?2:Math.min(8,Math.max(3,Math.ceil(Math.sqrt(tiles.length)))), rows = Math.ceil(tiles.length / cols);
   const tileW = stage.width >= stage.height ? 640 : 360;
   const tileH = Math.round((tileW * stage.height) / stage.width);
   // Keep time and shot labels outside the image. Corner detail is part of the review.
@@ -89,7 +89,7 @@ export function evenTimes(start: number, end: number, count: number): number[] {
  */
 export async function renderFilmstrip(root: string, project: Project, args: { shot_id?: string; start_ms?: number; end_ms?: number; count?: number; output_path?: string }) {
   const count = args.count ?? 6;
-  if (count !== 6 && count !== 9) throw new Error("count must be 6 or 9");
+  if (!Number.isInteger(count)||count<2||count>144) throw new Error("count must be between 2 and 144");
   const tiles: Array<{ png: Buffer; label: string; sub?: string }> = [];
   const warnings: LintWarning[] = [];
   let times: number[];

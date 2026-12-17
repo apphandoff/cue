@@ -8,6 +8,7 @@ import type {
   Binding, CameraMove, Easing, Item, Knot, Move, Project, Shot, Sound, Spring, Transition, VideoItem, Piece,
 } from "./schema.js";
 import { SHAKE_VARIANTS, walkItems } from "./schema.js";
+import { coverCamera } from "./optics.js";
 
 export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -30,6 +31,14 @@ export const EASING_BEZIERS: Record<string, [number, number, number, number]> = 
 };
 
 const FN_EASINGS: Record<string, (p: number) => number> = {
+  // Critically damped unit step, normalized at the requested landing time.
+  settle: p => (1-(1+8.8*p)*Math.exp(-8.8*p))/(1-9.8*Math.exp(-8.8)),
+  monotone_spline: p => p*p*(3-2*p),
+  quint_in: p => p**5,
+  expo_out: p => (1-2**(-10*p))/(1-2**-10),
+  ease_in: p => ease("ease-in",p),
+  ease_out: p => ease("ease-out",p),
+  ease_in_out: p => ease("ease-in-out",p),
   hold: (p) => (p < 1 ? 0 : 1),
   smooth: (p) => p * p * p * (p * (p * 6 - 15) + 10),
   "expo-in": (p) => (p <= 0 ? 0 : 2 ** (10 * p - 10)),
@@ -165,6 +174,7 @@ export function ease(e: Easing, p: number, durMs = 1000, presets: Record<string,
     return cubicBezier(b[0], b[1], b[2], b[3], c);
   }
   if (Array.isArray(e)) return cubicBezier(e[0], e[1], e[2], e[3], c);
+  if ("custom_bezier" in e) return cubicBezier(...e.custom_bezier,c);
   if ("knots" in e) return knotEase(e.knots, c);
   if ("spring" in e) return springEase(e.spring, c, durMs);
   if ("preset" in e) {
@@ -561,6 +571,8 @@ export function shakeOffset(variant: string, amount: number, speed: number, tMs:
 
 /** Multi-channel camera at shot-local t: rest → cuts → per-channel moves → auto camera → bindings → shake. */
 export function cameraAt(shot: Shot, t: number, stage: { width: number; height: number; fps?: number }, ctx: EvalCtx = {}): CameraPose {
+  const optics=shot.camera?.optics;
+  const zoomMix=(a:number,b:number,k:number)=>optics?.log_zoom ? Math.exp(lerp(Math.log(a),Math.log(b),k)) : lerp(a,b,k);
   const rest = shot.camera?.rest ?? {};
   const restRec = rest as Record<string, number | undefined>;
   const cur: Record<Ch, number> = { ...CAM_DEFAULT };
@@ -604,7 +616,7 @@ export function cameraAt(shot: Shot, t: number, stage: { width: number; height: 
       const al = alignXY(b.align, b.end);
       if (al) to = ch === "x" ? al.x : al.y;
       if (t >= b.end) { v = to; continue; }
-      v = lerp(from, to, ease(b.ease, (t - b.start) / (b.end - b.start), b.end - b.start, ctx.presets));
+      v = (ch==="zoom" ? zoomMix : lerp)(from, to, ease(b.ease, (t - b.start) / (b.end - b.start), b.end - b.start, ctx.presets));
       break;
     }
     cur[ch] = v;
@@ -618,10 +630,28 @@ export function cameraAt(shot: Shot, t: number, stage: { width: number; height: 
     for (const p of auto.points) {
       if (p.t > t) break;
       const k = ease(ez, (t - p.t) / tr, tr);
-      val = { zoom: lerp(prev.zoom, p.zoom, k), x: lerp(prev.x, p.x, k), y: lerp(prev.y, p.y, k) };
+      val = { zoom: zoomMix(prev.zoom, p.zoom, k), x: lerp(prev.x, p.x, k), y: lerp(prev.y, p.y, k) };
       prev = { zoom: p.zoom, x: p.x, y: p.y };
     }
     cur.zoom *= val.zoom; cur.x += val.x; cur.y += val.y;
+  }
+  if (optics) {
+    const journey=optics.spline_journey, drift=optics.continuous_drift, wiggle=optics.handheld_wiggle;
+    if (journey) {
+      const interp=(key:"pan_x"|"pan_y"|"rotation_deg"|"zoom")=>monotoneCubic(journey.map(pt=>({t:pt.t,v:key==="zoom"?Math.log(pt.zoom):pt[key]??0})),t);
+      cur.x+=interp("pan_x");cur.y+=interp("pan_y");
+      cur.zoom*=Math.exp(interp("zoom"));cur.roll_deg+=interp("rotation_deg");
+    }
+    const push=(a:number,d:number)=>{cur.x+=d*Math.cos(a*Math.PI/180);cur.y+=d*Math.sin(a*Math.PI/180);};
+    if(drift)push(drift.direction,drift.speed*t/1000);
+    if(wiggle){
+      const x=t*wiggle.frequency_hz/1000+wiggle.seed*79.123;
+      cur.x+=wiggle.amplitude_px*noise1(x);cur.y+=wiggle.amplitude_px*noise1(x+30.72);
+    }
+    for (const impact of optics.impact_shake??[]) if(t>=impact.at_ms) {
+      const dt=t-impact.at_ms;
+      push(impact.direction,impact.intensity_px*Math.cos(dt*0.055)*Math.exp(-4*dt/impact.decay_ms));
+    }
   }
   // bindings on camera:<channel>
   for (const b of shot.bindings ?? []) {
@@ -639,12 +669,14 @@ export function cameraAt(shot: Shot, t: number, stage: { width: number; height: 
   if (mode === "zoom") { distance = p0; zoomMul = p0 / dist; }
   else if (mode === "dollyzoom") { perspective = dist; fov = (2 * Math.atan(stage.height / 2 / dist) * 180) / Math.PI; }
   const whoosh = speedCutWhoosh(shot, t);
-  return {
+  const pose:CameraPose = {
     x: cur.x + sh.x, y: cur.y + sh.y, zoom: Math.max(0.01, cur.zoom * zoomMul * (1 + sh.zoom) * (1 + whoosh * 0.12)), dolly: cur.dolly,
     roll_deg: cur.roll_deg + sh.roll_deg, orbit_x_deg: cur.orbit_x_deg, orbit_y_deg: clamp(cur.orbit_y_deg, -85, 85),
     pan_deg: cur.pan_deg, tilt_deg: clamp(cur.tilt_deg, -85, 85), shake: cur.shake, fov_deg: fov, mode,
     shake_variant: shakeVariant, shake_speed: shakeSpeed, shake_offset: sh, perspective, distance, whoosh,
   };
+  if(optics?.overscan_clamp)coverCamera(pose,stage.width,stage.height);
+  return pose;
 }
 
 // ───────────────────────────── Speed cuts & time remap ─────────────────────────────
@@ -842,6 +874,7 @@ export function collectIds(p: Project): Set<string> {
   }
   for (const s of p.sounds) { ids.add(s.id); for (const m of s.moves ?? []) ids.add(m.id); }
   for (const m of p.markers) ids.add(m.id);
+  for (const tr of p.splices??[]) ids.add(tr.id);
   for (const c of p.components) ids.add(c.id);
   return ids;
 }

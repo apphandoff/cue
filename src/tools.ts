@@ -19,6 +19,8 @@ import { extractMatte } from "./media/matte.js";
 import { collectAudio, measureLoudness, mixAudio, spectrogramPng, waveformPng } from "./media/audio.js";
 import { sourceToTimeline } from "./ops/av.js";
 import { listBlueprintSlugs, makeOracle, readBlueprintFile } from "./oracle.js";
+import {resolution,canvasSize} from "./ops/timeline.js";
+import {exportSlices,sliceInput} from "./media/slices.js";
 import { CODECS, exportMp4, exportVideo } from "./media/export.js";
 import { measureFrame, type LintWarning } from "./renderer/measure.js";
 import { renderFilmstrip } from "./renderer/filmstrip.js";
@@ -130,7 +132,24 @@ function opTool(opName: string, description?: string) {
 
 // ───────────────────────────── tools ─────────────────────────────
 
+export const studioFamilies = ["cut_clips","cut_out","text_and_captions","transitions","camera_and_motion","masks_and_reveals","in_out_animations",
+  "backgrounds_and_scrims","color_grade_and_looks","effects_and_surfaces","cards_shapes_and_graphics","audio_and_sfx","project_and_export"];
+const projectActions=["render_still","render_filmstrip","render_range","render_ab","export_video","export_slices","undo","redo","save_space","clone_space","bind_slots"];
+function studioTool(name:string) {
+  const op=OPS.get(name)!;
+  return def({name,description:op.doc,input:z.looseObject({project:projectArg,dry_run:z.boolean().optional()}),
+    async run({project,dry_run,...args}) {
+      if(name==="project_and_export"&&projectActions.includes(String(args.action))){
+        const {action,...rest}=args;
+        if(dry_run!==undefined)throw new Error("dry_run is restricted to canvas edits");
+        return callTool(String(action),{...rest,...(project&&action!=="clone_space"?{project}:{})});
+      }
+      const r = await runEdit(projectRoot(project),[{...args,op:name}],{dry_run,measure:false,label:name});
+      return {...r,result:r.results?.[0]};
+    }});
+}
 export const TOOLS: ToolDef[] = [
+  ...studioFamilies.map(studioTool),
   def({name:"get_tool_schema",description:"Fetch the full JSON Schema for a tool or edit operation.",
     input:z.strictObject({name:z.string(),kind:z.enum(["tool","op"]).optional()}),
     async run(a) {return describeTool(a.name,a.kind);} }),
@@ -166,14 +185,16 @@ export const TOOLS: ToolDef[] = [
     input: z.strictObject({
       width: z.number().int().positive().optional(), height: z.number().int().positive().optional(),
       fps: z.union([z.literal(24), z.literal(25), z.literal(30), z.literal(50), z.literal(60)]).optional(), background: z.string().optional(),
+      resolution:resolution.optional(),color_space:z.literal("bt709").optional(),
       path: z.string().optional(), overwrite: z.boolean().optional(),
     }),
     async run(a) {
+      if(a.resolution){if(a.width||a.height)throw new Error("supply resolution or width and height");Object.assign(a,canvasSize(a.resolution));}
       const root = projectRoot(a.path);
       ensureDir(root);
       if (fs.existsSync(projectFile(root)) && !a.overwrite) throw new Error(`project.json already exists at ${root} (pass overwrite: true to replace it; the old one is snapshotted)`);
       if (fs.existsSync(projectFile(root))) snapshot(root, "project_init");
-      const project = ProjectSchema.parse({ version: "0.3", stage: { width: a.width ?? 1080, height: a.height ?? 1920, fps: a.fps ?? 30, background: a.background ?? "#0B0D12" }, shots: [] });
+      const project = ProjectSchema.parse({ version: "0.3", stage: { color_space:a.color_space??"bt709", width: a.width ?? 1080, height: a.height ?? 1920, fps: a.fps ?? 30, background: a.background ?? "#0B0D12" }, shots: [] });
       ensureDir(path.join(root, "assets"));
       ensureDir(cueDir(root, "history"));
       writeProject(root, project);
@@ -387,8 +408,8 @@ export const TOOLS: ToolDef[] = [
 
   def({
     name: "render_filmstrip",
-    description: "Render count (4, 6 or 9, default 6) evenly spaced frames across start_ms..end_ms, label each tile with its time, and stitch a contact sheet PNG. Omit shot_id to sample the whole movie (global ms, transitions included).",
-    input: z.strictObject({ shot_id: z.string().optional(), start_ms: msArg.optional(), end_ms: msArg.optional(), count: z.union([z.literal(4), z.literal(6), z.literal(9)]).optional(), output_path: z.string().optional(), project: projectArg }),
+    description: "Render 2 to 144 evenly spaced frames with time and shot labels. Omit shot_id for global time and transitions.",
+    input: z.strictObject({ shot_id: z.string().optional(), start_ms: msArg.optional(), end_ms: msArg.optional(), count: z.number().int().min(2).max(144).optional(), output_path: z.string().optional(), project: projectArg }),
     long_running: true,
     async run(a) {
       const root = projectRoot(a.project);
@@ -420,11 +441,18 @@ export const TOOLS: ToolDef[] = [
     },
   }),
 
+  def({name:"export_slices",description:"Split a panoramic stage into seamless PNG stills or full MP4 panels with shared audio.",input:sliceInput,long_running:true,
+    async run(a){const root=projectRoot(a.project);return exportSlices(root,readProject(root),a);}}),
+  def({name:"render_range",description:"Render a frame-aligned [start_ms,end_ms) draft MP4 on the global clock.",
+    input:z.strictObject({project:projectArg,start_ms:msArg,end_ms:msArg,output_path:z.string().optional(),workers:z.number().int().min(1).max(8).optional()}),long_running:true,
+    async run(a){const root=projectRoot(a.project);return exportVideo(root,readProject(root),{...a,output_path:a.output_path??cueDir(root,"renders",`range-${a.start_ms}-${a.end_ms}.mp4`),codec:"h264",quality:"draft"});}}),
   def({
     name: "export_video",
     aliases: ["export_mp4"],
-    description: "Render the full deterministic video on a parallel pool of GPU stage workers with the mastered audio mix (-14 LUFS), then verify with ffprobe (resolution, fps, duration, codec, pix_fmt, loudness). codec: mp4 (H.264) | prores-422-hq | prores-4444 (alpha) | dnxhr-hqx | hevc-10bit | h264-10bit | vp9-10bit. Returns { path, codec, width, height, fps, duration_ms, has_audio, size_bytes, workers, render_fps, verify }.",
-    input: z.strictObject({ output_path: z.string(), quality: z.enum(["draft", "final"]).optional(), codec: z.enum(CODECS).optional(), workers: z.number().int().min(1).max(8).optional(), normalize_audio: z.boolean().optional(), project: projectArg }),
+    description: "Render the full deterministic video on a parallel pool of GPU stage workers with the mastered audio mix (-14 LUFS), then verify with ffprobe (resolution, fps, duration, codec, pix_fmt, loudness). codec: h264 / mp4 | h265 | prores | alpha_webm | prores-422-hq | prores-4444 (alpha) | dnxhr-hqx | hevc-10bit | h264-10bit | vp9-10bit. Returns { path, codec, width, height, fps, duration_ms, has_audio, size_bytes, workers, render_fps, verify }.",
+    input: z.strictObject({ output_path: z.string(), quality: z.enum(["draft", "final"]).optional(), codec: z.enum(CODECS).optional(),
+      crf:z.number().int().min(0).max(51).optional(),hardware_accel:z.boolean().optional(),faststart:z.boolean().optional(),
+      audio_bitrate:z.string().regex(/^[1-9][0-9]{1,5}k?$/).optional(),workers: z.number().int().min(1).max(8).optional(), normalize_audio: z.boolean().optional(), project: projectArg }),
     long_running: true,
     async run(a) {
       const root = projectRoot(a.project);
@@ -532,7 +560,17 @@ export function describeTool(name:string,kind?:"tool"|"op") {
   const tool = kind==="op" ? undefined : findTool(name);
   const op = !tool && kind!=="tool" ? OPS.get(name) : undefined;
   if (!tool && !op) throw new Error("unknown tool or operation " + name);
-  const input_schema = jsonInput(tool?.input ?? op!.schema);
+  const input_schema = jsonInput(studioFamilies.includes(name) ? OPS.get(name)!.schema : tool?.input ?? op!.schema);
+  if (tool && studioFamilies.includes(name)) {
+    for (const node of (input_schema.oneOf ?? input_schema.anyOf ?? [input_schema]) as {properties:Record<string,unknown>}[])
+      Object.assign(node.properties,{project:{type:"string"},dry_run:{type:"boolean"}});
+  }
+  if(tool&&name==="project_and_export"){
+    return {name,kind:"tool",description:tool.description,input_schema:{oneOf:[input_schema,...projectActions.map(action=>{
+      const schema=jsonInput(findTool(action)!.input);
+      return {...schema,properties:{...schema.properties as object,action:{const:action}},required:[...((schema.required??[]) as string[]),"action"]};
+    })]}};
+  }
   if (op && /^add_(video|text|frame|image|path|captions|item|shape|sound|animation|camera_move|move)$/.test(name)) {
     const extra = jsonInput(z.object(/sound|animation|move/.test(name) ? anchorFields : {...anchorFields,...stackFields}));
     Object.assign(input_schema.properties as object,extra.properties);

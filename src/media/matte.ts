@@ -131,6 +131,56 @@ class LocalPortrait implements MatteBackend {
   }
 }
 
+// Box-seeded object segmentation: contrast the quantized color density of the
+// central patch with an exterior ring. Use geodesic refinement for the uncertain
+// band. This needs no general-purpose object detector or network service.
+export class LocalObject implements MatteBackend {
+  readonly name="object";
+  readonly id:string;
+  constructor(readonly box:[number,number,number,number]=[.03,.03,.94,.94]){
+    this.id="box-geodesic-v1:"+box.join(",");
+    if(box[2]<=0||box[3]<=0||box[0]+box[2]>1||box[1]+box[3]>1)throw new Error("object_box uses normalized x,y,width,height");
+  }
+  async segment(rgb:Uint8Array,w:number,h:number){
+    const [x,y,bw,bh]=this.box;
+    const fg=new Float32Array(4096),bg=new Float32Array(4096);
+    const radius=new Float32Array(w*h),key=new Uint16Array(w*h);
+    let nf=0,nb=0;
+    for(let i=0;i<w*h;i++){
+      const u=((i%w+.5)/w-x)/bw,v=((Math.floor(i/w)+.5)/h-y)/bh;
+      const r=radius[i]=Math.max(Math.abs(u-.5),Math.abs(v-.5))*2;
+      const k=key[i]=(rgb[i*3]>>4)*256+(rgb[i*3+1]>>4)*16+(rgb[i*3+2]>>4);
+      if(r<.56){fg[k]++;nf++;}
+      if(r>.91&&r<1.36){bg[k]++;nb++;}
+    }
+    const prob=new Float32Array(w*h);
+    for(let i=0;i<w*h;i++){
+      const r=radius[i],k=key[i],inside=(fg[k]+.4)/(nf+1),outside=(bg[k]+.4)/(nb+1);
+      prob[i]=r>=1?0:Math.min(1,inside/(inside+3*outside)*1.18+Math.max(0,.10-r*.16));
+    }
+    return refineEdges(prob,rgb,w,h);
+  }
+}
+
+const prepared=new Map<string,{stamp:string;result:MatteResult}>();
+export async function prepareMatte(root:string,item:VideoItem,fps:number,file:string) {
+  const c=item.cutout!;
+  const [start_ms,end_ms]=c.time_range?.map(t=>Math.round(t*1000))??[];
+  const backend=c.mode==="object"?new LocalObject(c.object_box):new LocalPortrait();
+  const opts={fps,start_ms,end_ms,temporal_smooth:c.temporal_smooth,erode_px:0,feather_px:0};
+  const stat=fs.statSync(file);
+  const key=JSON.stringify([root,file,stat.size,stat.mtimeMs,opts,backend.id,item.pieces,item.end_ms-item.start_ms]);
+  const prev=prepared.get(key);
+  if(prev){
+    const st=fs.statSync(path.join(root,prev.result.matte_src),{throwIfNoEntry:false});
+    if(st&&prev.stamp===st.size+":"+st.mtimeMs)return {...prev.result,cached:true};
+  }
+  const result=await extractMatte(root,file,opts,item,backend);
+  const st=fs.statSync(path.join(root,result.matte_src));
+  prepared.set(key,{stamp:st.size+":"+st.mtimeMs,result});
+  return result;
+}
+
 export interface MatteOptions {
   start_ms?: number;
   end_ms?: number;
@@ -212,7 +262,7 @@ export class MatteFilter {
   }
 }
 
-interface Span { start: number; frames: number; speed: number; reversed: boolean }
+interface Span { start: number; frames: number; speed: number; reversed: boolean; targets?: number[] }
 
 /** Explicit in/out values are source times. With no overrides, follow the visible edit, including cuts and holds. */
 function spansFor(opts: MatteOptions, duration: number, item?: VideoItem): { spans: Span[]; duration_ms: number } {
@@ -239,6 +289,20 @@ function spansFor(opts: MatteOptions, duration: number, item?: VideoItem): { spa
     spans.push({ start: Math.max(0, source), frames: stop - cursor, speed, reversed });
     cursor = stop;
   }
+  if(item.pieces.some(p=>p.ramp)){
+    const merged:Span[]=[];
+    for(const s of spans){
+      const times=Array.from({length:s.frames},(_,i)=>s.start+i*dt*s.speed);
+      const prev=merged.at(-1);
+      if(prev?.targets && prev.reversed===s.reversed &&
+        (s.reversed ? times.at(-1)!<=prev.targets[0]&&times.at(-1)!>prev.targets[0]-dt*17 :
+          times[0]>=prev.targets.at(-1)!&&times[0]<prev.targets.at(-1)!+dt*17)){
+        if(s.reversed)prev.targets.unshift(...times);else prev.targets.push(...times);
+        prev.frames+=s.frames;prev.start=prev.targets[0];
+      }else merged.push({...s,targets:times});
+    }
+    return {spans:merged,duration_ms};
+  }
   return { spans, duration_ms };
 }
 
@@ -262,12 +326,12 @@ function ffmpeg(args: string[]) {
 }
 
 async function* decode(file: string, info: MediaInfo, span: Span, fps: number, w: number, h: number): AsyncGenerator<Buffer> {
-  const target = (i: number) => nativeFrame(info, span.start + i * 1000 * span.speed / fps);
+  const target = (i: number) => nativeFrame(info, span.targets?.[i] ?? span.start + i * 1000 * span.speed / fps);
   const first = target(0), last = target(span.frames - 1);
   // FFmpeg buffers a reversed span. Split on the source frame count, even at high speeds.
   if (span.reversed && last - first >= 60) {
     const half = Math.floor(span.frames / 2);
-    yield* decode(file, info, { ...span, start: span.start + half * 1000 * span.speed / fps, frames: span.frames - half }, fps, w, h);
+    yield* decode(file, info, { ...span, targets:span.targets?.slice(half), start: span.start + half * 1000 * span.speed / fps, frames: span.frames - half }, fps, w, h);
     yield* decode(file, info, { ...span, frames: half }, fps, w, h);
     return;
   }
@@ -343,7 +407,7 @@ export async function extractMatte(root: string, file: string, opts: MatteOption
   const { spans, duration_ms } = spansFor(opts, info.video_duration_ms ?? info.duration_ms, item);
   const { fps, erode_px, feather_px, temporal_smooth } = opts;
   const frames = spans.reduce((n, s) => n + s.frames, 0);
-  const hash = createHash("sha1").update(JSON.stringify([5, backend.id, contentHash(file), spans, duration_ms, fps, erode_px, feather_px, temporal_smooth])).digest("hex");
+  const hash = createHash("sha256").update(JSON.stringify([5, backend.id, contentHash(file), spans, duration_ms, fps, erode_px, feather_px, temporal_smooth])).digest("hex");
   const matte_src = `.cue/cache/mattes/${hash}.mp4`;
   const result = { matte_src, width, height, fps, frames, duration_ms, backend: backend.name, cached: true };
   const dest = path.join(ensureDir(cueDir(root, "cache", "mattes")), hash + ".mp4");

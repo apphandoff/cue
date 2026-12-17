@@ -203,7 +203,10 @@ function scopeSvg(markup: string): string {
   });
 }
 
+import { renderInk,inkMetrics } from "./ink.js";
+const inkQueue=new Map<HTMLCanvasElement,NonNullable<NodeScene["ink"]>>();
 function patchNode(el: El, n: NodeScene): void {
+  if(n.ink)inkQueue.set(el as HTMLCanvasElement,n.ink);
   if (n.cls !== undefined && el.className !== n.cls) el.className = n.cls;
   patchStyle(el, n.st);
   patchAttrs(el, n.at);
@@ -272,6 +275,8 @@ async function loadFonts(scene: FrameScene): Promise<void> {
 
 async function loadLuts(scene: FrameScene): Promise<void> {
   for (const [k, url] of Object.entries(scene.luts)) await comp!.loadLut(k, url);
+  for(const s of scene.shots)for(const f of [...s.post,...s.plates.flatMap(p=>p.fx)])
+    if(f.type==="studioTexture"&&f.p.image)await comp!.loadImage(String(f.p.image));
 }
 
 const raf = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
@@ -292,6 +297,7 @@ function painted(): Promise<void> {
 async function layout(scene: FrameScene): Promise<{ els: Map<string, HTMLElement>; bgEls: Map<string, HTMLElement>; bounds: Map<string, [number, number, number, number]> }> {
   pending = [];
   await loadFonts(scene);
+  inkQueue.clear();
   const used = new Set<string>();
   const els = new Map<string, HTMLElement>(), bgEls = new Map<string, HTMLElement>();
   for (const s of scene.shots) {
@@ -319,6 +325,7 @@ async function layout(scene: FrameScene): Promise<{ els: Map<string, HTMLElement
   for (const [k, p] of plates) if (!used.has(k)) { p.remove(); plates.delete(k); }
   if (pending.length) await Promise.all(pending);
   await document.fonts.ready;
+  await renderInk(inkQueue);
   applyLineKinetics(canvas, scene);
   const bounds = new Map<string, [number, number, number, number]>();
   for (const s of scene.shots) for (const pl of s.plates) {
@@ -362,6 +369,7 @@ function measure(): MeasuredNode[] {
         const range = document.createRange(); range.selectNodeContents(tx);
         const rr = range.getBoundingClientRect();
         rec.text_rect = { x: rr.x, y: rr.y, w: rr.width, h: rr.height };
+        if(tx instanceof HTMLCanvasElement&&tx.dataset.lines)Object.assign(rec,inkMetrics(tx));
         if (el.dataset.fixedH === "1") { rec.scroll_h = el.scrollHeight; rec.client_h = el.clientHeight; }
       }
       let a = el.parentElement, clipAnc: HTMLElement | null = null, parentBox: HTMLElement | null = null;

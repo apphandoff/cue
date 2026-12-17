@@ -22,6 +22,14 @@ export function rotY(deg: number): M4 { const m = ident(), c = Math.cos(rad(deg)
 export function skew(ax: number, ay: number): M4 { const m = ident(); m[4] = Math.tan(rad(ax)); m[1] = Math.tan(rad(ay)); return m; }
 export function persp(d: number): M4 { const m = ident(); if (d > 0) m[11] = -1 / d; return m; }
 
+/** Shared, column-major local transform for layout, preflight and shutter samples. */
+export function localMatrix(pose:import("../math.js").Pose,w:number,h:number,kin={tx:0,ty:0,r:0,s:1}){
+  const ox=pose.pivot_x*w,oy=pose.pivot_y*h;
+  return chain(translate(pose.x+kin.tx,pose.y+kin.ty),translate(ox,oy,pose.z),
+    rotX(pose.rotation_x_deg),rotY(pose.rotation_y_deg),rotZ(pose.rotation_deg+kin.r),
+    skew(pose.skew_x_deg,pose.skew_y_deg),scale(pose.scale_x*kin.s,pose.scale_y*kin.s),translate(-ox,-oy));
+}
+
 export function project(m: M4, x: number, y: number, z = 0): [number, number] {
   const X = m[0] * x + m[4] * y + m[8] * z + m[12];
   const Y = m[1] * x + m[5] * y + m[9] * z + m[13];

@@ -294,6 +294,29 @@ describe("every op", () => {
     ]);
     expect(project.shots.at(-1)!.items[0]).toMatchObject({start_ms:100,end_ms:1900,color:"$ink"});
   });
+  it("runs all thirteen studio families as a single editable sequence",async()=>{
+    const shot_id="studioB",item_id="footage";
+    await step([
+      {op:"project_and_export",action:"canvas",resolution:"1080x1920",fps:30},
+      {op:"add_shot",id:"studioA",duration_ms:1600},
+      {op:"add_shot",id:shot_id,duration_ms:2300},
+      {op:"cut_clips",action:"add",shot_id,id:item_id,src:"face.mov",auto_normalize:true,duration_ms:2200,muted:true},
+      {op:"backgrounds_and_scrims",shot_id,ground:{type:"paper_dot_grid"}},
+      {op:"cut_out",item_id,mode:"white_bg_key",halo_clean:true,clone_count:2,clone_layout:{offset_x:130,mirror_x:true}},
+      {op:"masks_and_reveals",item_id,shape:"vertical_strips",strip_stagger_ms:20,duration_ms:215},
+      {op:"in_out_animations",item_id,move:"scale_pop",speed_curve:"settle",duration_ms:190},
+      {op:"transitions",type:"whip_throw",to_shot_id:shot_id,duration_ms:240,carry_velocity:true},
+      {op:"text_and_captions",shot_id,content:"Last light",font_size:92,y:950,shared_word_lock:"intro"},
+      {op:"color_grade_and_looks",item_id,look_preset:"teal_warm_skin",skin_protect:.75},
+      {op:"effects_and_surfaces",shot_id,effects:[{type:"halftone"},{type:"anti_banding_dither"}]},
+      {op:"cards_shapes_and_graphics",shot_id,x:120,y:750,width:440,height:210,graphic:{type:"checklist",items:["A","B","C"],checked_indices:[1]}},
+      {op:"camera_and_motion",shot_id,continuous_drift:{speed:8,direction:0},camera_motion_blur:{cut_aware_shutter:true}},
+      {op:"audio_and_sfx",action:"add_track",src:"voice.wav",volume_db:-3,category:"dialogue"},
+    ]);
+    expect(project.shots.at(-1)?.items).toHaveLength(4);
+    expect(project.shots.at(-1)?.items[1]).toMatchObject({id:item_id,plane:"subject",end_ms:2200});
+    expect(project.splices?.at(-1)?.carry_velocity).toBe(true);
+  });
   it("covered every registered op", () => {
     const missing = [...OPS.keys()].filter((n) => !used.has(n));
     expect(missing).toEqual([]);

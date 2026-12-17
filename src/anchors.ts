@@ -32,6 +32,11 @@ function indexProject(p: Project) {
     nodes.set(s.id, {base: 0, t: s, start, end: start + ((s.trim_end_ms ?? 0) - (s.trim_start_ms ?? 0)) / (s.speed ?? 1)});
     for (const m of s.moves ?? []) nodes.set(m.id, {base: 0, t: m, start:m.start_ms, end:m.end_ms});
   }
+  for(const s of p.splices??[]){
+    const start=s.start_ms??nodes.get(s.to_item_id??s.to_shot_id)?.start;
+    if(start===undefined)throw new Error("missing splice edge for "+s.id);
+    nodes.set(s.id,{base:0,t:s,start,end:s.end_ms??start+Math.max(1,s.duration_ms)});
+  }
   return nodes;
 }
 
@@ -96,7 +101,7 @@ export function rippleAnchors(p: Project, changed?: Set<string>) {
     if (a < n.base || (!sound && b <= a)) throw new Error("invalid anchored interval for " + id);
     if (n.shot === id) throw new Error("shot edges are anchor sources, not movable layers");
     const d = a - n.start;
-    if (d || b !== n.end) {
+    if (d || b !== n.end || (n.t.start_ms===undefined && p.splices?.some(s=>s.id===id))) {
       const old = n.start - n.base;
       const shift = (ms: number) => Math.max(0, Math.round(ms + d));
       const retime = (ms: number) => Math.round(a - n.base + (ms - old) * (b - a) / Math.max(1, n.end - n.start));

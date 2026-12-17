@@ -1,9 +1,20 @@
 // cue v0.2 — the FrameScene contract between the pure scene builder (node, scene.ts) and the page runtime
 // (page.ts DOM patcher + gl.ts WebGL2 Float16 compositor). Type-only: imported by both sides.
 
+import type {Design} from "../typography.js";
+export interface TypePhrase {
+  id:string;content:string;size:number;weight:number;family:string;italic:boolean;design:Design;
+  color:string;align:string;lineHeight:number;x:number;y:number;w:number;
+}
+export interface InkScene {
+  phrase:TypePhrase;
+  peers:TypePhrase[];
+  clock:number; units?:KinState[]; character?:boolean; cursor?:boolean;
+}
 /** One keyed DOM node. The page keeps a persistent Map<key, Element> and patches only what changed. */
 export interface NodeScene {
   k: string;
+  ink?:InkScene;
   /** tag (default "div"); "img" | "svg-html" (innerHTML is an svg string) | "span" | "canvas-gen" */
   tag?: string;
   cls?: string;
@@ -34,6 +45,8 @@ export interface FxScene {
 export interface GlassScene { refraction: number; blur: number; thickness: number; dispersion: number; highlight: number; tint: [number, number, number, number] }
 
 export interface PlateScene {
+  track?:"background"|"foreground";
+  subject?:boolean;
   key: string;
   /** dom: composited content; adjust: effects applied to the accumulator under the plate's silhouette;
    *  matte: matte source (rendered, never composited); shape: silhouette for backdrop/glass */
@@ -61,6 +74,7 @@ export interface PlateScene {
 }
 
 export type BgScene =
+  | {kind:"studio";u:Record<string,number|number[]>}
   | { kind: "color"; color: [number, number, number, number] }
   | { kind: "clear" }
   | { kind: "shader"; preset: string; colors: Array<[number, number, number]>; knobs: Record<string, number>; time: number; seed: number }
@@ -68,6 +82,7 @@ export type BgScene =
   | { kind: "dom"; nodes: NodeScene[]; base: [number, number, number, number] };
 
 export interface ShotScene {
+  dither?:number;
   key: string;
   /** shot-local display ms / content ms / global ms */
   t: number; tc: number; tg: number;
@@ -86,7 +101,13 @@ export interface CustomScene { src: string; controls: Array<{ name: string; type
 
 export interface FontScene { family: string; url: string; weight?: string; style?: string }
 
+export interface SpliceScene {
+  track:"background"|"foreground"|"all";kind:string;after:boolean;
+  u:Record<string,number|number[]>;
+}
 export interface FrameScene {
+  splice?:SpliceScene;
+  fps?:number;
   w: number; h: number;
   label: string;
   fonts: FontScene[];
@@ -103,6 +124,7 @@ export interface FrameScene {
 
 export interface MeasuredNode {
   id: string; type: string; rect: Rect; line_count?: number; text_rect?: Rect;
+  words?:Array<Rect & {text:string}>;
   scroll_h?: number; client_h?: number; shot: string | null; moving?: boolean;
   clip_by?: { id: string; rect: Rect };
   parent_box?: { id: string; clip: boolean; rect: Rect };

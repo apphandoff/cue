@@ -1,4 +1,12 @@
 import fs from "node:fs";
+import {createHash} from "node:crypto";
+import {prepareMatte} from "./media/matte.js";
+import {sampleKey} from "./media/coverage.js";
+import {projectFile} from "./store.js";
+import {cameraAt, poseAt} from "./math.js";
+import {viewMatrix} from "./optics.js";
+import {splicePoints} from "./renderer/splice.js";
+import * as M from "./renderer/mat.js";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { allShots, walkItems, type Project, type Item } from "./schema.js";
@@ -77,8 +85,7 @@ async function inspect(file:string, matte:boolean, stamp:string):Promise<Entry> 
 
 // Decode on first ingest. A changed file invalidates its whole entry, including
 // matte samples. Cache persists across CLI processes. No subprocess for warm checks.
-export async function indexMedia(root:string,p:Project) {
-  const {files} = inventory(p);
+async function inspectFiles(root:string,files:Map<string,boolean>) {
   const index = load(root);
   const queue = [...files].map(([src,matte]) => ({file:assetPath(root,src),matte}));
   let dirty = false;
@@ -106,7 +113,7 @@ let installed: Set<string> | undefined;
 function knownFont(family:string) {
   const name = family.split(",")[0].toLowerCase().replace(/['"]/g,"").trim();
   if (["sans-serif","serif","monospace","system-ui","cursive","fantasy"].includes(name)) return true;
-  if (BUNDLED_FONTS.some(f=>f.toLowerCase()===name)) return bundledFontFaceCss(f=>f).toLowerCase().includes('font-family:"'+name+'"');
+  if (BUNDLED_FONTS.some(f=>f.toLowerCase()===name)) return true;
   if (!installed) {
     installed = new Set();
     try {
@@ -122,21 +129,54 @@ function knownFont(family:string) {
   return installed.has(name);
 }
 
-export async function preflight(root:string) {
-  const start = performance.now();
-  const issues:{check:string;id:string;message:string}[]=[];
+type Issue={check:string;id:string;message:string};
+interface CheckIndex {digest:string;issues:Issue[];files:[string,string][]}
+const checkPath=(root:string)=>cueDir(root,"cache","preflight.json");
+const digest=(root:string)=>createHash("sha256").update("preflight-v3").update(fs.readFileSync(projectFile(root))).digest("hex");
+
+// Ingest computes the structural checks against immutable, token-resolved JSON.
+// Other processes can reuse them only while project bytes and dependency identities agree.
+export async function indexMedia(root:string,raw:Project,hash=digest(root)){
+  const issues:Issue[]=[];
+  const dependencies=new Map<string,string>();
   const issue = (check:string,id:string,message:string) => issues.push({check,id,message});
   try {
-    const raw = readProject(root);
     checkTokens(raw.tokens);
     const p = evaluateProject(raw);
     for (const message of validateProject(p)) issue("bounds_and_trim_check","project",message);
     if (p.space?.unbound.length) issue("bounds_and_trim_check","space","unbound slots "+p.space.unbound.join(", "));
-    const index = await indexMedia(root,p);
-    const entry = (src:string)=>index[assetPath(root,src)];
+    splicePoints(p);
     const {files,fonts} = inventory(p);
+    const css=bundledFontFaceCss(f=>f);
+    for(const family of fonts) {
+      const name=family.split(",")[0].replace(/['"]/g,"").trim().toLowerCase();
+      if(!BUNDLED_FONTS.some(n=>n.toLowerCase()===name))continue;
+      const faces=[...css.matchAll(/font-family:"([^"]+)";src:url\("([^"]+)"\)/g)].filter(m=>m[1].toLowerCase()===name);
+      if(!faces.length)issue("media_and_font_check",name,"bundled font missing");
+      for(const face of faces)files.set(face[2],false);
+    }
+    const cuts:Extract<Item,{type:"image"|"video"}>[]=[];
+    for(const {shot} of allShots(p))walkItems(shot.items,it=>{
+      if((it.type==="video"||it.type==="image")&&it.cutout&&!it.hidden&&!it.cutout.echo_index)cuts.push(it);
+    });
+    for(const it of cuts){
+      const c=it.cutout!,file=assetPath(root,it.src);
+      if(!stamp(file))continue;
+      try{
+        if(it.type==="video"&&(c.mode==="person"||c.mode==="object")){
+          const mask=await prepareMatte(root,it,p.stage.fps,file);
+          files.set(mask.matte_src,true);
+        }else{
+          const coverage=await sampleKey(root,file,stamp(file),it);
+          if(coverage.every(n=>n<.0001)||coverage.every(n=>n>.9999))issue("matte_coverage_check",it.id,"key is entirely "+(coverage[0]<.5?"empty":"opaque"));
+        }
+      }catch(e){issue("matte_coverage_check",it.id,(e as Error).message);}
+    }
+    const index=await inspectFiles(root,files);
+    const entry = (src:string)=>index[assetPath(root,src)];
     for (const [src,matte] of files) {
-      const e = entry(src);
+      const e=entry(src);
+      dependencies.set(assetPath(root,src),e?.stamp??"");
       if (e?.error || !e) issue("media_and_font_check",src,e?.error ?? "file missing");
       if (matte && e?.coverage && (e.coverage.every(c=>c<=0.0001)||e.coverage.every(c=>c>=0.9999)))
         issue("matte_coverage_check",src,"matte is entirely " + (e.coverage[0]<0.5?"empty":"opaque"));
@@ -148,18 +188,49 @@ export async function preflight(root:string) {
     };
     for (const {shot,comp} of allShots(p)) {
       const {width,height} = comp ?? p.stage;
-      const origins = new Map<Item,{x:number;y:number;dynamic:boolean}>();
+      const origins = new Map<Item,{matrix:M.M4;dynamic:boolean}>();
+      const ctx={presets:p.easing_presets};
+      const lens=viewMatrix(cameraAt(shot,0,{width,height,fps:p.stage.fps},ctx),width,height);
+      const moving=shot.camera.moves.length>0||shot.camera.cuts.length>0||!!shot.camera.auto||
+        Object.keys(shot.camera.optics??{}).some(k=>k!=="overscan_clamp"&&k!=="log_zoom"&&k!=="camera_motion_blur");
       walkItems(shot.items,(it,parent)=>{
         if (it.type === "video") for (const pc of it.pieces) trim(it.id,it.src,pc.src_in_ms,pc.src_out_ms);
         const base = parent && origins.get(parent);
-        const x = (base?.x??0)+it.x, y=(base?.y??0)+it.y;
-        const dynamic = !!(base?.dynamic || it.moves?.some(m=>["x","y","position","scale","rotation_deg"].includes(m.prop)) || it.hidden || it.opacity===0 || it.rotation_deg || it.entrance || it.exit);
-        origins.set(it,{x,y,dynamic});
-        if (!dynamic && (x>=width || y>=height || (it.w && x+it.w<=0) || (it.h && y+it.h<=0)))
+        const pinned=it.pinned||it.layer_depth_z===0;
+        const dynamic = !!(base?.dynamic || (!pinned&&moving) || it.motions?.length || it.moves?.some(m=>["x","y","position","scale","rotation_deg"].includes(m.prop)) || it.hidden || it.opacity===0 || it.entrance || it.exit);
+        if(dynamic){origins.set(it,{matrix:M.ident(),dynamic});return;}
+        const pose=poseAt(it,it.start_ms,ctx);
+        const w=pose.w??0,h=pose.h??0;
+        const matrix=M.mul(base?.matrix??(pinned?M.ident():lens),M.localMatrix(pose,w,h));
+        origins.set(it,{matrix,dynamic});
+        const xy=[[0,0],[w,0],[w,h],[0,h]].map(([x,y])=>M.project(matrix,x,y));
+        if (xy.every(([x])=>x>=width)||xy.every(([,y])=>y>=height)||(w&&xy.every(([x])=>x<=0))||(h&&xy.every(([,y])=>y<=0)))
           issue("canvas_clip_check",it.id,"layer entirely outside canvas");
       });
     }
     for (const s of p.sounds) trim(s.id,s.src,s.trim_start_ms??0,s.trim_end_ms);
-  } catch (e) { issue("bounds_and_trim_check","project",(e as Error).message); }
-  return {ok:!issues.length,issues,elapsed_ms:Math.round((performance.now()-start)*1000)/1000};
+  } catch (e) {
+    issue("bounds_and_trim_check","project",(e as Error).message);
+    return issues;
+  }
+  const dst=checkPath(root);
+  ensureDir(path.dirname(dst));
+  const record:CheckIndex={digest:hash,issues,files:[...dependencies]};
+  const tmp=dst+"."+process.pid+".tmp";
+  fs.writeFileSync(tmp,JSON.stringify(record));fs.renameSync(tmp,dst);
+  return issues;
+}
+
+export async function preflight(root:string) {
+  const start=performance.now();
+  let issues:Issue[],reused=false;
+  try {
+    const hash=digest(root);
+    let prev:CheckIndex|undefined;
+    try{prev=JSON.parse(fs.readFileSync(checkPath(root),"utf8"));}catch{/* first ingest */}
+    if(prev?.digest===hash&&prev.files.every(([file,id])=>stamp(file)===id)){
+      issues=prev.issues;reused=true;
+    }else issues=await indexMedia(root,readProject(root),hash);
+  }catch(e){issues=[{check:"bounds_and_trim_check",id:"project",message:(e as Error).message}];}
+  return {ok:!issues.length,issues,reused,elapsed_ms:Math.round((performance.now()-start)*1000)/1000};
 }

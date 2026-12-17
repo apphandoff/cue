@@ -5,6 +5,12 @@ import path from "node:path";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import { evaluateProject } from "../tokens.js";
+import { studioFx, groundUniforms, findSurface } from "./materials.js";
+import { activeSplice } from "./splice.js";
+import { diagram } from "./graphics.js";
+import { isolate,mediaClock } from "./isolate.js";
+import { animatePose, motion, motionFx, perUnit, pathProgress, revealFx } from "./moves.js";
+import { pieceLayout } from "../math.js";
 import { planes } from "../schema.js";
 
 function ordered(items: Item[]) {
@@ -31,11 +37,12 @@ import {
 import type { z } from "zod";
 import * as M from "./mat.js";
 import { IDENTITY_KIN, combineKin, kinCss, kinState, kineticDials } from "./kinetic.js";
-import type { BgScene, FontScene, FrameScene, FxScene, KinState, NodeScene, PlateScene, ShotScene } from "./types.js";
+import type { TypePhrase, BgScene, FontScene, FrameScene, FxScene, KinState, NodeScene, PlateScene, ShotScene } from "./types.js";
 
 // ───────────────────────────── context ─────────────────────────────
 
 export interface MediaCtx {
+  masks?:Map<string,string>;
   /** URL for an absolute file path (served by the localhost FileServer) */
   url(abs: string): string;
   /** asset-relative → absolute */
@@ -199,6 +206,7 @@ interface RT {
   kids: RT[];
   /** silhouette visuals for backdrop/glass/adjustment plates */
   sil?: NodeScene[];
+  aux?:Record<string,NodeScene[]>;
   gpu: PlateFx | null;
   /** world z (sum along chain) */
   z: number;
@@ -242,10 +250,12 @@ class ShotBuilder {
     this.fps = sc.project.stage.fps;
     walkItems(ref.shot.items, (it) => {
       this.byId.set(it.id, it);
+      for(const s of it.surfaces??[])if(s.type==="displace"&&s.map_item_id)this.matteSources.add(s.map_item_id);
       if (it.matte) this.matteSources.add(it.matte.source_id);
       if (it.mask?.from_asset_id) this.maskSources.add(it.mask.from_asset_id);
       for (const e of it.effects ?? []) for (const m of Object.values(e.maps ?? {})) if (m.item_id) this.maskSources.add(m.item_id);
     });
+    for(const s of ref.shot.surfaces??[])if(s.type==="displace"&&s.map_item_id)this.matteSources.add(s.map_item_id);
     for (const e of ref.shot.effects ?? []) for (const m of Object.values(e.maps ?? {})) if (m.item_id) this.maskSources.add(m.item_id);
     this.ectx = { presets: sc.project.easing_presets, signals: sc.signals ?? null, shotStart, lookup: (id) => this.byId.get(id) ?? null };
   }
@@ -290,11 +300,12 @@ class ShotBuilder {
   /** screen-space corners of an item's local plane at time ts (for motion blur) */
   screenOf(it: Item, ts: number, withCam: boolean): Array<[number, number]> | null {
     if (ts < it.start_ms || ts >= it.end_ms) return null;
-    const pose = poseAt(it, ts, this.ectx);
+    const cam=withCam?cameraAt(this.ref.shot,ts,{width:this.W,height:this.H,fps:this.fps},this.ectx):this.cam;
+    const pose = animatePose(poseAt(it, ts, this.ectx),it,ts,cam,this.ectx,this.W,this.H);
     const kin = this.itemKin(it, ts, 100, false);
     const lm = this.localMatrix(pose, pose.w ?? 0, pose.h ?? 0, kin);
     const cm = withCam ? this.camAt(ts) : this.camM;
-    const full = M.mul(cm, lm);
+    const full = it.pinned||it.layer_depth_z===0 ? lm : M.mul(cm, lm);
     return [[0, 0], [100, 0], [0, 100], [100, 100]].map(([x, y]) => M.project(full, x, y)) as Array<[number, number]>;
   }
 
@@ -359,13 +370,7 @@ class ShotBuilder {
 
   /** Item local → parent matrix (CSS order) for projection. */
   localMatrix(pose: Pose, w: number, h: number, kin: KinState): M.M4 {
-    const ox = pose.pivot_x * w, oy = pose.pivot_y * h;
-    return M.chain(
-      M.translate(pose.x + kin.tx, pose.y + kin.ty), M.translate(ox, oy),
-      M.translate(0, 0, pose.z), M.rotX(pose.rotation_x_deg), M.rotY(pose.rotation_y_deg), M.rotZ(pose.rotation_deg + kin.r),
-      M.skew(pose.skew_x_deg, pose.skew_y_deg), M.scale(pose.scale_x * kin.s, pose.scale_y * kin.s),
-      M.translate(-ox, -oy),
-    );
+    return M.localMatrix(pose,w,h,kin);
   }
 
   resolve(it: Item, t: number, parentM: M.M4, parentZ: number, keyPrefix: string, depth: number): RT | null {
@@ -373,7 +378,12 @@ class ShotBuilder {
     if (t < it.start_ms || t >= it.end_ms) return null;
     if (depth > 24) return null;
     if (it.type === "component") return this.component(it, t, parentM, parentZ, keyPrefix, depth);
-    const pose = poseAt(it, t, this.ectx);
+    const boil=findSurface(it,"stop_motion_boil");
+    const step=boil?boil.hold_frames*1000/this.fps:1;
+    const held=Math.floor((t-it.start_ms)/step+1e-6);
+    if(boil)t=it.start_ms+held*step;
+    const pose = animatePose(poseAt(it, t, this.ectx),it,t,this.cam,this.ectx,this.W,this.H);
+    if(boil){pose.x+=boil.jitter_px*(2*hash(held+boil.seed)-1);pose.y+=boil.jitter_px*(2*hash(held*13+boil.seed+7)-1);}
     const a = it as unknown as Record<string, unknown>;
     const size = typeof a.size === "number" ? (a.size as number) : Math.min(pose.w ?? 200, pose.h ?? 200);
     const unitText = it.type === "text";
@@ -388,7 +398,7 @@ class ShotBuilder {
 
     const outer = this.outerNode(it, pose, kin, key, t);
     const rt: RT = { it, key, outer, vis: [], kids: [], gpu: null, z, m, t };
-    rt.pinned = !!it.pinned;
+    rt.pinned = !!it.pinned || it.layer_depth_z===0;
     const vis = rt.vis;
     switch (it.type) {
       case "video": case "image": this.media(it, pose, t, vis); break;
@@ -683,12 +693,26 @@ class ShotBuilder {
     const d = this.sc.media.dims(it.src);
     const crop = { top: this.num(it, "crop_top", t), right: this.num(it, "crop_right", t), bottom: this.num(it, "crop_bottom", t), left: this.num(it, "crop_left", t) };
     const fit = fitRect(d.w, d.h, W, H, it.fit ?? "cover", crop);
+    if (it.type === "video" && it.reframe_crop) {
+      const {focus_x,focus_y,zoom} = it.reframe_crop;
+      fit.width *= zoom; fit.height *= zoom;
+      fit.left = (W-fit.width)*focus_x;
+      fit.top = (H-fit.height)*focus_y;
+      fit.clip_left = Math.max(0,fit.left); fit.clip_top = Math.max(0,fit.top);
+      fit.clip_w = Math.min(W,fit.width); fit.clip_h = Math.min(H,fit.height);
+    }
     let url: string;
-    if (it.type === "video") { const s = videoSourceAt(it, t); url = this.sc.media.videoFrame(it, s.src_ms, s.piece); }
+    if (it.type === "video") { const s = videoSourceAt(it, mediaClock(it,t,this.fps)); url = this.sc.media.videoFrame(it, s.src_ms, s.piece); }
     else url = this.sc.media.url(this.sc.media.asset(it.src));
     const radius = "0";
     const sh = this.boxShadowNodes(it, t, radius, null, W, H);
     vis.push(...sh.behind);
+    if (it.type==="video" && it.blurred_bg_dials) {
+      const {blur_radius:r,dim_brightness:b,desaturate:s}=it.blurred_bg_dials;
+      vis.push({k:"soft-fit",cls:"pv",st:{position:"absolute",inset:"0",overflow:"hidden"},
+        ch:[{k:"under",tag:"img",at:{src:url},st:{position:"absolute",width:"100%",height:"100%","object-fit":"cover",
+          transform:"scale("+(1+4*r/Math.min(W,H))+")",filter:"blur("+px(r)+") brightness("+b+") saturate("+(1-s)+")"}}]});
+    }
     const exposure = this.num(it, "exposure", t);
     const fid = `ex${++svgSeq % 1e6}`;
     const imgSt: Record<string, string> = { position: "absolute", left: px(fit.left - fit.clip_left), top: px(fit.top - fit.clip_top), width: px(fit.width), height: px(fit.height), "max-width": "none" };
@@ -866,6 +890,12 @@ class ShotBuilder {
 
   shape(it: ShapeItem, pose: Pose, t: number, vis: NodeScene[]): void {
     const w = Math.max(1, pose.w ?? 100), h = Math.max(1, pose.h ?? 100);
+    if(it.diagram){
+      const g=it.diagram;
+      const progress=this.num(it,"draw_progress",t)*pathProgress(it,t,this.ectx);
+      vis.push(diagram(g,w,h,t-it.start_ms,this.fps,progress,[this.fonts.family("Inter"),this.fonts.family("JetBrains Mono"),this.fonts.family("Anton")]));
+      return;
+    }
     let d: string, closed = true;
     let arrow: Pt[] | undefined;
     const r = this.num(it, "radius", t);
@@ -880,7 +910,7 @@ class ShotBuilder {
         if (it.kind === "arrow") arrow = [pts[pts.length - 2], pts[pts.length - 1]];
       }
     }
-    const progress = this.num(it, "draw_progress", t);
+    const progress = this.num(it, "draw_progress", t)*pathProgress(it,t,this.ectx);
     vis.push(...this.vector(it, t, w, h, d, { fill: it.fill, stroke: it.stroke, reveal: progress, trim: [this.num(it, "trim_start", t), this.num(it, "trim_end", t)], closed, sides: it.stroke?.sides, arrow }));
   }
 
@@ -888,7 +918,7 @@ class ShotBuilder {
     const vb = it.view_box;
     const b = vb ? null : pathBounds(it.d);
     const w = Math.max(1, pose.w ?? (b ? b.x + b.w : 100)), h = Math.max(1, pose.h ?? (b ? b.y + b.h : 100));
-    vis.push(...this.vector(it, t, w, h, it.d, { fill: it.fill, fillRule: it.fill_rule, stroke: it.stroke, reveal: this.num(it, "path_reveal", t), trim: [this.num(it, "trim_start", t), this.num(it, "trim_end", t)], viewBox: vb, closed: /z\s*$/i.test(it.d) }));
+    vis.push(...this.vector(it, t, w, h, it.d, { fill: it.fill, fillRule: it.fill_rule, stroke: it.stroke, reveal: this.num(it, "path_reveal", t)*pathProgress(it,t,this.ectx), trim: [this.num(it, "trim_start", t), this.num(it, "trim_end", t)], viewBox: vb, closed: /z\s*$/i.test(it.d) }));
   }
 
   icon(it: IconItem, pose: Pose, t: number, vis: NodeScene[]): void {
@@ -941,6 +971,41 @@ class ShotBuilder {
     const ws = this.num(it, "word_spacing", t);
     const color = String(this.lane(it, "color", t));
     const fam = this.fonts.family(it.font, it.font_url);
+    if(it.design){
+      const d=it.design;
+      const phrase=(item:TextItem):TypePhrase=>{
+        const design=structuredClone(item.design!);
+        for(const v of [...design.inline_spans??[],design.two_tier_lockup])if(v?.font_family)v.font_family=this.fonts.family(v.font_family);
+        const text=item.text_case==="upper"?item.content.toUpperCase():item.text_case==="lower"?item.content.toLowerCase():
+          item.text_case==="title"?item.content.replace(/\b\p{L}/gu,x=>x.toUpperCase()):item.content;
+        return {id:item.id,design,content:text,italic:!!item.italic,size:item.size,weight:item.weight??600,family:this.fonts.family(item.font,item.font_url),
+          color:item.color,align:item.align??"left",lineHeight:item.line_height??1.08,x:item.x,y:item.y,w:item.w??this.W};
+      };
+      const current=phrase(it);
+      Object.assign(current,{size,weight,color,family:fam,lineHeight:lh,w:pose.w??this.W});
+      if(d.number_counter){
+        const n=d.number_counter;
+        const dur=n.duration_ms??it.end_ms-it.start_ms;
+        const f=ease("settle",(t-it.start_ms-n.start_ms)/dur,dur);
+        current.content=n.prefix+lerp(n.start_val,n.end_val,f).toLocaleString("en-US",{useGrouping:n.comma_format,
+          minimumFractionDigits:n.decimals,maximumFractionDigits:n.decimals})+n.suffix;
+      }
+      const lock=d.shared_word_lock,peers:TypePhrase[]=[];
+      if(lock){
+        for(const shot of this.sc.project.shots)walkItems(shot.items,item=>{
+          if(item.type!=="text"||!item.design||item.design.shared_word_lock!==lock)return;
+          if(lock===true&&(item.x!==it.x||item.y!==it.y||item.w!==it.w||shot!==this.ref.shot))return;
+          peers.push(item===it?current:phrase(item));
+        });
+      }
+      const m=it.motions?.find(perUnit);
+      const character=m?m.unit!=="word":false;
+      const n=character?Array.from(current.content.replace(/\s/g,"")).length:current.content.trim().split(/\s+/).length;
+      const units=m?Array.from({length:n},(_,i)=>this.unitKin(it,t,i,n,size,undefined,false)):undefined;
+      vis.push({k:"ink",tag:"canvas",cls:"pv",at:{"data-text":"ink"},st:{position:"absolute","pointer-events":"none"},
+        ink:{phrase:current,peers,clock:t-it.start_ms,units,character,cursor:m?.cursor}});
+      return;
+    }
     const st: Record<string, string> = {
       position: "relative", "font-family": fam, "font-size": px(size), "font-weight": String(Math.round(weight)), "line-height": String(f3(lh)),
       "letter-spacing": px(ls), "word-spacing": px(ws), "text-align": it.align ?? "left", color: cssColor(color),
@@ -1024,7 +1089,8 @@ class ShotBuilder {
     // kinetic unit mode
     const ks = [it.entrance, it.exit].filter((k): k is Kinetic => !!k && !!k.stagger_mode && k.stagger_mode !== "none");
     const typer = [it.entrance, it.exit].find((k) => k?.typewriter);
-    const mode = ks.length ? (ks[0].stagger_mode as string) : typer ? "character" : revealN < N ? "character" : "none";
+    const unit=it.motions?.find(perUnit),studioTyper=it.motions?.find(m=>m.move==="typewriter");
+    const mode = unit ? unit.unit==="word"?"word":"character" : ks.length ? (ks[0].stagger_mode as string) : typer ? "character" : revealN < N ? "character" : "none";
     // units
     type Unit = { a: number; b: number; space: boolean; word: number };
     const units: Unit[] = [];
@@ -1058,6 +1124,7 @@ class ShotBuilder {
       });
       caretAt = vis;
     }
+    if(studioTyper)caretAt=animUnits.filter(u=>(states.get(u)?.o??1)>0).length;
     // html
     const segHtml = (a: number, b: number) => {
       let out = "", cur: string | null = null, buf = "";
@@ -1072,7 +1139,7 @@ class ShotBuilder {
       return out;
     };
     let html = "";
-    const caretHtml = typer?.typewriter_caret ? `<span class="caret" style="display:inline-block;width:0.08em;height:1em;margin-left:0.04em;vertical-align:-0.12em;background:currentColor;opacity:${Math.floor(t / 530) % 2 === 0 || (caretAt < N && caretAt > 0) ? 1 : 0}"></span>` : "";
+    const caretHtml = (typer?.typewriter_caret||studioTyper?.cursor) ? `<span class="caret" style="display:inline-block;width:0;height:1em;box-shadow:0.08em 0 currentColor;border-right:.08em solid currentColor;margin-right:-.08em;vertical-align:-0.12em;background:currentColor;opacity:${Math.floor(t / 530) % 2 === 0 || (caretAt < N && caretAt > 0) ? 1 : 0}"></span>` : "";
     if (mode === "none") html = segHtml(0, N) + caretHtml;
     else if (mode === "character") {
       // wrap each word so chars never break mid-word
@@ -1089,10 +1156,12 @@ class ShotBuilder {
       if (caretAt === 0) html = caretHtml + html;
     } else {
       let ui = 0;
+      if (caretAt===0) html+=caretHtml;
       units.forEach((u) => {
         if (u.space) { html += segHtml(u.a, u.b); return; }
         const st = mode === "line" ? null : states.get(u);
         html += `<span class="ku" data-i="${ui++}" style="display:inline-block;white-space:pre;${st ? styleStr(kinCss(st)) : ""}">${segHtml(u.a, u.b)}</span>`;
+        if(caretAt===ui)html+=caretHtml;
       });
     }
     return { html, kin: lineStates ? { lines: lineStates } : undefined };
@@ -1120,6 +1189,7 @@ class ShotBuilder {
         if (q > 0) st = combineKin(st, kinState(d, 1 - q));
       }
     }
+    for(const m of it.motions??[])if(perUnit(m)) st=combineKin(st,motion(m,it,t,size,size,this.ectx,idx,n).s);
     return st;
   }
 
@@ -1269,6 +1339,21 @@ class ShotBuilder {
   gpuOf(it: Item, t: number, rt: RT): PlateFx | null {
     const lf = it.layer_fx ?? {};
     const fx: FxScene[] = this.effects(it, it.effects, t, (p) => this.lane(it, p, t));
+    fx.push(...studioFx(it,t-it.start_ms,this.ref.shot.id));
+    if((it.type==="video"||it.type==="image")&&it.cutout){
+      const mask=isolate(it,t,this.fps,this.sc.media,this.ectx,rt.pinned?rt.m:M.mul(this.camM,rt.m),rt.vis,
+        this.ref.shot.id+":aux:"+rt.key,this.W,this.H);
+      if(mask){rt.aux=mask.aux;fx.unshift(mask.fx);}
+    }
+    if(it.reveal||it.motions?.length) {
+      const mat=rt.pinned?rt.m:M.mul(this.camM,rt.m);
+      const w=it.w??this.W,h=it.h??this.H;
+      if(it.reveal){
+        const r=it.reveal;
+        fx.push(revealFx(r,t-it.start_ms,this.ectx,r.lock_to_screen?M.ident():mat,r.lock_to_screen?this.W:w,r.lock_to_screen?this.H:h));
+      }
+      fx.push(...motionFx(it,t,this.ectx,mat,w,h));
+    }
     const compFx = (rt as RT & { compFx?: FxScene[] }).compFx;
     if (compFx?.length) fx.unshift(...compFx);
     const g = (k: string) => this.num(it, k, t);
@@ -1298,7 +1383,7 @@ class ShotBuilder {
       pf.trails = { mode: tl.mode, decay: tl.decay ?? 0.85, samples: tl.samples ?? 8, length: g("trails_length"), dx: p0.x - p1.x, dy: p0.y - p1.y };
     }
     for (const f of fx) if (!f.u && EFFECTS[f.type]) f.u = fxUniforms(f.type, f.p, this.sc.project.custom_effects);
-    const need = fx.length || pf.blend !== "normal" || pf.backdrop || pf.matte || pf.amask || pf.adjust || pf.trails;
+    const need = findSurface(it,"depth_of_field") || fx.length || pf.blend !== "normal" || pf.backdrop || pf.matte || pf.amask || pf.adjust || pf.trails;
     return need ? pf : null;
   }
 }
@@ -1349,10 +1434,22 @@ class PlateAsm {
       else this.plain(nocam).nodes.push(emit(top, () => undefined));
       return;
     }
+    for(const r of all)for(const [name,vis] of Object.entries(r.aux??{})){
+      const p=this.newPlate("matte",false,nocam);
+      p.key=this.shotKey+":aux:"+r.key+":"+name;
+      const saved=r.sil;r.sil=vis;
+      const node=emit(top,v=>v===r,new Set([r]));
+      const reset=(n:NodeScene)=>{
+        if(n.at?.["data-id"]===r.it.id&&n.st){delete n.st.filter;delete n.st.opacity;}
+        n.ch?.forEach(reset);
+      };
+      reset(node);p.nodes.push(node);r.sil=saved;
+    }
     // matte/mask source plates (rendered off-screen, never composited)
     for (const s of all.filter((r) => r.matteSource || r.maskSource)) {
       const p = this.newPlate("matte", false, nocam);
       p.key = `${this.shotKey}:matte:${s.it.id}`;
+      p.fx = s.gpu?.fx ?? [];
       p.nodes.push(emit(top, (r) => r === s ? true : r === top ? false : undefined));
     }
     // segments in DFS order: an item with gpu owns its whole subtree (minus nested gpu items)
@@ -1409,8 +1506,15 @@ class PlateAsm {
       const r = Math.min(maxBlur, (maxBlur * aperture * 2 * Math.max(0, Math.abs(root.z - focus) - range / 2)) / Math.max(1, dist * 0.5));
       if (r > 0.25 || d.bokeh === "portrait") p.dof = { r, bokeh: String(d.bokeh ?? "spherical"), cat_eye: Number(d.cat_eye ?? 0.4), anamorphic: Number(d.anamorphic_ratio ?? 1.8), boost: Number(d.highlight_boost ?? 1), samples: Number(d.samples ?? 32), ...(d.bokeh === "portrait" ? { portrait: [...((d.portrait_center as [number, number]) ?? [0.5, 0.42]), Number(d.portrait_radius ?? 0.28)] as [number, number, number] } : {}) };
     }
-    if (b.fxMb) {
-      const mb = b.fxMb;
+    const studioDof=findSurface(root.it,"depth_of_field")??findSurface(b.ref.shot,"depth_of_field");
+    if(studioDof){
+      const dist=Math.abs((root.it.layer_depth_z??root.z)-studioDof.focus_plane);
+      p.dof={r:studioDof.blur_amount*Math.min(1,dist),bokeh:studioDof.bokeh_shape,cat_eye:.45,anamorphic:1.8,boost:1.25,samples:24,
+        ...(studioDof.bokeh_shape==="portrait"?{portrait:[.5,.42,.28] as [number,number,number]}:{})};
+    }
+    const local=root.it.motions?.find(m=>m.motion_blur!==undefined)?.motion_blur;
+    const mb:Record<string,unknown>|null = local===false?null:local?{camera:true,adaptive_samples:true,cut_aware_shutter:true,...(local===true?{}:local)}:b.fxMb;
+    if (mb) {
       const shutter = Number(mb.shutter_angle ?? 180) / 360, n = Math.max(1, Math.min(32, Number(mb.samples ?? 12)));
       if (shutter > 0 && n > 1) {
         const frame = 1000 / b.fps;
@@ -1418,10 +1522,29 @@ class PlateAsm {
         const sq: Array<[number, number]> = [[0, 0], [100, 0], [0, 100], [100, 100]];
         const cur = b.screenOf(root.it, b.tc, !!mb.camera);
         if (cur) {
+          let start=b.tc-0.5*shutter*frame, end=b.tc+0.5*shutter*frame;
+          if(mb.cut_aware_shutter) {
+            start=Math.max(start,root.it.start_ms,0);
+            end=Math.min(end,root.it.end_ms-.001,b.ref.shot.duration_ms-.001);
+            const clip=(v:number)=>{if(v<=b.tc)start=Math.max(start,v);else end=Math.min(end,v-.001);};
+            for(const cut of b.ref.shot.camera.cuts)clip(cut.at_ms);
+            if(root.it.type==="video"&&root.it.pieces.length>1)
+              for(const l of pieceLayout(root.it))if(!l.piece.ramp)clip(root.it.start_ms+l.start);
+          }
+          if(end<=start)return;
+          let samples=n;
+          if(mb.adaptive_samples){
+            const a=b.screenOf(root.it,start,!!mb.camera),z=b.screenOf(root.it,end,!!mb.camera);
+            if(a&&z){
+              const max=Math.max(...a.map(([x,y],i)=>Math.hypot(x-z[i][0],y-z[i][1])));
+              samples=Math.min(typeof mb.adaptive_samples==="number"?mb.adaptive_samples:12,1+Math.floor(max/1.4));
+              if(samples===1)return;
+            }
+          }
           const Hc = M.homography(sq, cur);
           let moved = false;
-          for (let s = 0; s < n; s++) {
-            const ts = b.tc + (s / (n - 1) - 0.5) * shutter * frame;
+          for (let s = 0; s < samples; s++) {
+            const ts = lerp(start,end,s/(samples-1));
             const at = b.screenOf(root.it, ts, !!mb.camera);
             if (!at) continue;
             const Hs = M.homography(sq, at);
@@ -1454,6 +1577,7 @@ function shotBgCss(shot: Shot, fallback: string, media: MediaCtx): string {
 import { SHADER_DEFAULT_COLORS, ACRYLIC_PALETTES, STIPPLE_PALETTES } from "../effects.js";
 
 function buildBg(b: ShotBuilder, shot: Shot, project: Project, media: MediaCtx): { bg: BgScene; post?: ShotScene["bgPost"] } {
+  if(shot.ground)return {bg:{kind:"studio",u:groundUniforms(shot.ground,b.tc)}};
   const raw = shot.background ?? project.stage.background;
   const knob = (k: string) => Number(shotLaneAt(shot, `bg:${k}`, b.tc, b.ectx));
   const animated = (k: string) => (shot.moves ?? []).some((m) => m.prop === `bg:${k}`) || (shot.bindings ?? []).some((x) => x.prop === `bg:${k}`);
@@ -1509,24 +1633,48 @@ function buildShot(sc: SceneCtx, fonts: Fonts, shot: Shot, t: number, tg: number
     tc = k * step;
     jitter = { x: (hash(k * 1.7) - 0.5) * 2 * jit, y: (hash(k * 3.3 + 1) - 0.5) * 2 * jit, r: (hash(k * 5.1 + 2) - 0.5) * jit * 0.15 };
   }
+  const boil=findSurface(shot,"stop_motion_boil");
+  if(boil){
+    const step=boil.hold_frames*1000/fps;
+    const k=Math.floor(tc/step+1e-6);
+    tc=k*step;
+    jitter.x+=boil.jitter_px*(2*hash(k+boil.seed)-1);
+    jitter.y+=boil.jitter_px*(2*hash(k*3.3+boil.seed+7)-1);
+  }
   const b = new ShotBuilder(sc, fonts, { shot, comp: null }, t, tc, tg, shotStart, p.stage);
   b.setupCamera(jitter);
   const post = b.effects(shot, shot.effects, tc, (prop) => shotLaneAt(shot, prop, tc, b.ectx)).filter((e) => e.type !== "stopMotion");
+  for(const f of studioFx(shot,tc,shot.id)){
+    if(!f.u)f.u=fxUniforms(f.type,f.p,p.custom_effects);
+    post.push(f);
+  }
   const dof = post.find((e) => e.type === "depthOfField");
   const mb = post.find((e) => e.type === "motionBlur");
   if (dof) b.fxDof = dof.p;
   if (mb) b.fxMb = { shutter_angle: 180, samples: 12, camera: true, ...mb.p };
+  const shutter=shot.camera.optics?.camera_motion_blur;
+  if(shutter && shutter.shutter_angle>0)b.fxMb={camera:true,...shutter};
   const asm = new PlateAsm(b, shot.id);
   for (const it of ordered(shot.items)) {
     const rt = b.resolve(it, tc, M.ident(), 0, "", 0);
     if (!rt) continue;
-    asm.add(rt, !!dof || !!mb);
+    const track=["subject","front","hud"].includes(it.plane??(it.type==="text"||it.type==="captions"?"front":"bg"))?"foreground":"background";
+    if(asm.cur&&asm.cur.track!==track)asm.cur=null;
+    const start=asm.plates.length;
+    asm.add(rt, !!findSurface(shot,"depth_of_field") || !!dof || !!b.fxMb || !!it.motions?.some(m=>m.motion_blur));
+    for(let i=start;i<asm.plates.length;i++){
+      const pl=asm.plates[i];
+      pl.track=track;
+      if(it.plane==="subject"||("cutout" in it&&it.cutout))pl.subject=true;
+    }
   }
   // camera motion blur for plates without own matrices: shot-level camera blur is applied per plate when mb.camera
-  const { bg, post: bgPost } = buildBg(b, shot, p, sc.media);
+  // On alpha masters the stage color is only a preview backdrop. Preserve any
+  // deliberately authored shot backgrounds, including procedural grounds.
+  const { bg, post: bgPost } = buildBg(b, sc.alpha && !shot.background ? {...shot,background:{mode:"clear"}} : shot, p, sc.media);
   const cam = b.cam;
   return {
-    key: shot.id, t, tc, tg, bg, ...(bgPost ? { bgPost } : {}),
+    key: shot.id, t, tc, tg, bg, dither:findSurface(shot,"anti_banding_dither")?.strength, ...(bgPost ? { bgPost } : {}),
     persp: cam.perspective, camCss: b.camCss,
     cam: { x: cam.x, y: cam.y, zoom: cam.zoom, roll: cam.roll_deg, distance: cam.distance, persp: cam.perspective, whoosh: cam.whoosh, fov: cam.fov_deg },
     plates: asm.plates, post: post.filter((e) => e.type !== "depthOfField" && e.type !== "motionBlur"),
@@ -1581,6 +1729,11 @@ function finish(sc: SceneCtx, fonts: Fonts, shots: ShotScene[], label: string, o
   const visitFx = (fx: FxScene[]) => {
     for (const e of fx) {
       if (e.type.startsWith("cx_")) { const cx = p.custom_effects.find((c) => c.id === e.type); if (cx) customs[cx.id] = { src: cx.glsl, controls: cx.controls.map((c) => ({ name: c.name, type: c.type })), maps: cx.maps }; }
+      if(e.type==="studioGrade"&&e.p.lut){
+        const url=sc.media.url(sc.media.asset(String(e.p.lut)));
+        luts[url]=url;e.p.lut=url;
+      }
+      if(e.type==="studioTexture"&&e.p.image)e.p.image=sc.media.url(sc.media.asset(String(e.p.image)));
       if (e.type === "colorGrade") {
         const g = e.p.grade as Record<string, unknown> | undefined;
         const lut = g?.look_lut as string | undefined;
@@ -1590,7 +1743,7 @@ function finish(sc: SceneCtx, fonts: Fonts, shots: ShotScene[], label: string, o
   };
   for (const s of shots) { visitFx(s.post); for (const pl of s.plates) visitFx(pl.fx); }
   for (const cx of p.custom_effects) if (!customs[cx.id] && shots.some((s) => s.post.some((e) => e.type === cx.id))) customs[cx.id] = { src: cx.glsl, controls: cx.controls.map((c) => ({ name: c.name, type: c.type })), maps: cx.maps };
-  return { w: p.stage.width, h: p.stage.height, label, fonts: [...fonts.list.values()], shots, ...(overlay ? { overlay } : {}), customs, luts, alpha: !!sc.alpha };
+  return { w: p.stage.width, h: p.stage.height, fps:p.stage.fps, label, fonts: [...fonts.list.values()], shots, ...(overlay ? { overlay } : {}), customs, luts, alpha: !!sc.alpha };
 }
 
 /** Scene at global movie time T (handles transitions). */
@@ -1600,8 +1753,10 @@ export function sceneAtGlobal(sc: SceneCtx, T: number, frame?: GlobalFrame): Fra
   const f = frame ?? activeAtShots(p.shots, T);
   const fonts = new Fonts(sc.media, p.brand);
   fonts.family(DEFAULT_FAMILY);
-  const shots = f.layers.map((l) => buildShot(sc, fonts, l.shot, l.local_ms, T, l.start_ms));
+  const crossing=activeSplice(p,T);
+  const shots = (crossing?.layers??f.layers).map((l) => buildShot(sc, fonts, l.shot, l.local_ms, T, l.start_ms));
   let overlay: FrameScene["overlay"];
+  if(crossing)return {...finish(sc,fonts,shots,`${Math.round(T)}ms`),splice:crossing.splice};
   if (f.transition && shots.length === 2) overlay = applyTransition(f.transition.type, f.transition.progress, p.stage.width, p.stage.height, shots[0], shots[1]);
   return finish(sc, fonts, shots, `${Math.round(T)}ms`, overlay);
 }

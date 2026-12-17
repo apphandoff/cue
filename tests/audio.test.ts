@@ -6,9 +6,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { applyOps } from "../src/ops.js";
 import { ProjectSchema, type Project } from "../src/schema.js";
 import { collectAudio, delayMs, measureLoudness, mixAudio, pwlExpr, reverbIr } from "../src/media/audio.js";
-import { sfxLibrary } from "../src/media/sfx.js";
+import { resampleRamp } from "../src/media/varispeed.js";
+import {studioSfx,studioHit,sfxLibrary} from "../src/media/sfx.js";
 import { makeOracle } from "../src/oracle.js";
-import { probe } from "../src/media/ffprobe.js";
+import { probe, run } from "../src/media/ffprobe.js";
 
 let root = "";
 let project: Project;
@@ -39,6 +40,54 @@ beforeAll(async () => {
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe("audio engine", () => {
+  it("renders seeded hits, trims, fader/pan lanes, fades, dialogue ducking and a custom true peak ceiling",async()=>{
+    const op="audio_and_sfx";
+    const src=project.sounds[0].src;
+    const {project:p}=await applyOps({...project,sounds:[]},[
+      {op,action:"add_track",src,id:"pulse",trim:[125,2125],volume_db:[{t:0,v:-6},{t:6000,v:-2}],
+        ducking:{duck_db:-10,attack_ms:60,release_ms:200},pan:[{t:0,v:-.4},{t:3000,v:.4}],
+        loop_bed:true,fade_in_out:{in_ms:150,out_ms:400,curve:"exp"}},
+      {op,action:"edit",sound_id:"pulse",hard_mute_drop:{at_ms:1200,resume_ms:1540,ramp_ms:22}},
+      {op,action:"add_track",src,category:"dialogue",start_ms:2000,trim:[0,1600],pitch_shift:2,
+        audio_filter:"telephone_bandpass",compressor:{threshold_db:-22,ratio:3}},
+      ...studioSfx.map((sfx,i)=>({op,action:"sfx_place",sfx,variation_seed:i+41,peak_align_ms:540+i*530,
+        volume_db:-9,audio_filter:["low_pass","high_pass","reverb_room"][i%3]})),
+      {op,action:"sfx_place",src:project.sounds[1].src,volume_db:-12,start_ms:4200},
+      {op,action:"loudness_master",target_lufs:-16,true_peak_dbtp:-2},
+    ],{root,oracle:makeOracle(root)});
+    const mix=await mixAudio(root,p,{codec:"aac",loudnorm:true});
+    expect(mix!.inputs.length).toBe(12);
+    const l=await measureLoudness(mix!.path);
+    expect(Math.abs(l.lufs+16)).toBeLessThanOrEqual(1);
+    expect(l.true_peak_db).toBeLessThanOrEqual(-2);
+    const a=studioHit(root,"camera_shutter",41);
+    expect(a).toBe(p.sounds[2].src);
+    expect(fs.readFileSync(path.join(root,a)).equals(fs.readFileSync(path.join(root,studioHit(root,"camera_shutter",42))))).toBe(false);
+  },60_000);
+
+  it("drops the bed to -70 dB on the requested sample and releases without a click",async()=>{
+    const {project:p}=await applyOps({...project,sounds:[]},[
+      {op:"audio_and_sfx",action:"add_track",src:project.sounds[0].src,loop_bed:true,hard_mute_drop:{at_ms:733,resume_ms:1400,ramp_ms:20}},
+    ],{root,oracle:makeOracle(root)});
+    const rms=async()=>{
+      const mix=(await mixAudio(root,p,{codec:"pcm"}))!;
+      const {stdout}=await run("ffmpeg",["-v","error","-i",mix.path,"-ac","1","-f","f32le","-"]);
+      const pcm=new Float32Array(stdout.buffer.slice(stdout.byteOffset,stdout.byteOffset+stdout.byteLength));
+      return (t:number)=>Math.sqrt(pcm.slice(t*48,(t+1)*48).reduce((sum,x)=>sum+x*x,0)/48);
+    };
+    const wet=await rms();delete p.sounds[0].hard_mute_drop;
+    const dry=await rms();
+    expect(wet(730)/dry(730)).toBeCloseTo(1,2);
+    expect(wet(743)/dry(743)).toBeCloseTo(.48,1);
+    expect(wet(753)/dry(753)).toBeLessThan(.001);
+    expect(wet(1420)/dry(1420)).toBeCloseTo(1,2);
+  },30_000);
+  it("preserves sample continuity through rate changes and reversals",()=>{
+    const data=new Float32Array(2*48000).fill(.35);
+    const out=resampleRamp(data,0,[{duration:500,from:0,to:250},{duration:375,from:250,to:1000},{duration:125,from:1000,to:875}]);
+    expect(out.length).toBe(96000);
+    expect(out.every(v=>Math.abs(v-.35)<.0001)).toBe(true);
+  });
   it("helpers: tempo-synced delay, piecewise expressions, cached IRs", () => {
     expect(delayMs({ bpm: 120, note: "1/8.", feedback: 0.3, mix: 0.2 } as never)).toBeCloseTo(375, 6);
     expect(delayMs({ bpm: 90, note: "1/4t", feedback: 0.3, mix: 0.2 } as never)).toBeCloseTo(444.444, 2);

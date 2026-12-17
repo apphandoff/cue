@@ -8,9 +8,12 @@ import { ease, evalLane, laneBlocks, pieceLayout, shotOffsets, soundStart, total
 import { walkItems, type AudioFx, type Automation, type Comp, type Move, type Project, type VideoItem } from "../schema.js";
 import { assetPath, cueDir, ensureDir } from "../store.js";
 import { filterScriptArgs, probe, run } from "./ffprobe.js";
+import {renderRamp,type WarpSegment} from "./varispeed.js";
 import { hear } from "./hear.js";
 
 export interface AudioInput {
+  controls?: VideoItem["audio"];
+  warp?: WarpSegment[];
   id: string;                  // sound id or video item id (sidechain key)
   label: string;               // "video:<item>#<piece>" | "sound:<id>"
   file: string;
@@ -83,9 +86,19 @@ async function collectVideo(root: string, v: VideoItem, globalItemStart: number,
     if (te <= ts) continue;
     gs = cs; ge = Math.min(ce, cs + (te - ts) / sp);
     const isFirst = L.index === 0, isLast = L.index === lay.length - 1 || end >= itemDur;
+    const segment=pc.ramp?{duration:ge-gs,from:pc.reversed?te:ts,to:pc.reversed?ts:te}:undefined;
+    const previous=out.at(-1);
+    if(segment && previous?.id===v.id && previous.warp?.at(-1)?.to===segment.from &&
+       Math.abs(previous.global_start_ms+previous.out_duration_ms-gs)<1) {
+      previous.warp.push(segment);
+      previous.out_duration_ms+=segment.duration;
+      previous.fade_out_ms=isLast?v.audio?.fade_out_ms??0:6;
+      continue;
+    }
     out.push({
+      controls:v.audio,warp:segment?[segment]:undefined,
       id: v.id, label: `video:${v.id}#${L.index}`, file, global_start_ms: Math.round(gs), trim_start_ms: ts, trim_end_ms: te, reversed: !!pc.reversed,
-      out_duration_ms: Math.floor(ge - gs), speed: sp, volume: vol, pan: v.audio?.pan ?? 0,
+      out_duration_ms: ge - gs, speed: sp, volume: vol, pan: v.audio?.pan ?? 0,
       lanes: { volume: volBlocks.length ? { rest: vol, blocks: volBlocks, offset_ms: globalItemStart - v.start_ms } : undefined, pan: panBlocks.length ? { rest: v.audio?.pan ?? 0, blocks: panBlocks, offset_ms: globalItemStart - v.start_ms } : undefined },
       fade_in_ms: isFirst ? v.audio?.fade_in_ms ?? 0 : 6, fade_out_ms: isLast ? v.audio?.fade_out_ms ?? 0 : 6, loop: false,
       effects: v.audio?.effects, automation: v.audio?.automation, automation_offset_ms: Math.round(gs - globalItemStart), is_speech_source: true,
@@ -134,12 +147,13 @@ export async function collectAudio(root: string, project: Project): Promise<Audi
     const outDur = Math.floor(s.loop ? room : Math.min(room, (te - trim) / speed));
     const vb = laneBlocks(s.moves, "volume"), pb = laneBlocks(s.moves, "pan");
     out.push({
+      controls:s,
       id: s.id, label: `sound:${s.id}`, file, global_start_ms: start, trim_start_ms: trim, trim_end_ms: te, reversed: false,
       out_duration_ms: outDur, speed, volume: s.volume ?? 1, pan: s.pan ?? 0,
       // sound moves run on the global movie clock
       lanes: { volume: vb.length ? { rest: s.volume ?? 1, blocks: vb, offset_ms: 0 } : undefined, pan: pb.length ? { rest: s.pan ?? 0, blocks: pb, offset_ms: 0 } : undefined },
       fade_in_ms: s.fade_in_ms ?? 0, fade_out_ms: s.fade_out_ms ?? 0, loop: !!s.loop,
-      duck: s.duck_under_speech, effects: s.effects, automation: s.automation, automation_offset_ms: 0, is_speech_source: s.category === "dialogue" || s.category === "voice",
+      duck: s.duck_under_speech, effects: s.effects, automation: s.automation, automation_offset_ms: (trim-ts)/speed, is_speech_source: s.category === "dialogue" || s.category === "voice",
     });
   }
   return out;
@@ -404,25 +418,37 @@ export interface MixResult { path: string; inputs: AudioInput[]; duration_ms: nu
  * Mix every audible stream into one 48 kHz stereo file (or null when the project is silent).
  * `range` trims the final mix (render_waveform); `loudnorm` targets -14 LUFS / -1.5 dBTP.
  */
-export async function mixAudio(root: string, project: Project, opts: { loudnorm?: boolean; out?: string; range?: Span; codec?: "aac" | "pcm" | "opus" } = {}): Promise<MixResult | null> {
-  const inputs = await collectAudio(root, project);
+export async function mixAudio(root: string, project: Project, opts: { loudnorm?: boolean; out?: string; range?: Span; codec?: "aac" | "pcm" | "opus"; bitrate?: string; inputs?:AudioInput[] } = {}): Promise<MixResult | null> {
+  const inputs = opts.inputs??await collectAudio(root, project);
   if (!inputs.length) return null;
   const total = totalDuration(project);
   const speech = inputs.some((i) => i.duck) ? await speechSpans(root, inputs) : [];
+  const dialogue=mergeSpans(inputs.filter(a=>a.is_speech_source&&!a.controls?.ducking)
+    .map(a=>({start_ms:a.global_start_ms,end_ms:a.global_start_ms+a.out_duration_ms})),0);
+  const warped = await Promise.all(inputs.map(a=>a.warp?renderRamp(root,a.file,a.warp):undefined));
   const g: Graph = { chains: [], extraInputs: [], n: 0 };
   const scSources = new Set(inputs.map((a) => a.effects?.compressor?.sidechain_asset_id).filter(Boolean) as string[]);
   const args: string[] = ["-hide_banner", "-loglevel", "error", "-y"];
   const positioned: string[] = [];
   const byId = new Map<string, string[]>();
   inputs.forEach((a, i) => {
-    args.push("-i", a.file);
     const f: string[] = [];
-    f.push(`atrim=start=${sec(a.trim_start_ms)}${a.trim_end_ms !== undefined ? `:end=${sec(a.trim_end_ms)}` : ""}`, "asetpts=PTS-STARTPTS");
-    if (a.reversed) f.push("areverse");
-    f.push(...atempoChain(a.speed));
+    const ctl=a.controls;
+    if(warped[i]) args.push("-f","f32le","-ar","48000","-ac","2","-i",warped[i]!);
+    else {
+      args.push("-i", a.file);
+      f.push(`atrim=start=${sec(a.trim_start_ms)}${a.trim_end_ms !== undefined ? `:end=${sec(a.trim_end_ms)}` : ""}`, "asetpts=PTS-STARTPTS");
+      if (a.reversed) f.push("areverse");
+      f.push(...atempoChain(a.speed));
+    }
     f.push("aresample=48000", "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo");
+    if (ctl?.pitch_shift) f.push(`rubberband=pitch=${2**(ctl.pitch_shift/12)}:transients=crisp:channels=together`);
     if (a.loop) {
       const loopLen = ((a.trim_end_ms ?? 0) - a.trim_start_ms) / a.speed;
+      // De-click the two loop endpoints without changing the sample period.
+      const dur=sec(loopLen),fade=sec(Math.min(loopLen*.05,2));
+      f.push(`apad=whole_dur=${dur}`,`atrim=end=${dur}`,`afade=in:d=${fade}`,
+        `afade=out:st=${sec(Math.max(0,loopLen-Number(fade)*1000))}:d=${fade}`);
       f.push(`aloop=loop=-1:size=${Math.max(1, Math.round((loopLen / 1000) * 48000))}`);
     }
     f.push(`atrim=end=${sec(a.out_duration_ms)}`, "asetpts=N/SR/TB");
@@ -431,13 +457,28 @@ export async function mixAudio(root: string, project: Project, opts: { loudnorm?
     const sidechained = !!a.effects?.compressor?.sidechain_asset_id;
     let cur = dspRack(root, g, a, raw, sidechained);
     const post: string[] = [];
-    if (a.fade_in_ms > 0) post.push(`afade=t=in:st=0:d=${sec(Math.min(a.fade_in_ms, a.out_duration_ms))}`);
-    if (a.fade_out_ms > 0) post.push(`afade=t=out:st=${sec(Math.max(0, a.out_duration_ms - a.fade_out_ms))}:d=${sec(Math.min(a.fade_out_ms, a.out_duration_ms))}`);
+    const curve={linear:"tri",log:"log",exp:"exp"}[ctl?.fade_curve??"linear"];
+    if (a.fade_in_ms > 0) post.push(`afade=t=in:st=0:d=${sec(Math.min(a.fade_in_ms, a.out_duration_ms))}:curve=${curve}`);
+    if (a.fade_out_ms > 0) post.push(`afade=t=out:st=${sec(Math.max(0, a.out_duration_ms - a.fade_out_ms))}:d=${sec(Math.min(a.fade_out_ms, a.out_duration_ms))}:curve=${curve}`);
     // volume: static × lane (sound/video moves) | automation volume replaces the static gain
     const autoVol = a.automation?.volume ? pwlExpr(autoPoints(a.automation.volume, a.automation_offset_ms)) : null;
-    if (autoVol) post.push(`volume='${autoVol}':eval=frame`);
+    if(ctl?.volume_db!==undefined) {
+      const db=ctl.volume_db;
+      if(typeof db==="number")post.push(`volume=${db}dB`);
+      else {
+        const expr=pwlExpr(autoPoints(db,a.automation_offset_ms));
+        post.push(`aeval=exprs='val(ch)*pow(10,0.05*(${expr}))':c=stereo`);
+      }
+    } else if (autoVol) post.push(`volume='${autoVol}':eval=frame`);
     else post.push(`volume=${a.volume.toFixed(4)}`);
     if (a.lanes.volume && a.volume > 0) post.push(`volume='${pwlExpr(lanePoints(a.lanes.volume, a.global_start_ms, a.out_duration_ms, (v) => v / a.volume))}':eval=frame`);
+    if(ctl?.hard_mute_drop?.length){
+      for(const d of ctl.hard_mute_drop) {
+        const t0=sec(d.at_ms-a.automation_offset_ms),t1=sec(d.resume_ms-a.automation_offset_ms);
+        const k=`clip(min(t-(${t0}),(${t1})+${sec(d.ramp_ms)}-t)/${sec(d.ramp_ms)},0,1)`;
+        post.push(`aeval=exprs='val(ch)*(1-(1-pow(10,-3.5))*${k})':c=stereo`);
+      }
+    }
     // pan (balance law), static + lane + automation
     const panPts = a.automation?.pan ? autoPoints(a.automation.pan, a.automation_offset_ms) : a.lanes.pan ? lanePoints(a.lanes.pan, a.global_start_ms, a.out_duration_ms, (v) => v) : null;
     if (post.length) { const o = lbl(g, "p"); g.chains.push(`[${cur}]${post.join(",")}[${o}]`); cur = o; }
@@ -454,6 +495,10 @@ export async function mixAudio(root: string, project: Project, opts: { loudnorm?
     const o = lbl(g, "pos");
     g.chains.push(`[${cur}]${a.global_start_ms > 0 ? `adelay=delays=${Math.round(a.global_start_ms)}:all=1,` : ""}asetpts=N/SR/TB[${o}]`);
     cur = o;
+    if(ctl?.ducking) {
+      const d=ctl.ducking,e=duckExpr(dialogue,lin(d.duck_db),d.attack_ms,d.release_ms);
+      if(e){const o=lbl(g,"duck");g.chains.push(`[${cur}]aeval=exprs='val(ch)*(${e})':c=stereo[${o}]`);cur=o;}
+    }
     if (a.duck && a.volume > 0) {
       const e = duckExpr(speech, Math.min(1, a.duck.target_volume / a.volume), a.duck.attack_ms, a.duck.release_ms);
       if (e) { const d = lbl(g, "duck"); g.chains.push(`[${cur}]volume='${e}':eval=frame[${d}]`); cur = d; }
@@ -511,7 +556,7 @@ export async function mixAudio(root: string, project: Project, opts: { loudnorm?
   const outPath = opts.out ?? path.join(ensureDir(cueDir(root, "cache", "audio")), `mix_${Date.now()}_${process.pid}.${ext}`);
   const scriptPath = `${outPath}.filter.txt`;
   fs.writeFileSync(scriptPath, filter);
-  const enc = codec === "pcm" ? ["-c:a", "pcm_s16le"] : codec === "opus" ? ["-c:a", "libopus", "-b:a", "160k"] : ["-c:a", "aac", "-b:a", "192k"];
+  const enc = codec === "pcm" ? ["-c:a", "pcm_s16le"] : codec === "opus" ? ["-c:a", "libopus", "-b:a", opts.bitrate??"160k"] : ["-c:a", "aac", "-b:a", opts.bitrate??"192k"];
   try {
     if (!opts.loudnorm) await run("ffmpeg", [...args, ...(await filterScriptArgs(scriptPath)), "-map", "[mix]", ...enc, "-ar", "48000", "-ac", "2", outPath]);
     else {
@@ -519,7 +564,7 @@ export async function mixAudio(root: string, project: Project, opts: { loudnorm?
       const pre = `${outPath}.pre.wav`;
       try {
         await run("ffmpeg", [...args, ...(await filterScriptArgs(scriptPath)), "-map", "[mix]", "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "2", pre]);
-        await loudnormFile(pre, outPath, -14, rangeF, enc);
+        await loudnormFile(pre, outPath, project.loudness_master?.target_lufs??-14, rangeF, enc,project.loudness_master?.true_peak_dbtp);
       } finally { fs.rmSync(pre, { force: true }); }
     }
   } finally {
@@ -530,20 +575,34 @@ export async function mixAudio(root: string, project: Project, opts: { loudnorm?
 
 /** Two-pass loudnorm (linear when the true-peak budget allows) to `target` LUFS / -1.5 dBTP, then a residual gain trim
  *  through a true-peak limiter if the result is still >0.5 LU off (short or very dynamic mixes). */
-export async function loudnormFile(input: string, out: string, target: number, tail: string, enc: string[]): Promise<void> {
-  const m = await run("ffmpeg", ["-hide_banner", "-nostats", "-i", input, "-af", `loudnorm=I=${target}:TP=-1.5:LRA=11:print_format=json`, "-f", "null", "-"], { allowFail: true });
+export async function loudnormFile(input: string, out: string, target: number, tail: string, enc: string[], peak = -1): Promise<void> {
+  const ceiling=Math.max(-9,peak-.7);
+  const m = await run("ffmpeg", ["-hide_banner", "-nostats", "-i", input, "-af", `loudnorm=I=${target}:TP=${ceiling}:LRA=11:print_format=json`, "-f", "null", "-"], { allowFail: true });
   const j = JSON.parse(m.stderr.slice(m.stderr.lastIndexOf("{"), m.stderr.lastIndexOf("}") + 1) || "{}") as Record<string, string>;
   const ok = ["input_i", "input_tp", "input_lra", "input_thresh"].every((k) => Number.isFinite(Number(j[k])));
   const ln = ok && Number(j.input_i) > -70
-    ? `loudnorm=I=${target}:TP=-1.5:LRA=11:measured_I=${j.input_i}:measured_TP=${j.input_tp}:measured_LRA=${j.input_lra}:measured_thresh=${j.input_thresh}:offset=${j.target_offset ?? 0}:linear=true`
-    : `loudnorm=I=${target}:TP=-1.5:LRA=11`;
+    ? `loudnorm=I=${target}:TP=${ceiling}:LRA=11:measured_I=${j.input_i}:measured_TP=${j.input_tp}:measured_LRA=${j.input_lra}:measured_thresh=${j.input_thresh}:offset=${j.target_offset ?? 0}:linear=true`
+    : `loudnorm=I=${target}:TP=${ceiling}:LRA=11`;
   const mid = `${out}.ln.wav`;
   try {
     await run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-i", input, "-af", `${ln},aresample=48000`, "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "2", mid]);
     const got = await measureLoudness(mid);
     const d = target - got.lufs;
-    const trim = Number.isFinite(d) && Math.abs(d) > 0.5 && got.lufs > -70 ? `volume=${d.toFixed(2)}dB,alimiter=limit=${(10 ** (-1.5 / 20)).toFixed(4)}:level=false:attack=1:release=60,` : "";
-    await run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-i", mid, "-af", `${trim}aresample=48000${tail}`, ...enc, "-ar", "48000", "-ac", "2", out]);
+    const trim = Number.isFinite(d) && Math.abs(d) > 0.5 && got.lufs > -70 ? `volume=${d.toFixed(2)}dB,alimiter=limit=${(10 ** (ceiling / 20)).toFixed(4)}:level=false:attack=1:release=60,` : "";
+    // Measure the *encoded* signal. AAC and Opus may overshoot between samples.
+    // Always correct from float, so retries never transcode an earlier attempt.
+    let headroom=ceiling,gain=0;
+    for(let pass=0;pass<4;pass++){
+      const correction=pass?`volume=${gain}dB,aresample=192000,alimiter=limit=${lin(headroom)}:level=false:latency=1:attack=2:release=60,`:"";
+      await run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-i", mid, "-af", `${trim}${correction}aresample=48000${tail}`, ...enc, "-ar", "48000", "-ac", "2", out]);
+      const encoded=await measureLoudness(out);
+      if(!Number.isFinite(encoded.lufs)||encoded.lufs<=-70)break;
+      const delta=target-encoded.lufs;
+      if(encoded.true_peak_db<=peak&&(tail||Math.abs(delta)<=.65))break;
+      if(!tail)gain+=delta;
+      if(encoded.true_peak_db>peak)headroom-=encoded.true_peak_db-peak+.25;
+      if(pass===3 && (encoded.true_peak_db>peak||(!tail&&Math.abs(delta)>1))) throw new Error(`master missed target (${encoded.lufs} LUFS, ${encoded.true_peak_db} dBTP)`);
+    }
   } finally { fs.rmSync(mid, { force: true }); }
 }
 
@@ -563,7 +622,7 @@ export async function spectrogramPng(audioFile: string, outPng: string, width = 
 
 /** Integrated loudness / true peak of a file (ebur128). */
 export async function measureLoudness(file: string): Promise<{ lufs: number; true_peak_db: number; lra: number }> {
-  const r = await run("ffmpeg", ["-hide_banner", "-nostats", "-i", file, "-filter_complex", "ebur128=peak=true", "-f", "null", "-"], { allowFail: true });
+  const r = await run("ffmpeg", ["-hide_banner", "-nostats", "-i", file, "-vn", "-af", "ebur128=peak=true", "-f", "null", "-"], { allowFail: true });
   const tail = r.stderr.slice(r.stderr.lastIndexOf("Summary:"));
   const num = (re: RegExp) => { const m = tail.match(re); return m ? Number(m[1]) : NaN; };
   return { lufs: num(/I:\s+(-?[\d.]+) LUFS/), true_peak_db: num(/Peak:\s+(-?[\d.]+) dBFS/), lra: num(/LRA:\s+(-?[\d.]+) LU/) };

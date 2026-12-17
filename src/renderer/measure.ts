@@ -94,6 +94,6 @@ export async function measureFrame(root: string, project: Project, shotId: strin
   if (missing.length) return { shot_id: shotId, time_ms: t, items: [], warnings: missing };
   const r = await Renderer.get();
   const nodes = await r.measure(await stillScene(r, root, project, (sc) => sceneAtShot(sc, shot, t)));
-  const items = nodes.map((n) => ({ id: n.id, type: n.type, rect: rr(n.rect), ...(n.line_count !== undefined ? { line_count: n.line_count } : {}), }));
+  const items = nodes.map((n) => ({ id: n.id, type: n.type, rect: rr(n.rect), ...(n.line_count !== undefined ? { line_count: n.line_count } : {}), ...(n.words?{words:n.words,ink_bounds:n.text_rect}:{}), }));
   return { shot_id: shotId, time_ms: t, items, warnings: lint(nodes, project.stage, shotId, t) };
 }

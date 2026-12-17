@@ -12,7 +12,7 @@
     "mcp": "tsx src/mcp.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:unit": "vitest run tests/math.test.ts tests/motion.test.ts tests/ops.test.ts tests/ops-all.test.ts tests/audio.test.ts tests/core-v03.test.ts",
+    "test:unit": "vitest run tests/math.test.ts tests/motion.test.ts tests/ops.test.ts tests/ops-all.test.ts tests/audio.test.ts tests/core-v03.test.ts tests/studio-v03.test.ts",
     "test:e2e": "vitest run tests/e2e.test.ts"
   },
   "engines": {

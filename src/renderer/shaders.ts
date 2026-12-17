@@ -54,6 +54,15 @@ ${GLSL_HELPERS}
 ${COLOR}
 `;
 
+const triangularNoise=`
+float ditherNoise(vec2 p){
+  // Difference of two spatially high-passed uniform fields, each remapped
+  // to a uniform marginal. Triangular PDF, bounded by a single code value.
+  float a=fract(52.9829189*fract(dot(p,vec2(.06711056,.00583715))));
+  float b=fract(52.9829189*fract(dot(p.yx+vec2(143.,7.),vec2(.06711056,.00583715))));
+  return a-b;
+}
+`;
 const fs = (body: string) => HEAD + body;
 
 // ───────────────────────────── plumbing ─────────────────────────────
@@ -63,7 +72,7 @@ export const CORE: Record<string, string> = {
   /** DOM plate upload (sRGB, straight alpha from texElementSubImage2D) → linear premultiplied */
   upload: fs(`uniform float u_op; uniform int u_premul; void main(){ vec4 c = S(v_uv); vec3 s = u_premul == 1 ? unpm(c) : c.rgb; o = vec4(srgb2lin(s) * c.a, c.a) * u_op; }`),
   /** linear premultiplied → sRGB canvas (flipped), optional straight alpha, ordered dither */
-  present: fs(`uniform int u_alpha; uniform int u_tv; void main(){
+  present: fs(triangularNoise+`uniform int u_alpha; uniform int u_tv; uniform float u_dither; void main(){
     vec4 c = texture(u_src, vec2(v_uv.x, 1.0 - v_uv.y));
     float a = clamp(c.a, 0.0, 1.0);
     vec3 s = lin2srgb(unpm(vec4(c.rgb, max(c.a, 1e-5))));
@@ -76,11 +85,11 @@ export const CORE: Record<string, string> = {
       float r = y + 1.5748 * cr, b = y + 1.8556 * cb;
       s = vec3(r, (y - 0.2126 * r - 0.0722 * b) / 0.7152, b);
     }
-    s += (hash12(gl_FragCoord.xy) - 0.5) / 255.0;
+    s+=ditherNoise(gl_FragCoord.xy)*u_dither/255.;
     if (u_alpha == 1) o = vec4(s * a, a); else o = vec4(s * a + (1.0 - a) * vec3(0.0), 1.0);
   }`),
   /** to 16-bit-friendly sRGB (non-flipped; rows top→bottom) for readPixels */
-  encode: fs(`uniform int u_alpha; uniform int u_dither; void main(){ vec4 c = S(v_uv); float a = clamp(c.a, 0.0, 1.0); vec3 s = lin2srgb(unpm(vec4(c.rgb, max(c.a, 1e-5)))); o = u_alpha == 1 ? vec4(s, a) : vec4(s * a, 1.0); if (u_dither == 1) { vec2 p = gl_FragCoord.xy; float n = fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))) + fract(52.9829189 * fract(dot(p + 17.0, vec2(0.06711056, 0.00583715)))) - 1.0; o.rgb = clamp(o.rgb + n / 255.0, 0.0, 1.0); } }`),
+  encode: fs(triangularNoise+`uniform int u_alpha; uniform float u_dither; void main(){ vec4 c = S(v_uv); float a = clamp(c.a, 0.0, 1.0); vec3 s = lin2srgb(unpm(vec4(c.rgb, max(c.a, 1e-5)))); o = u_alpha == 1 ? vec4(s, a) : vec4(s * a, 1.0); o.rgb=clamp(o.rgb+ditherNoise(gl_FragCoord.xy)*u_dither/255.,0.,1.); }`),
   solid: fs(`uniform vec4 u_color; void main(){ o = u_color; }`),
   noise: fs(`uniform vec4 u_color; uniform float u_intensity; uniform float u_seed; void main(){
     vec2 p = v_uv * u_res; float n = hash12(p + fract(u_time * 0.001) * 917.0 + u_seed * 13.0) - 0.5;

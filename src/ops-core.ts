@@ -96,7 +96,7 @@ export function normalizeKeys(v: unknown, parentKey = ""): unknown {
 
 // ───────────────────────────── $ref binding ─────────────────────────────
 
-const isIdKey = (k: string) => k === "id" || k.endsWith("_id") || k.endsWith("_ids") || k === "target" || k === "source" || k === "anchor_lock" || k === "pin_to_range";
+const isIdKey = (k: string) => k === "id" || k.endsWith("_id") || k.endsWith("_ids") || k === "target" || k === "source" || k === "matte_source" || k === "anchor_lock" || k === "pin_to_range";
 export function resolveRefs(value: unknown, refs: Record<string, string>, key = ""): unknown {
   if (typeof value === "string") {
     if (value.startsWith("$") && /^\$[A-Za-z_][A-Za-z0-9_]*$/.test(value) && isIdKey(key)) {
@@ -253,7 +253,11 @@ export function boundsOf(items: Item[]): { x: number; y: number; w: number; h: n
 
 export function assetRefs(it: Item): string[] {
   const out: string[] = [];
-  if (it.type === "video" || it.type === "image") out.push(it.src);
+  if (it.type === "video" || it.type === "image") {
+    out.push(it.src);
+    const f=it.cutout?.interior_fill;
+    if(f&&typeof f==="object"&&"src" in f)out.push(f.src);
+  }
   if ((it.type === "text" || it.type === "captions") && it.font_url) out.push(it.font_url);
   if (it.type === "text") for (const r of it.styles ?? []) if (r.style.font_url) out.push(r.style.font_url);
   for (const f of it.fills ?? []) if (f.image) out.push(f.image.src);
