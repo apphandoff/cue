@@ -12,6 +12,7 @@ import {
   defOp, findShot, mustItem, mustType, idArg, msInt, refName, obj, insertItem, cloneWithFreshIds, boundsOf, patch, type ItemLoc, type OpCtx,
 } from "../ops-core.js";
 import { sliceItem } from "./time.js";
+import { parseStyled, palette } from "../tokens.js";
 
 const pivotPreset = z.enum(["center", "top-left", "top-right", "bottom-left", "bottom-right", "top", "bottom", "left", "right"]);
 const anchorArg = pivotPreset;
@@ -629,7 +630,7 @@ defOp({
     if (!r.success) throw new Error(r.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
     if (Object.keys(r.data).length) l.item.layer_fx = r.data; else delete l.item.layer_fx;
     if (a.shadows === null) delete l.item.shadows;
-    else if (a.shadows) l.item.shadows = a.shadows.map((s) => ShadowSchema.parse({ id: s.id ?? ctx.fresh("shadow"), ...s }));
+    else if (a.shadows) l.item.shadows = a.shadows.map((s) => parseStyled(ShadowSchema, { id: s.id ?? ctx.fresh("shadow"), ...s }, palette(ctx.p.tokens)));
     ctx.modified.add(l.shot.id);
   },
 });
@@ -641,7 +642,7 @@ defOp({
   run(ctx, a) {
     const l = mustItem(ctx.p, a.item_id);
     const { item_id, ref, ...rest } = a; void item_id; void ref;
-    const s: Shadow = ShadowSchema.parse(strip({ ...rest, id: a.id ?? ctx.fresh("shadow") }));
+    const s: Shadow = parseStyled(ShadowSchema, strip({ ...rest, id: a.id ?? ctx.fresh("shadow") }), palette(ctx.p.tokens));
     l.item.shadows = [...(l.item.shadows ?? []), s];
     if (l.item.shadows.length > 16) throw new Error("at most 16 shadows per layer");
     ctx.modified.add(l.shot.id);
@@ -662,7 +663,7 @@ defOp({
   run(ctx, a) {
     const { loc, i } = findShadow(ctx, a.shadow_id);
     const { shadow_id, ...rest } = a; void shadow_id;
-    loc.item.shadows![i] = ShadowSchema.parse({ ...loc.item.shadows![i], ...strip(rest) });
+    loc.item.shadows![i] = parseStyled(ShadowSchema, { ...loc.item.shadows![i], ...strip(rest) }, palette(ctx.p.tokens));
     ctx.modified.add(loc.shot.id);
   },
 });

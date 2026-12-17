@@ -1,6 +1,8 @@
 // cue v0.2 — project.json schema (Zod) + TS types + v0.1 → v0.2 migration.
 // Spatial unit: canvas px. Time unit: integer ms (shot-local for items/moves/camera, global for sounds/markers).
 import { z } from "zod";
+import { defaults, tokenSchema } from "./tokens.js";
+import { linkSchema, macroSchema, spaceSchema } from "./recipe.js";
 
 // ───────────────────────────── enums ─────────────────────────────
 
@@ -336,7 +338,13 @@ const ClipAudioSchema = z.strictObject({
 
 // ───────────────────────────── items ─────────────────────────────
 
+export const planes = ["bg","behind_subject","subject","front","hud"] as const;
+export const stackFields = {
+  plane: z.enum(planes).optional(), layer_order: z.number().min(0).max(99).optional(),
+  layer_depth_z: z.number().optional(),
+};
 const baseFields = {
+  ...stackFields,
   id,
   name: z.string().optional(),
   start_ms: ms,
@@ -780,7 +788,11 @@ export const BrandSchema = z.strictObject({
 export type Brand = z.infer<typeof BrandSchema>;
 
 export const ProjectSchema = z.strictObject({
-  version: z.literal("0.2"),
+  version: z.enum(["0.2", "0.3"]),
+  tokens: tokenSchema.default(() => ({ ...defaults })),
+  macros: z.array(macroSchema).optional(),
+  anchors: z.array(linkSchema).optional(),
+  space: spaceSchema.optional(),
   stage: StageSchema,
   shots: z.array(ShotSchema),
   comps: z.array(CompSchema).default([]),

@@ -12,6 +12,12 @@ import "./ops/motion.js";
 import "./ops/fx.js";
 import "./ops/av.js";
 import "./ops/power.js";
+import "./macros.js";
+import { bindAnchor, rippleAnchors } from "./anchors.js";
+import { anchorFields } from "./recipe.js";
+import { palette, parseStyled } from "./tokens.js";
+import { stackFields } from "./schema.js";
+import { findItem } from "./ops-core.js";
 
 export { EditError, findItem, findShot, validateProject, assetRefs, checkedParse, nullOracle, OPS } from "./ops-core.js";
 export type { Oracle, ItemLoc } from "./ops-core.js";
@@ -32,34 +38,68 @@ export async function applyOps(input: Project, rawOps: unknown[], opts: ApplyOpt
   const modified = new Set<string>();
   const results: Array<Record<string, unknown>> = [];
   const oracle = opts.oracle ?? nullOracle;
-  for (let i = 0; i < rawOps.length; i++) {
-    const raw = rawOps[i] as Record<string, unknown>;
+  let count = 0;
+  async function execute(raw: Record<string,unknown>, i: number, refs: Record<string,string>, depth = 0) {
     const name = typeof raw?.op === "string" ? raw.op : undefined;
     try {
+      if (++count > 5000 || depth > 16) throw new Error("recursive or excessive recipe expansion");
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("each op must be an object with an \"op\" field");
       if (!name) throw new Error("missing \"op\"");
       const def = OPS.get(name);
       if (!def) throw new Error(`unknown op "${name}"${suggest(name)}`);
       const { op: _op, ...args } = raw;
       void _op;
-      const norm = resolveRefs(normalizeKeys(args), refs) as Record<string, unknown>;
-      const parsed = def.schema.safeParse(norm);
-      if (!parsed.success) throw new Error(formatZodError(parsed.error));
+      const norm = normalizeKeys(args) as Record<string, unknown>;
+      const defaults = project.space?.dial_defaults[name];
+      const input: Record<string, unknown> = {...(defaults && typeof defaults === "object" ? defaults : {}), ...norm};
+      if (name === "add_marker" || name === "update_marker") {
+        if (input.name !== undefined) { input.label = input.name; delete input.name; }
+        if (input.time_ms !== undefined) { input.at_ms = input.time_ms; delete input.time_ms; }
+      }
+      const extras: Record<string,unknown> = {};
+      if (name !== "set_anchor") for (const k of Object.keys({...anchorFields, ...stackFields})) {
+        if (k in input && !(def.schema instanceof z.ZodObject && k in def.schema.shape)) {
+          extras[k] = input[k]; delete input[k];
+        }
+      }
+      const normArgs = name === "define_macro" ? input : resolveRefs(input, refs);
+      const data = name === "define_macro" || name === "apply_macro" || name === "set_token"
+        ? def.schema.parse(normArgs) : parseStyled(def.schema, normArgs, palette(project.tokens));
       const info: Record<string, unknown> = {};
-      const ctx: OpCtx = { p: project, modified, oracle, root: opts.root, fresh: freshIdFactory(project), info };
-      const created = await def.run(ctx, parsed.data);
+      const ctx: OpCtx = { p: project, modified, oracle, root: opts.root, fresh: freshIdFactory(project), info,
+        expand: async ops => {
+          const scope = {...refs};
+          for (const o of ops) await execute(o as Record<string,unknown>, i, scope, depth+1);
+          ctx.p = project;
+        },
+      };
+      const created = await def.run(ctx, data);
+      if (Object.keys(extras).length) {
+        const ext = z.strictObject({...anchorFields,...stackFields}).parse(resolveRefs(extras,refs));
+        const {anchor, anchor_lock, pin_to_range, ...stack} = ext;
+        const target_id = typeof created === "string" ? created : (data as {item_id:string}).item_id;
+        if (!target_id) throw new Error("a timed layer, move or sound is required");
+        if (anchor || anchor_lock || pin_to_range) bindAnchor(project,{target_id,anchor,anchor_lock,pin_to_range});
+        if (Object.keys(stack).length) {
+          const loc = findItem(project,target_id);
+          if (!loc) throw new Error("a visual layer is required for depth");
+          Object.assign(loc.item,stack);
+        }
+      }
+      rippleAnchors(project, modified);
       project = checkedParse(project, opts.root);
-      const ref = (parsed.data as { ref?: string }).ref;
+      const ref = (data as { ref?: string }).ref;
       if (ref) {
         if (ref in refs) throw new Error(`ref "${ref}" already defined in this batch`);
         if (typeof created !== "string") throw new Error(`op "${name}" creates nothing to bind as ref "${ref}"`);
         refs[ref] = created;
       }
-      results.push({ op: name, ...(typeof created === "string" ? { id: created } : {}), ...info });
+      if (!depth) results.push({ op: name, ...(typeof created === "string" ? { id: created } : {}), ...info });
     } catch (e) {
-      throw e instanceof EditError ? e : new EditError(i, name, (e as Error).message);
+      throw e instanceof EditError ? e : new EditError(i, name, e instanceof z.ZodError ? formatZodError(e) : (e as Error).message);
     }
   }
+  for (let i=0; i<rawOps.length; i++) await execute(rawOps[i] as Record<string,unknown>,i,refs);
   const live = new Set([...project.shots.map((s) => s.id), ...project.comps.flatMap((c) => c.shots.map((s) => s.id))]);
   return { project, refs, modified_shots: [...modified].filter((id) => live.has(id)), applied: rawOps.length, results };
 }

@@ -4,6 +4,14 @@
 import path from "node:path";
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import { evaluateProject } from "../tokens.js";
+import { planes } from "../schema.js";
+
+function ordered(items: Item[]) {
+  if (!items.some(it => it.plane || it.layer_order !== undefined)) return items;
+  const stack = (it: Item) => 100 * planes.indexOf(it.plane ?? "bg") + (it.layer_order ?? 0);
+  return [...items].sort((a,b) => stack(a)-stack(b));
+}
 import {
   activeAtShots, cameraAt, clamp, contentTime, ease, laneAt, laneBlocks, lerp, noise1, numLane, poseAt, positionAt,
   seededShuffle, shotLaneAt, speedCutWhoosh, staggerOffsets, videoSourceAt,
@@ -736,7 +744,7 @@ class ShotBuilder {
       if (lay.width_sizing === "hug") { delete st.width; st.width = "max-content"; }
       if (lay.height_sizing === "hug") { delete st.height; st.height = "max-content"; }
     }
-    const kids = it.children ?? [];
+    const kids = ordered(it.children ?? []);
     const rw = it.w ?? w, rh = it.h ?? h;
     const followM = it.members_follow === false ? M.mul(m, M.translate(0, 0)) : m;
     for (const c of kids) {
@@ -793,7 +801,7 @@ class ShotBuilder {
   }
 
   group(it: GroupItem, pose: Pose, t: number, rt: RT, m: M.M4, z: number, depth: number): void {
-    const kids = it.children ?? [];
+    const kids = ordered(it.children ?? []);
     const states = groupAnimStates(it, t, this.sc.project.easing_presets);
     kids.forEach((c, i) => {
       const crt = this.resolveChild(c, t, m, z, rt.key + "/", depth, it, pose.w ?? 0, pose.h ?? 0, it.w ?? pose.w ?? 0, it.h ?? pose.h ?? 0, false);
@@ -845,7 +853,7 @@ class ShotBuilder {
       sub.setupCamera({ x: 0, y: 0, r: 0 });
       const bg = shotBgCss(L.shot, comp.background, this.sc.media);
       const nodes: NodeScene[] = [];
-      for (const c of L.shot.items) { const r = sub.resolve(c, sub.tc, M.ident(), 0, `${it.id}:${L.shot.id}/`, 2); if (r) nodes.push(emit(r, () => undefined)); }
+      for (const c of ordered(L.shot.items)) { const r = sub.resolve(c, sub.tc, M.ident(), 0, `${it.id}:${L.shot.id}/`, 2); if (r) nodes.push(emit(r, () => undefined)); }
       inner.push({ k: `cs_${L.shot.id}`, st: { position: "absolute", left: "0", top: "0", width: px(comp.width), height: px(comp.height), background: bg, overflow: "hidden", perspective: px(sub.cam.perspective), "perspective-origin": "50% 50%" }, ch: [{ k: "cam", st: { position: "absolute", inset: "0", "transform-origin": "50% 50%", "transform-style": "preserve-3d", transform: sub.camCss }, ch: nodes }] });
       // comp shot effects run as this plate's effects
       const fx = sub.effects(L.shot, L.shot.effects, sub.tc, (p) => shotLaneAt(L.shot, p, sub.tc, sub.ectx));
@@ -1509,7 +1517,7 @@ function buildShot(sc: SceneCtx, fonts: Fonts, shot: Shot, t: number, tg: number
   if (dof) b.fxDof = dof.p;
   if (mb) b.fxMb = { shutter_angle: 180, samples: 12, camera: true, ...mb.p };
   const asm = new PlateAsm(b, shot.id);
-  for (const it of shot.items) {
+  for (const it of ordered(shot.items)) {
     const rt = b.resolve(it, tc, M.ident(), 0, "", 0);
     if (!rt) continue;
     asm.add(rt, !!dof || !!mb);
@@ -1587,7 +1595,8 @@ function finish(sc: SceneCtx, fonts: Fonts, shots: ShotScene[], label: string, o
 
 /** Scene at global movie time T (handles transitions). */
 export function sceneAtGlobal(sc: SceneCtx, T: number, frame?: GlobalFrame): FrameScene {
-  const p = sc.project;
+  const p = evaluateProject(sc.project);
+  if (p !== sc.project) { sc = { ...sc, project: p }; frame = undefined; }
   const f = frame ?? activeAtShots(p.shots, T);
   const fonts = new Fonts(sc.media, p.brand);
   fonts.family(DEFAULT_FAMILY);
@@ -1599,7 +1608,11 @@ export function sceneAtGlobal(sc: SceneCtx, T: number, frame?: GlobalFrame): Fra
 
 /** Scene for one shot at shot-local time (no transitions): measure_frame / render_still. */
 export function sceneAtShot(sc: SceneCtx, shot: Shot, local: number): FrameScene {
-  const p = sc.project;
+  const p = evaluateProject(sc.project);
+  if (p !== sc.project) {
+    sc = { ...sc, project: p };
+    shot = p.shots.find(s => s.id === shot.id) ?? p.comps.flatMap(c => c.shots).find(s => s.id === shot.id) ?? shot;
+  }
   const fonts = new Fonts(sc.media, p.brand);
   fonts.family(DEFAULT_FAMILY);
   let start = 0;

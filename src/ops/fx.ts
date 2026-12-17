@@ -5,6 +5,7 @@ import { EFFECTS, LOOKS, validateEffect, type ColorGrade } from "../effects.js";
 import { videoSourceMs } from "../math.js";
 import { defOp, findShot, mustItem, mustType, idArg, msInt, refName, obj, insertItem, merge, type OpCtx } from "../ops-core.js";
 import { strip } from "./layers.js";
+import { parseStyled, palette } from "../tokens.js";
 
 type Owner = { effects: Effect[]; moves: () => NonNullable<Item["moves"]>; shot: Shot; label: string };
 function fxOwner(ctx: OpCtx, a: { item_id?: string; shot_id?: string }): Owner {
@@ -28,11 +29,9 @@ function findEffect(ctx: OpCtx, id: string): { e: Effect; list: Effect[]; shot: 
   throw new Error(`effect "${id}" not found`);
 }
 function parseEffect(ctx: OpCtx, raw: Record<string, unknown>): Effect {
-  const r = EffectSchema.safeParse({ id: raw.id ?? ctx.fresh(String(raw.type ?? "fx")), ...raw });
-  if (!r.success) throw new Error(r.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
-  validateEffect(r.data, ctx.p.custom_effects);
-  for (const [, m] of Object.entries(r.data.maps ?? {})) if (m.source === "item" && m.item_id) mustItem(ctx.p, m.item_id);
-  return r.data;
+  const effect = parseStyled(EffectSchema, { id: raw.id ?? ctx.fresh(String(raw.type ?? "fx")), ...raw }, palette(ctx.p.tokens), e => validateEffect(e, ctx.p.custom_effects));
+  for (const [, m] of Object.entries(effect.maps ?? {})) if (m.source === "item" && m.item_id) mustItem(ctx.p, m.item_id);
+  return effect;
 }
 
 defOp({

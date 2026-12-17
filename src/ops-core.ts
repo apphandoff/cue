@@ -10,6 +10,7 @@ import {
   type BoxItem, type Comp, type Easing, type GroupItem, type Item, type Move, type Project, type Shot, type Sound,
 } from "./schema.js";
 import { assetPath } from "./store.js";
+import { parseStyled, palette, checkTokens, type Tokens } from "./tokens.js";
 
 // ───────────────────────────── media oracle (async capabilities ops may need) ─────────────────────────────
 
@@ -48,6 +49,7 @@ export interface OpCtx {
   oracle: Oracle;
   root?: string;
   fresh(prefix: string): string;
+  expand?: (ops: unknown[]) => Promise<void>;
   /** extra structured output for this op (returned in results[]) */
   info: Record<string, unknown>;
 }
@@ -76,7 +78,7 @@ export class EditError extends Error {
 // ───────────────────────────── key aliasing ─────────────────────────────
 
 /** Maps whose keys are user data (never re-cased). */
-const FREE_KEYS = new Set(["props", "slots", "values", "font_axes", "variation_axes", "open_type_features", "params", "colors", "fonts", "presets", "channels_values", "automation"]);
+const FREE_KEYS = new Set(["props", "slots", "values", "font_axes", "variation_axes", "open_type_features", "params", "colors", "fonts", "presets", "channels_values", "automation", "tokens", "template", "exposed_dials", "dials"]);
 export const snake = (k: string) => (/^[a-z]+[A-Z]/.test(k) && !k.includes(":") ? k.replace(/[A-Z]/g, (c) => "_" + c.toLowerCase()) : k);
 /** Accept camelCase op args (plan spelling: insertAtMs, durationMs, …) as aliases of snake_case. */
 export function normalizeKeys(v: unknown, parentKey = ""): unknown {
@@ -94,10 +96,10 @@ export function normalizeKeys(v: unknown, parentKey = ""): unknown {
 
 // ───────────────────────────── $ref binding ─────────────────────────────
 
-const isIdKey = (k: string) => k === "id" || k.endsWith("_id") || k.endsWith("_ids") || k === "target" || k === "source";
+const isIdKey = (k: string) => k === "id" || k.endsWith("_id") || k.endsWith("_ids") || k === "target" || k === "source" || k === "anchor_lock" || k === "pin_to_range";
 export function resolveRefs(value: unknown, refs: Record<string, string>, key = ""): unknown {
   if (typeof value === "string") {
-    if (value.startsWith("$") && /^\$[A-Za-z_][A-Za-z0-9_]*$/.test(value) && (isIdKey(key) || value.slice(1) in refs)) {
+    if (value.startsWith("$") && /^\$[A-Za-z_][A-Za-z0-9_]*$/.test(value) && isIdKey(key)) {
       const name = value.slice(1);
       if (!(name in refs)) throw new Error(`unknown ref "${value}" (defined so far: ${Object.keys(refs).map((r) => "$" + r).join(", ") || "none"})`);
       return refs[name];
@@ -381,11 +383,14 @@ export function validateProject(project: Project, root?: string): string[] {
 }
 
 export function checkedParse(draft: unknown, root?: string): Project {
-  const r = ProjectSchema.safeParse(draft);
-  if (!r.success) throw new Error(formatZodError(r.error));
-  const errs = validateProject(r.data, root);
-  if (errs.length) throw new Error(errs.slice(0, 8).join("; ") + (errs.length > 8 ? ` (+${errs.length - 8} more)` : ""));
-  return r.data;
+  const t = palette((draft as { tokens?: Tokens }).tokens);
+  checkTokens(t);
+  try {
+    return parseStyled(ProjectSchema, draft, t, resolved => {
+      const errs = validateProject(resolved, root);
+      if (errs.length) throw new Error(errs.slice(0, 8).join("; ") + (errs.length > 8 ? ` (+${errs.length - 8} more)` : ""));
+    });
+  } catch (e) { if (e instanceof z.ZodError) throw new Error(formatZodError(e)); throw e; }
 }
 
 // ───────────────────────────── shared small helpers for op modules ─────────────────────────────

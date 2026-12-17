@@ -3,18 +3,13 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { z } from "zod";
 import { EditError } from "./ops.js";
-import { TOOLS, callTool, shutdown } from "./tools.js";
+import { TOOLS, callTool, compactTool, shutdown } from "./tools.js";
 
 export function createServer(): Server {
-  const server = new Server({ name: "cue", version: "0.2.0" }, { capabilities: { tools: {} } });
+  const server = new Server({ name: "cue", version: "0.3.0" }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: TOOLS.map((t) => {
-      const schema = z.toJSONSchema(t.input as z.ZodType, { target: "draft-7", io: "input" }) as Record<string, unknown>;
-      delete schema.$schema;
-      return { name: t.name, description: t.description, inputSchema: { type: "object" as const, ...schema } };
-    }),
+    tools: TOOLS.map(compactTool),
   }));
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     try {

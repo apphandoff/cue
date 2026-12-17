@@ -1,0 +1,165 @@
+import fs from "node:fs";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { allShots, walkItems, type Project, type Item } from "./schema.js";
+import { assetPath, cueDir, ensureDir, readProject } from "./store.js";
+import { validateProject } from "./ops-core.js";
+import { checkTokens, evaluateProject } from "./tokens.js";
+import { probe, run, type MediaInfo } from "./media/ffprobe.js";
+import { BUNDLED_FONTS, bundledFontFaceCss } from "./renderer/scene.js";
+
+type Entry = {stamp:string;error?:string;info?:MediaInfo;coverage?:number[]};
+type Registry = Record<string,Entry>;
+const indexPath = (root:string) => cueDir(root,"cache","media-index.json");
+function load(root:string): Registry {
+  try { return JSON.parse(fs.readFileSync(indexPath(root),"utf8")); } catch { return {}; }
+}
+function stamp(file:string) {
+  const st = fs.statSync(file,{throwIfNoEntry:false});
+  return st?.isFile() ? [st.size,st.mtimeMs,st.ctimeMs].join("/") : "";
+}
+
+function inventory(p:Project) {
+  const files = new Map<string,boolean>();
+  const fonts = new Set<string>();
+  const all = (obj:unknown) => {
+    if (!obj || typeof obj !== "object") return;
+    const r = obj as Record<string,unknown>;
+    for (const [k,v] of Object.entries(r)) {
+      if (typeof v === "string") {
+        if (["src","rendered_src","font_url","look_lut","custom_cube_lut","texture_image","clean_plate_fill"].includes(k) && !v.startsWith("data:"))
+          files.set(v,files.get(v) ?? false);
+        if (["font","family","font_family"].includes(k) && !r.font_url) fonts.add(p.brand?.fonts[v] ?? v);
+      } else all(v);
+    }
+  };
+  all(p.shots); all(p.comps); all(p.sounds); all(p.components);
+  for (const {shot} of allShots(p)) {
+    const byId = new Map<string,Item>();
+    walkItems(shot.items,it => { byId.set(it.id,it); });
+    for (const item of byId.values()) {
+      const src = item.matte && byId.get(item.matte.source_id);
+      if (src && (src.type==="image" || src.type==="video") && item.matte?.mode.startsWith("luma")) files.set(src.src,true);
+    }
+  }
+  return {files,fonts};
+}
+
+async function inspect(file:string, matte:boolean, stamp:string):Promise<Entry> {
+  if (!stamp) return {stamp,error:"file missing"};
+  try {
+    if (/\.cube$/i.test(file)) {
+      const body = fs.readFileSync(file,"utf8");
+      const size = Number(/LUT_3D_SIZE\s+(\d+)/.exec(body)?.[1]);
+      const lines = body.split(/\r?\n/).filter(l=>/^\s*[+-]?[.\d]/.test(l));
+      if (!(size>=2) || lines.length!==size**3 || lines.some(l=>l.trim().split(/\s+/).slice(0,3).filter(n=>Number.isFinite(Number(n))).length!==3))
+        throw new Error("invalid 3D LUT");
+      return {stamp};
+    }
+    const info = await probe(file);
+    if (info.kind === "other") throw new Error("unrecognized media");
+    if (info.kind === "font") {
+      const bytes = fs.readFileSync(file);
+      if (bytes.length<64 || !["wOF2","wOFF","OTTO","true"].includes(bytes.toString("ascii",0,4)) && bytes.readUInt32BE()!==65536) throw new Error("invalid font");
+      return {stamp,info};
+    }
+    const coverage:number[] = [];
+    for (const fraction of matte && info.duration_ms>120 ? [0.1,0.5,0.9] : [0]) {
+      const audio = info.kind === "audio";
+      const {stdout} = await run("ffmpeg",["-v","error","-xerror","-threads","2",...(fraction?["-ss",String(info.duration_ms*fraction/1000)]:[]),"-i",file,
+        ...(audio?["-t","0.05","-vn","-f","s16le"]:["-an","-frames:v","1","-vf","scale=96:54:flags=area,format=gray","-f","rawvideo"]),"-"]);
+      if (!stdout.length) throw new Error("no decodable samples");
+      if (matte) coverage.push(stdout.reduce((s,v)=>s+v,0)/(255*stdout.length));
+    }
+    return {stamp,info,...(matte?{coverage}:{})};
+  } catch(e) {return {stamp,error:(e as Error).message};}
+}
+
+// Decode on first ingest. A changed file invalidates its whole entry, including
+// matte samples. Cache persists across CLI processes. No subprocess for warm checks.
+export async function indexMedia(root:string,p:Project) {
+  const {files} = inventory(p);
+  const index = load(root);
+  const queue = [...files].map(([src,matte]) => ({file:assetPath(root,src),matte}));
+  let dirty = false;
+  async function worker() {
+    while (queue.length) {
+      const {file,matte} = queue.shift()!;
+      const s = stamp(file);
+      const prev = index[file];
+      if (prev && prev.stamp === s && (!matte || prev.coverage || prev.error)) continue;
+      index[file] = await inspect(file,matte,s);
+      dirty = true;
+    }
+  }
+  await Promise.all([worker(),worker()]);
+  if (dirty) {
+    const f = indexPath(root);
+    ensureDir(path.dirname(f));
+    const tmp = f+"."+process.pid+".tmp";
+    fs.writeFileSync(tmp,JSON.stringify(index)); fs.renameSync(tmp,f);
+  }
+  return index;
+}
+
+let installed: Set<string> | undefined;
+function knownFont(family:string) {
+  const name = family.split(",")[0].toLowerCase().replace(/['"]/g,"").trim();
+  if (["sans-serif","serif","monospace","system-ui","cursive","fantasy"].includes(name)) return true;
+  if (BUNDLED_FONTS.some(f=>f.toLowerCase()===name)) return bundledFontFaceCss(f=>f).toLowerCase().includes('font-family:"'+name+'"');
+  if (!installed) {
+    installed = new Set();
+    try {
+      const win = process.platform==="win32";
+      const raw = win ? execFileSync("reg",["query","HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts"],{windowsHide:true,encoding:"utf8"}) :
+        execFileSync("fc-list",[":","family"],{encoding:"utf8"});
+      for (const row of raw.split(/\r?\n/)) {
+        const s = row.trim().toLowerCase().split(/\s+reg_sz/)[0].replace(/\s+\(.*\)$/,"");
+        for (const n of s.split(/,| & /)) installed.add(n.trim());
+      }
+    } catch { /* explicit font URLs remain available on systems without a font database */ }
+  }
+  return installed.has(name);
+}
+
+export async function preflight(root:string) {
+  const start = performance.now();
+  const issues:{check:string;id:string;message:string}[]=[];
+  const issue = (check:string,id:string,message:string) => issues.push({check,id,message});
+  try {
+    const raw = readProject(root);
+    checkTokens(raw.tokens);
+    const p = evaluateProject(raw);
+    for (const message of validateProject(p)) issue("bounds_and_trim_check","project",message);
+    if (p.space?.unbound.length) issue("bounds_and_trim_check","space","unbound slots "+p.space.unbound.join(", "));
+    const index = await indexMedia(root,p);
+    const entry = (src:string)=>index[assetPath(root,src)];
+    const {files,fonts} = inventory(p);
+    for (const [src,matte] of files) {
+      const e = entry(src);
+      if (e?.error || !e) issue("media_and_font_check",src,e?.error ?? "file missing");
+      if (matte && e?.coverage && (e.coverage.every(c=>c<=0.0001)||e.coverage.every(c=>c>=0.9999)))
+        issue("matte_coverage_check",src,"matte is entirely " + (e.coverage[0]<0.5?"empty":"opaque"));
+    }
+    for (const f of fonts) if (!knownFont(f)) issue("media_and_font_check",f,"unknown font family");
+    const trim = (id:string,src:string,a:number,b?:number) => {
+      const d = entry(src)?.info?.duration_ms;
+      if ((b!==undefined && a>=b) || (d && (a>=d || (b??0)>d))) issue("bounds_and_trim_check",id,"invalid source trim "+a+".."+(b??"end")+" of "+d+" ms");
+    };
+    for (const {shot,comp} of allShots(p)) {
+      const {width,height} = comp ?? p.stage;
+      const origins = new Map<Item,{x:number;y:number;dynamic:boolean}>();
+      walkItems(shot.items,(it,parent)=>{
+        if (it.type === "video") for (const pc of it.pieces) trim(it.id,it.src,pc.src_in_ms,pc.src_out_ms);
+        const base = parent && origins.get(parent);
+        const x = (base?.x??0)+it.x, y=(base?.y??0)+it.y;
+        const dynamic = !!(base?.dynamic || it.moves?.some(m=>["x","y","position","scale","rotation_deg"].includes(m.prop)) || it.hidden || it.opacity===0 || it.rotation_deg || it.entrance || it.exit);
+        origins.set(it,{x,y,dynamic});
+        if (!dynamic && (x>=width || y>=height || (it.w && x+it.w<=0) || (it.h && y+it.h<=0)))
+          issue("canvas_clip_check",it.id,"layer entirely outside canvas");
+      });
+    }
+    for (const s of p.sounds) trim(s.id,s.src,s.trim_start_ms??0,s.trim_end_ms);
+  } catch (e) { issue("bounds_and_trim_check","project",(e as Error).message); }
+  return {ok:!issues.length,issues,elapsed_ms:Math.round((performance.now()-start)*1000)/1000};
+}

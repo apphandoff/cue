@@ -59,7 +59,7 @@ function buildMove(ctx: OpCtx, o: Owner, a: z.infer<z.ZodObject<typeof animField
   // color lanes: absolute colors; numeric "to" without pin is promoted to pin
   if (kind === "color") {
     if (typeof m.to !== "string" && !m.keys) throw new Error(`color lane "${a.prop}" needs "to" as a color`);
-    if (typeof m.to === "string" && !isColor(m.to)) throw new Error(`"${m.to}" is not a color`);
+    if (typeof m.to === "string" && !m.to.startsWith("$") && !isColor(m.to)) throw new Error(`"${m.to}" is not a color`);
     delete m.pin;
   } else if (typeof m.to === "number" && !m.keys) m.pin = true;
   if (a.path) {

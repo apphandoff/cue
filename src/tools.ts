@@ -3,6 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import sharp from "sharp";
 import { z } from "zod";
+import { safeName, anchorFields } from "./recipe.js";
+import { stackFields } from "./schema.js";
+import { macros } from "./macros.js";
+import { spaceInput, saveSpace, cloneSpace, bindSlots, bindings } from "./spaces.js";
+import { preflight, indexMedia } from "./preflight.js";
+import { saveCheckpoint, revertCheckpoint, diffCheckpoints, redo, flushCheckpoints } from "./store.js";
 import { explainPose, shotOffsets, soundStart, totalDuration, videoSourceMs } from "./math.js";
 import { EditError, OPS, applyOps, editApply, findItem, findShot, opReference, validateProject, OP_NAMES, MAX_OPS } from "./ops.js";
 import { ProjectSchema, walkItems, type Item, type Project, type Shot, type VideoItem } from "./schema.js";
@@ -100,6 +106,7 @@ function mediaFile(root: string, file: string): string {
 async function runEdit(root: string, ops: unknown[], o: { measure?: boolean; dry_run?: boolean; label?: string } = {}) {
   const r = await editApply(root, ops, { oracle: oracleFor(root), dry_run: o.dry_run, label: o.label, measure: o.measure === false || o.dry_run ? undefined : (p, ids) => measureShots(root, p, ids) });
   if (!r.ok) throw new EditError(r.op_index ?? 0, r.op ?? undefined, r.error.replace(/^op\[\d+\](?: \([^)]*\))?: /, ""));
+  if (!o.dry_run) await indexMedia(root, readProject(root));
   return { ...r, snapshot: "snapshot" in r && r.snapshot ? path.relative(root, r.snapshot) : null };
 }
 
@@ -115,7 +122,7 @@ function opTool(opName: string, description?: string) {
     async run(a: Record<string, unknown>) {
       const { project, dry_run, ...args } = a;
       const root = projectRoot(project as string | undefined);
-      const r = await runEdit(root, [{ op: opName, ...args }], { dry_run: dry_run as boolean | undefined, label: opName });
+      const r = await runEdit(root, [{ op: opName, ...args }], { dry_run: dry_run as boolean | undefined, label: opName, measure:false });
       return { ...r, result: r.results?.[0] };
     },
   });
@@ -124,9 +131,38 @@ function opTool(opName: string, description?: string) {
 // ───────────────────────────── tools ─────────────────────────────
 
 export const TOOLS: ToolDef[] = [
+  def({name:"get_tool_schema",description:"Fetch the full JSON Schema for a tool or edit operation.",
+    input:z.strictObject({name:z.string(),kind:z.enum(["tool","op"]).optional()}),
+    async run(a) {return describeTool(a.name,a.kind);} }),
+  def({name:"preflight",description:"Check media, fonts, trims, references, matte coverage and canvas clipping.",
+    input:z.strictObject({project:projectArg}),async run(a) {return preflight(projectRoot(a.project));} }),
+  def({name:"save_space",description:"Save a portable JSON space with typed slots and operation defaults.",
+    input:spaceInput,async run(a) {return saveSpace(projectRoot(a.project),a);} }),
+  def({name:"clone_space",description:"Instantiate a space JSON file in a fresh project folder.",
+    input:z.strictObject({space:z.string(),path:z.string()}),async run(a) {return cloneSpace(path.resolve(a.space),projectRoot(a.path));} }),
+  def({name:"bind_slots",description:"Atomically bind all named slots in a cloned space.",
+    input:z.strictObject({project:projectArg,bindings}),async run(a) {
+      const root=projectRoot(a.project);
+      const result=bindSlots(root,a.bindings);
+      await indexMedia(root,readProject(root)); return result;
+    } }),
+  def({name:"list_macros",description:"List starter and project recipes with their typed dials.",
+    input:z.strictObject({project:projectArg}),async run(a) {return {macros:macros(readProject(projectRoot(a.project)))};} }),
+  ...["set_token","swap_theme","define_macro","apply_macro","set_anchor"].map(n=>opTool(n)),
+  def({name:"save_checkpoint",description:"Pin a named version of project.json without copying media.",
+    input:z.strictObject({project:projectArg,name:safeName}),async run(a) {return saveCheckpoint(projectRoot(a.project),a.name);} }),
+  def({name:"diff_checkpoints",description:"Compare two versions by stable layer IDs, tokens and dial paths.",
+    input:z.strictObject({project:projectArg,from:safeName,to:safeName}),async run(a) {return diffCheckpoints(projectRoot(a.project),a.from,a.to);} }),
+  def({name:"revert_checkpoint",description:"Restore a named version as a single undoable edit.",
+    input:z.strictObject({project:projectArg,name:safeName}),async run(a) {return revertCheckpoint(projectRoot(a.project),a.name);} }),
+  def({name:"redo",aliases:["edit_redo"],description:"Replay undone edits.",
+    input:z.strictObject({project:projectArg,steps:z.number().int().positive().optional()}),async run(a) {
+      const root=projectRoot(a.project), r=redo(root,a.steps);
+      return {restored_from:path.relative(root,r.restored_from),remaining_snapshots:r.remaining,summary:summary(r.project)};
+    }}),
   def({
     name: "project_init",
-    description: "Create a valid v0.2 project.json (default 1080×1920, 30 fps, #0B0D12) plus assets/ and .cue/history/. Refuses to overwrite an existing project unless overwrite: true.",
+    description: "Create a valid v0.3 project.json (default 1080×1920, 30 fps, #0B0D12) plus assets/ and .cue/history/. Refuses to overwrite an existing project unless overwrite: true.",
     input: z.strictObject({
       width: z.number().int().positive().optional(), height: z.number().int().positive().optional(),
       fps: z.union([z.literal(24), z.literal(25), z.literal(30), z.literal(50), z.literal(60)]).optional(), background: z.string().optional(),
@@ -137,7 +173,7 @@ export const TOOLS: ToolDef[] = [
       ensureDir(root);
       if (fs.existsSync(projectFile(root)) && !a.overwrite) throw new Error(`project.json already exists at ${root} (pass overwrite: true to replace it; the old one is snapshotted)`);
       if (fs.existsSync(projectFile(root))) snapshot(root, "project_init");
-      const project = ProjectSchema.parse({ version: "0.2", stage: { width: a.width ?? 1080, height: a.height ?? 1920, fps: a.fps ?? 30, background: a.background ?? "#0B0D12" }, shots: [] });
+      const project = ProjectSchema.parse({ version: "0.3", stage: { width: a.width ?? 1080, height: a.height ?? 1920, fps: a.fps ?? 30, background: a.background ?? "#0B0D12" }, shots: [] });
       ensureDir(path.join(root, "assets"));
       ensureDir(cueDir(root, "history"));
       writeProject(root, project);
@@ -241,7 +277,7 @@ export const TOOLS: ToolDef[] = [
   }),
 
   def({
-    name: "edit_undo",
+    name: "edit_undo", aliases:["undo"],
     description: "Restore project.json from .cue/history/ (steps default 1). Returns the restored summary.",
     input: z.strictObject({ steps: z.number().int().positive().optional(), project: projectArg }),
     async run(a) {
@@ -486,6 +522,33 @@ export const TOOLS: ToolDef[] = [
 
 export type ToolName = string;
 
+function jsonInput(schema:z.ZodType) {
+  const input = z.toJSONSchema(schema,{target:"draft-7",io:"input",unrepresentable:"any"}) as Record<string,unknown>;
+  delete input.$schema;
+  return input;
+}
+
+export function describeTool(name:string,kind?:"tool"|"op") {
+  const tool = kind==="op" ? undefined : findTool(name);
+  const op = !tool && kind!=="tool" ? OPS.get(name) : undefined;
+  if (!tool && !op) throw new Error("unknown tool or operation " + name);
+  const input_schema = jsonInput(tool?.input ?? op!.schema);
+  if (op && /^add_(video|text|frame|image|path|captions|item|shape|sound|animation|camera_move|move)$/.test(name)) {
+    const extra = jsonInput(z.object(/sound|animation|move/.test(name) ? anchorFields : {...anchorFields,...stackFields}));
+    Object.assign(input_schema.properties as object,extra.properties);
+  }
+  return {name,kind:tool?"tool":"op",description:tool?.description ?? op!.doc,input_schema};
+}
+
+export function compactTool(t:ToolDef) {
+  const full = jsonInput(t.input);
+  const properties = full.properties as Record<string,unknown>;
+  const keep = new Set([...(full.required as string[] ?? []),"project"]);
+  const inputSchema = t.name === "extract_matte" || Object.keys(properties??{}).length<=4
+    ? full : {type:"object",required:full.required,properties:Object.fromEntries(Object.entries(properties).filter(([k])=>keep.has(k))),additionalProperties:true};
+  return {name:t.name,description:t.description.split(". ")[0].slice(0,110),inputSchema:{...inputSchema,type:"object" as const}};
+}
+
 export function findTool(name: string): ToolDef | undefined {
   return TOOLS.find((t) => t.name === name || t.aliases?.includes(name));
 }
@@ -499,6 +562,7 @@ export async function callTool(name: string, args: unknown): Promise<unknown> {
 }
 
 export async function shutdown(): Promise<void> {
+  flushCheckpoints();
   await Renderer.closeShared();
   await closeGlslCompiler();
 }

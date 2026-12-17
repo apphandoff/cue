@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 // cue v0.2 CLI: `cue <tool> [--json '{...}'] [--project <dir>] [--<arg> <value> ...]`. Prints JSON to stdout.
-import { z } from "zod";
 import { EditError } from "./ops.js";
-import { TOOLS, callTool, shutdown } from "./tools.js";
+import { TOOLS, callTool, compactTool, describeTool, shutdown } from "./tools.js";
 
-const USAGE = `cue v0.2 — deterministic AI-native video editor
+const USAGE = `cue v0.3 — deterministic AI-native video editor
 
 usage:
   cue <tool> [--json '<args as JSON>'] [--project <dir>] [--<arg> <value> ...]
@@ -45,13 +44,13 @@ async function main(): Promise<number> {
   const argv = process.argv.slice(2);
   if (!argv.length || argv[0] === "--help" || argv[0] === "-h" || argv[0] === "help" && argv.length === 1) { process.stdout.write(USAGE); return 0; }
   if (argv[0] === "tools") {
-    process.stdout.write(JSON.stringify(TOOLS.map((t) => ({ name: t.name, description: t.description, input_schema: z.toJSONSchema(t.input as z.ZodType, { io: "input" }) })), null, 2) + "\n");
+    process.stdout.write(JSON.stringify(TOOLS.map(compactTool)) + "\n");
     return 0;
   }
   if (argv[0] === "help") {
     const t = TOOLS.find((x) => x.name === argv[1]);
     if (!t) { process.stderr.write(`unknown tool "${argv[1]}"\n`); return 2; }
-    process.stdout.write(JSON.stringify({ name: t.name, description: t.description, input_schema: z.toJSONSchema(t.input as z.ZodType, { io: "input" }) }, null, 2) + "\n");
+    process.stdout.write(JSON.stringify(describeTool(t.name),null,2) + "\n");
     return 0;
   }
   let parsed: ReturnType<typeof parseArgv>;

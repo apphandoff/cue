@@ -281,6 +281,19 @@ describe("every op", () => {
     await step([{ op: "move_layers_to_canvas", comp_item_id: inst.id }]);
   });
 
+  it("composes named recipes, style changes and anchors", async () => {
+    await step([
+      { op:"set_token",key:"$accent",value:"#d9ec35" },
+      { op:"swap_theme",tokens:{ink:"#ffffff",font_hero:"Inter"} },
+      { op:"define_macro",name:"folio",exposed_dials:{copy:{type:"text"}},template:[
+        {op:"add_text",shot_id:"folioShot",id:"folioBody",content:"{{copy}}",color:"$ink"}
+      ]},
+      { op:"add_shot",id:"folioShot",duration_ms:2000 },
+      { op:"apply_macro",name:"folio",dials:{copy:"Chapter"} },
+      { op:"set_anchor",target_id:"folioBody",anchor:{start:"folioShot.start + 3f",end:"folioShot.end - 3f"} },
+    ]);
+    expect(project.shots.at(-1)!.items[0]).toMatchObject({start_ms:100,end_ms:1900,color:"$ink"});
+  });
   it("covered every registered op", () => {
     const missing = [...OPS.keys()].filter((n) => !used.has(n));
     expect(missing).toEqual([]);
