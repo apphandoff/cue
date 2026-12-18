@@ -6,6 +6,7 @@ import type {Project} from "../schema.js";
 import {ensureDir,cueDir} from "../store.js";
 import {renderGlobalPng} from "../renderer/filmstrip.js";
 import {exportVideo,verifyVideo} from "./export.js";
+import {set709,tag709,vui709} from "./integrity.js";
 import {run} from "./ffprobe.js";
 import {totalDuration} from "../math.js";
 
@@ -36,9 +37,9 @@ export async function exportSlices(root:string,p:Project,a:z.infer<typeof sliceI
   const file=path.join(ensureDir(cueDir(root,"cache","panorama")),`${process.pid}-${Date.now()}.mp4`);
   try {
     const master=await exportVideo(root,p,{output_path:file,quality:"final",codec:"h264",crf:8});
-    const flags=["-color_range","tv","-color_primaries","bt709","-color_trc","bt709","-colorspace","bt709","-movflags","+faststart+write_colr"];
+    const flags=[...tag709,...vui709("h264"),"-movflags","+faststart+write_colr"];
     await run("ffmpeg",["-v","error","-y","-i",file,...panels.flatMap(panel=>[
-      "-map","0:v:0","-map","0:a?","-vf",`crop=${width}:${height}:${panel.x}:0`,
+      "-map","0:v:0","-map","0:a?","-vf",`crop=${width}:${height}:${panel.x}:0,${set709}`,
       "-c:v","libx264","-bf","0","-preset","veryfast","-crf",String(a.crf??16),"-threads","2",
       "-c:a","copy",...flags,panel.path,
     ])]);

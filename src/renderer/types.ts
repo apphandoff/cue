@@ -15,6 +15,17 @@ export interface InkScene {
 export interface NodeScene {
   k: string;
   ink?:InkScene;
+  /** Browser-local resolved source, only for a filtered CSS subtree. */
+  frame?:{image:VideoFrame|ImageBitmap;rotation:number};
+  /** Export projection of this local plane, in stage pixel coordinates. */
+  projection?:number[];
+  /** Change in homogeneous translation per pixel of auto-sized ink height. */
+  pivotHeight?:number[];
+  radius?:number;
+  softFit?:{blur_radius:number;dim_brightness:number;desaturate:number};
+  natural?:number[];
+  isGround?:boolean;
+  hud?:{color:string;width:number;label:string;dot?:string;time?:string;corners:boolean;family:string};
   /** tag (default "div"); "img" | "svg-html" (innerHTML is an svg string) | "span" | "canvas-gen" */
   tag?: string;
   cls?: string;
@@ -104,6 +115,13 @@ export interface FontScene { family: string; url: string; weight?: string; style
 export interface SpliceScene {
   track:"background"|"foreground"|"all";kind:string;after:boolean;
   u:Record<string,number|number[]>;
+}
+export interface DecodeJob {
+  key:string;url:string;offset:number;
+  config?:{codec:string;description:string;width:number;height:number;rotation:number};
+  units:{offset:number;size:number;key:boolean;index:number;pts:number}[];
+  uses:{url:string;index:number;first:number;last:number}[];
+  raw:string;format:"RGBA"|"I420";first:number;last:number;width:number;height:number;
 }
 export interface FrameScene {
   splice?:SpliceScene;

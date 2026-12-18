@@ -11,7 +11,7 @@ import { applyOps, findShot, EditError } from "./ops.js";
 import type { Oracle } from "./ops-core.js";
 import { BlueprintSchema, SLOT_TYPES, type Blueprint } from "./ops/power.js";
 import { walkItems, type Item, type Project } from "./schema.js";
-import { assetPath, cueDir, ensureDir, listHistory, parseProject, readProject, snapshot, writeProject } from "./store.js";
+import { assetPath, cueDir, ensureDir, listHistory, readCheckpoint, parseProject, readProject, snapshot, writeProject } from "./store.js";
 import { detectScenes, probe, run } from "./media/ffprobe.js";
 import { hear } from "./media/hear.js";
 import { kmeansPalette, linearToSrgb, luminance, oklabToSrgb, parseColor, srgbToLinear, srgbToOklab, toHex } from "./color.js";
@@ -694,10 +694,15 @@ export async function renderStills(root: string, project: Project, a: StillsArgs
 
 /** Before/after comparison: render A (a history snapshot — default the one before the last edit — or another time) and B
  *  (the current project) side by side with a difference heat map; returns changed-pixel stats and the changed bbox. */
-export async function renderAb(root: string, project: Project, a: { shot_id: string; time_ms: number; before?: string; before_time_ms?: number; steps_back?: number; output_path?: string }) {
+export async function renderAb(root: string, project: Project, a: { shot_id: string; time_ms: number; checkpoint_a?:string; checkpoint_b?:string; before?: string; before_time_ms?: number; steps_back?: number; output_path?: string }) {
+  if(a.checkpoint_b)project=readCheckpoint(root,a.checkpoint_b);
   let before: Project = project;
   let beforeLabel = "current";
-  if (a.before || a.before_time_ms === undefined) {
+  if(a.checkpoint_a){
+    if(a.before||a.steps_back)throw new Error("select one source for A");
+    before=readCheckpoint(root,a.checkpoint_a);
+    beforeLabel=a.checkpoint_a;
+  } else if (a.before || a.before_time_ms === undefined) {
     let file = a.before ? path.resolve(root, a.before) : null;
     if (!file) { const h = listHistory(root); const k = a.steps_back ?? 1; if (h.length < k) throw new Error(`render_ab: only ${h.length} snapshot(s) in .cue/history/ (pass before or before_time_ms)`); file = h[h.length - k]; }
     before = parseProject(JSON.parse(fs.readFileSync(file, "utf8")));
@@ -710,6 +715,7 @@ export async function renderAb(root: string, project: Project, a: { shot_id: str
     const tt = Math.max(0, Math.min(t, s.duration_ms - 1));
     return r.renderPng(await stillScene(r, root, p, (sc) => sceneAtShot(sc, s, tt)));
   };
+  if(before.stage.width!==project.stage.width||before.stage.height!==project.stage.height)throw new Error("render_ab requires checkpoints with equal dimensions");
   const A = await render(before, a.before_time_ms ?? a.time_ms), B = await render(project, a.time_ms);
   const W = project.stage.width, H = project.stage.height;
   const ra = await sharp(A).removeAlpha().raw().toBuffer(), rb = await sharp(B).removeAlpha().raw().toBuffer();
@@ -729,9 +735,9 @@ export async function renderAb(root: string, project: Project, a: { shot_id: str
   ensureDir(path.dirname(out));
   await sharp({ create: { width: tw * 3 + 32, height: th + 56, channels: 3, background: "#101218" } }).composite([
     { input: label(`A · ${beforeLabel.slice(0, 40)}`), left: 0, top: 0 }, { input: await tile(A), left: 0, top: 56 },
-    { input: label("B · current"), left: tw + 16, top: 0 }, { input: await tile(B), left: tw + 16, top: 56 },
+    { input: label("B · "+(a.checkpoint_b??"current")), left: tw + 16, top: 0 }, { input: await tile(B), left: tw + 16, top: 56 },
     { input: label(`diff · ${((changed / (W * H)) * 100).toFixed(2)}% changed`), left: 2 * tw + 32, top: 0 }, { input: await tile(heat, true), left: 2 * tw + 32, top: 56 },
   ]).png().toFile(out);
-  return { path: out, shot_id: a.shot_id, time_ms: a.time_ms, before: beforeLabel, changed_fraction: +(changed / (W * H)).toFixed(5), mean_abs_diff: +(sum / (W * H)).toFixed(3), changed_bbox: x1 >= 0 ? { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 } : null, identical: changed === 0 };
+  return { path: out, shot_id: a.shot_id, time_ms: a.time_ms, before: beforeLabel, after:a.checkpoint_b??"current", changed_fraction: +(changed / (W * H)).toFixed(5), mean_abs_diff: +(sum / (W * H)).toFixed(3), changed_bbox: x1 >= 0 ? { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 } : null, identical: changed === 0 };
 }
 

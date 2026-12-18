@@ -10,7 +10,7 @@ const saturate=(x:number)=>Math.max(0,Math.min(1,x));
 const rad=(degrees:number)=>degrees*Math.PI/180;
 const tween=(p:number)=>1-(1+8*saturate(p))*Math.exp(-8*saturate(p))+(9*Math.exp(-8))*saturate(p);
 const gutter=(d:Design)=>typeof d.auto_clear_stack==="object"?d.auto_clear_stack.min_gap_px:6;
-type InkElement=HTMLCanvasElement&{__inkKey?:string;__inkBounds?:Layout};
+export type InkElement=HTMLCanvasElement&{__inkKey?:string;__inkBounds?:Layout};
 
 function measure(ctx:Context,p:TypePhrase){
   const d=p.design;
@@ -268,7 +268,7 @@ function paint(el:InkElement,scene:InkScene,l:Layout,dy:number) {
   }
   ctx.restore();
 }
-export async function renderInk(entries:Map<InkElement,InkScene>){
+export async function renderInk(entries:Map<InkElement,InkScene>,direct?:Map<InkElement,string>){
   if(!entries.size)return;
   const decoding:Promise<void>[]=[];
   const ctx=document.createElement("canvas").getContext("2d")!;
@@ -291,7 +291,7 @@ export async function renderInk(entries:Map<InkElement,InkScene>){
     let dy=0;
     const group=typeof t==="object"?t.group:"default",gap=gutter(d);
     if(t&&!el.closest("[data-ghost]")){
-      const shot=el.closest<HTMLElement>("[data-key]")?.dataset.key?.split(":")[0]??"";
+      const shot=direct?.get(el)??el.closest<HTMLElement>("[data-key]")?.dataset.key?.split(":")[0]??"";
       const name=shot+"/"+group;
       const earlier=stacks.get(name)??[];
       const pad=d.background_box?.padding_y??0;
@@ -301,6 +301,7 @@ export async function renderInk(entries:Map<InkElement,InkScene>){
     }
     const old=el.__inkKey;
     paint(el,scene,l,dy);
+    if(direct?.has(el))continue;
     // Chromium's texElementSubImage2D samples nested canvases at the plate
     // origin. Use a decoded image for DOM plates, reusing static glyph runs.
     el.style.visibility="hidden";

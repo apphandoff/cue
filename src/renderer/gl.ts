@@ -2,6 +2,7 @@
 // (texElementSubImage2D), lifted to linear premultiplied RGBA16F, and pushed through per-plate effects, mattes,
 // blend modes, backdrops/liquid glass, DoF, motion blur, trails, per-shot post (34 effects incl. a node colour grade),
 // shader backgrounds and transitions. Everything stays in half-float until the final sRGB encode.
+import {PLANE,type Draw,type Direct} from "./direct.js";
 import { BG_FS, CORE, EFFECT_FS, GRADE_FS, VS } from "./shaders.js";
 import { GRADE,GROUND } from "./material-shaders.js";
 import { SPLICE } from "./splice-shader.js";
@@ -70,6 +71,8 @@ export class Compositor {
   gl: GL;
   W: number; H: number;
   private progs = new Map<string, Prog>();
+  private linking=new Map<string,WebGLProgram>();
+  private vertex?:WebGLShader;
   private free = new Map<string, Tex[]>();
   private live = new Set<Tex>();
   private upTex: WebGLTexture[] = [];
@@ -102,16 +105,56 @@ export class Compositor {
   }
 
   // ─────────── resources ───────────
-  private prog(key: string, src: string): Prog {
-    let p = this.progs.get(key);
-    if (p) return p;
-    const gl = this.gl;
-    const sh = (type: number, s: string) => { const x = gl.createShader(type)!; gl.shaderSource(x, s); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(`shader ${key}: ${gl.getShaderInfoLog(x)}`); return x; };
-    const pr = gl.createProgram()!;
-    gl.attachShader(pr, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, src));
-    gl.bindAttribLocation(pr, 0, "a_pos");
+  private link(key:string,src:string) {
+    const gl=this.gl;
+    const shader=(kind:number,text:string)=>{
+      const obj=gl.createShader(kind)!;
+      gl.shaderSource(obj,text);gl.compileShader(obj);
+      return obj;
+    };
+    const pr=gl.createProgram()!;
+    const vs=this.vertex??=shader(gl.VERTEX_SHADER,VS);
+    gl.attachShader(pr,vs);
+    gl.attachShader(pr,shader(gl.FRAGMENT_SHADER,src));
+    gl.bindAttribLocation(pr,0,"a_pos");
     gl.linkProgram(pr);
-    if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(`link ${key}: ${gl.getProgramInfoLog(pr)}`);
+    this.linking.set(key,pr);
+    return pr;
+  }
+  /** Launch links in parallel, then reflect once. A synchronous status
+   * query between individual gl.compileShader calls serializes the driver. */
+  async prepare(effects:string[]){
+    const gl=this.gl;
+    const ext=gl.getExtension("KHR_parallel_shader_compile");
+    const programs:Record<string,string>={direct:PLANE,"core.present":CORE.present,"core.copy":CORE.copy};
+    for(const name of effects){
+      if(name==="studioCut"){
+        Object.assign(programs,{"cut.key":KEY,"cut.clean":CLEAN,"cut.material":MATERIAL,"cut.pivot":HINGE,"cut.holes":PATCH_HOLES});
+      }else if(name==="studioGrade")programs.studioGrade=GRADE;
+      else if(name==="splice")programs["studio.splice"]=SPLICE;
+      else if(name.startsWith("core."))programs[name]=CORE[name.slice(5)];
+      else if(STUDIO_FS[name])programs[name]=STUDIO_FS[name];
+      else if(EFFECT_FS[name])programs["fx."+name]=EFFECT_FS[name];
+    }
+    for(const [key,src] of Object.entries(programs))if(src&&!this.progs.has(key)&&!this.linking.has(key))this.link(key,src);
+    if(ext)while([...this.linking.values()].some(pr=>!gl.getProgramParameter(pr,ext.COMPLETION_STATUS_KHR))){
+      if(gl.isContextLost())throw new Error("context lost preparing GPU export");
+      await new Promise(r=>setTimeout(r,5));
+    }
+    for(const [key,src] of Object.entries(programs))if(src)this.prog(key,src);
+  }
+  private prog(key:string,src:string):Prog{
+    let p=this.progs.get(key);
+    if(p)return p;
+    const gl=this.gl;
+    const pr=this.linking.get(key)??this.link(key,src);
+    this.linking.delete(key);
+    const shaders=gl.getAttachedShaders(pr)??[];
+    if(!gl.getProgramParameter(pr,gl.LINK_STATUS)){
+      const log=shaders.map(s=>gl.getShaderInfoLog(s)).join(" ");
+      throw new Error(`link ${key}: ${gl.getProgramInfoLog(pr)} ${log}`);
+    }
+    for(const shader of shaders)if(shader!==this.vertex)gl.deleteShader(shader);
     const u = new Map<string, Uni>();
     const n = gl.getProgramParameter(pr, gl.ACTIVE_UNIFORMS) as number;
     for (let i = 0; i < n; i++) {
@@ -227,6 +270,112 @@ export class Compositor {
     const gl = this.gl; const t = gl.createTexture()!; gl.bindTexture(gl.TEXTURE_3D, t);
     gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
     return (this.z3 = t);
+  }
+
+  private surfaces=new Map<string,{texture:WebGLTexture;stamp?:string;image?:Draw["pixels"]}>();
+  private grounds=new Map<string,Tex>();
+  direct?:Direct;
+  resetTemporal(){
+    for(const t of this.trailHist.values())this.rel(t);
+    this.trailHist.clear();
+  }
+  private elements=new Map<string,HTMLElement>();
+  private upload(d:Pick<Draw,"pixels"|"stamp">,key:string){
+    const gl=this.gl;
+    if(!d.pixels)return undefined;
+    // Common background, duplicate subject and matte taps share one source.
+    if(!d.stamp)for(const [id,s] of this.surfaces)if(s.image===d.pixels){
+      this.surfaces.delete(id);this.surfaces.set(id,s);
+      return s.texture;
+    }
+    let cached=this.surfaces.get(key);
+    if(cached){
+      this.surfaces.delete(key);this.surfaces.set(key,cached);
+      if(d.stamp?cached.stamp===d.stamp:cached.image===d.pixels&&!(d.pixels instanceof HTMLCanvasElement))return cached.texture;
+    }else{
+      if(this.surfaces.size>=12){
+        const oldest=this.surfaces.keys().next().value!;
+        gl.deleteTexture(this.surfaces.get(oldest)!.texture);
+        this.surfaces.delete(oldest);
+      }
+      cached={texture:gl.createTexture()!};
+      this.surfaces.set(key,cached);
+      gl.bindTexture(gl.TEXTURE_2D,cached.texture);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+    }
+    gl.bindTexture(gl.TEXTURE_2D,cached.texture);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,d.pixels);
+    cached.stamp=d.stamp;cached.image=d.pixels;
+    return cached.texture;
+  }
+  private blendInto(paint:()=>void){
+    const gl=this.gl;
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+    try{paint();}finally{gl.disable(gl.BLEND);}
+  }
+  private drawPlane(d:Draw,slot:string,target:Tex){
+    const gl=this.gl;
+    const [x,y,w,h]=d.bounds;
+    if(x>=this.W||y>=this.H||x+w<=0||y+h<=0||d.opacity<=0)return;
+    if(d.domKey){
+      const surface=this.capture(this.elements.get(d.domKey)!);
+      this.blendInto(()=>this.copyInto(surface,target));
+      this.rel(surface);
+      return;
+    }
+    const pixels=this.upload(d,slot);
+    const mask=d.mask?this.upload({pixels:d.mask.image,stamp:d.mask.url},slot+"/mask"):undefined;
+    const paint=(dest:Tex)=>this.run("direct",PLANE,dest,{
+      u_parent:d.parent?.inv??d.inv,u_parentSize:d.parent?.size??[0,0],u_maskSize:d.mask?.size??[0,0],
+      u_inv:d.inv,u_rect:d.rect,u_clip:d.clip,u_color:d.color??[0,0,0,0],u_opacity:d.opacity,
+      u_shadow:d.shadow??0,u_radius:d.radius,u_rot:((d.rotation??0)+360)%360,u_solid:!!d.color,
+      u_adjust:[d.soft?.brightness??1,d.soft?.saturation??1],
+    },{u_src:pixels,u_mask:mask});
+    if(d.soft&&d.soft.amount>.3){
+      const base=this.tex();
+      paint(base);
+      const blurred=this.blur(base,d.soft.amount);
+      this.rel(base);
+      this.blendInto(()=>this.copyInto(blurred,target));
+      this.rel(blurred);
+    }else{
+      gl.enable(gl.SCISSOR_TEST);gl.scissor(x,y,w,h);
+      this.blendInto(()=>paint(target));
+      gl.disable(gl.SCISSOR_TEST);
+    }
+  }
+  private paintGround(u:Record<string,number|number[]>,target:Tex){
+    const dynamic=u.kind===7||u.kind===8;
+    const key=JSON.stringify({...u,time:0,layer:0});
+    let source=dynamic?undefined:this.grounds.get(key);
+    if(!source){
+      source=this.tex();
+      const uniforms=Object.fromEntries(Object.entries(u).map(([k,v])=>["u_"+k,v]));
+      this.run("studioGround",GROUND,source,{...uniforms,u_layer:0},{});
+      if(!dynamic){
+        if(this.grounds.size>=3){
+          const first=this.grounds.keys().next().value!;
+          this.rel(this.grounds.get(first));this.grounds.delete(first);
+        }
+        this.grounds.set(key,source);
+      }
+    }
+    this.blendInto(()=>this.copyInto(source!,target));
+    if(dynamic)this.rel(source);
+  }
+  private paintDraws(p:PlateScene,target:Tex){
+    if(this.direct!.ground.has(p.key))this.paintGround(p.fx[0].u!,target);
+    else for(const [i,d] of this.direct!.draws.get(p.key)!.entries())this.drawPlane(d,p.key+"/"+i,target);
+  }
+  private source(p:PlateScene,el?:HTMLElement){
+    if(!this.direct?.draws.has(p.key))return this.capture(el!);
+    const layer=this.tex();this.clear(layer);
+    this.paintDraws(p,layer);
+    return layer;
   }
 
   /** Capture a DOM plate into a linear float texture. */
@@ -585,8 +734,8 @@ export class Compositor {
   // ─────────── shots ───────────
   private background(acc: Tex, s: ShotScene, bgEl: HTMLElement | null, alpha: boolean): void {
     const b = s.bg;
-    if(b.kind==="studio")this.run("studioGround",GROUND,acc,Object.fromEntries(Object.entries(b.u).map(([k,v])=>["u_"+k,v])),{});
-    else if (b.kind === "color") this.run("core.solid", CORE.solid, acc, { u_color: [s2l(b.color[0]) * b.color[3], s2l(b.color[1]) * b.color[3], s2l(b.color[2]) * b.color[3], b.color[3]] }, {});
+    if(b.kind==="studio"){this.clear(acc);this.paintGround(b.u,acc);}
+    else if (b.kind === "color") this.clear(acc,[s2l(b.color[0])*b.color[3],s2l(b.color[1])*b.color[3],s2l(b.color[2])*b.color[3],b.color[3]]);
     else if (b.kind === "clear") this.clear(acc, alpha ? [0, 0, 0, 0] : [0, 0, 0, 1]);
     else if (b.kind === "noise") this.run("core.noise", CORE.noise, acc, { u_color: [s2l(b.color[0]), s2l(b.color[1]), s2l(b.color[2]), b.color[3]], u_intensity: b.intensity, u_seed: b.seed, u_time: b.time }, {});
     else if (b.kind === "shader") {
@@ -615,8 +764,8 @@ export class Compositor {
     this.background(acc, s, bgEl, alpha);
     const named = new Map<string, Tex>();
     // matte / silhouette plates first (any order dependency)
-    for (const p of s.plates) if (p.kind === "matte" || p.kind === "shape") { const el = els.get(p.key); if (el) {
-      let mask=this.capture(el);
+    for (const p of s.plates) if (p.kind === "matte" || p.kind === "shape") { const el = els.get(p.key); if (el||this.direct?.draws.has(p.key)) {
+      let mask=this.source(p,el);
       for(const f of p.fx){const n=this.fx(mask,f,{time:s.tc/1000,named});this.rel(mask);mask=n;}
       named.set(p.key,mask);
     } }
@@ -627,17 +776,22 @@ export class Compositor {
     for (const p of s.plates) {
       if (p.kind === "matte" || p.kind === "shape") continue;
       const el = els.get(p.key);
-      if (!el) continue;
+      const direct=this.direct?.draws.has(p.key),ground=this.direct?.ground.has(p.key);
+      if (!el&&!direct) continue;
+      if(direct&&p.kind==="dom"&&!depth&&!p.mb&&!p.dof&&!p.trails&&!p.amask&&!p.matte&&!p.backdrop&&
+         p.blend==="normal"&&p.opacity===1&&p.fx.length===(ground?1:0)){
+        this.paintDraws(p,acc);continue;
+      }
       const b = bounds.get(p.key);
       if (p.kind === "adjust") {
-        const sil = this.capture(el);
+        const sil = this.source(p,el);
         let cur = this.copyOf(acc);
         for (const f of p.fx) { const n = this.fx(cur, f, { time: T, named, bounds: b }); this.rel(cur); cur = n; }
         const o = this.tex(); this.run("core.adjmix", CORE.adjmix, o, { u_op: p.opacity }, { u_a: acc, u_src: cur, u_m: sil });
         this.rel(cur); this.rel(sil); this.rel(acc); acc = o;
         continue;
       }
-      let L = this.capture(el, 1);
+      let L = this.source(p,el);
       if(p.fx[0]?.type==="studioCut"){const n=this.fx(L,p.fx[0],{time:T,named,acc});this.rel(L);L=n;}
       if (p.mb && p.mb.length > 1) {
         const o = this.tex();
@@ -668,7 +822,7 @@ export class Compositor {
         if (prev) this.rel(prev);
         const keep = this.copyOf(L); this.trailHist.set(p.key, keep);
       }
-      for (const f of p.fx) { if(f.type==="studioCut")continue; const n = this.fx(L, f, { time: T, named, acc,bounds: b }); this.rel(L); L = n; }
+      for (const f of p.fx) { if(f.type==="studioCut"||(ground&&f.type==="studioGround"))continue; const n = this.fx(L, f, { time: T, named, acc,bounds: b }); this.rel(L); L = n; }
       if (p.amask) {
         const m = named.get(p.amask.src);
         if (m) { const o = this.tex(); this.run("core.matte", CORE.matte, o, { u_mode: p.amask.inverted ? 1 : 0, u_op: p.amask.opacity }, { u_src: L, u_m: m }); this.rel(L); L = o; }
@@ -708,6 +862,7 @@ export class Compositor {
 
   /** Render a full frame to the canvas (and keep the float result in `last`). */
   render(scene: FrameScene, els: Map<string, HTMLElement>, bgEls: Map<string, HTMLElement>, bounds: Map<string, [number, number, number, number]>): void {
+    this.elements=els;
     this.customs = scene.customs;
     const frameMs = 1000 / (scene.fps??30);
     let frame: Tex | null = null;
@@ -767,7 +922,7 @@ export class Compositor {
     if (this.last) this.rel(this.last);
     this.last = frame;
     // drop trail history of plates that are gone
-    for (const k of [...this.trailHist.keys()]) if (!els.has(k)) { this.rel(this.trailHist.get(k)); this.trailHist.delete(k); }
+    for (const k of [...this.trailHist.keys()]) if (!els.has(k)&&!this.direct?.draws.has(k)) { this.rel(this.trailHist.get(k)); this.trailHist.delete(k); }
     if (this.live.size > 48) console.warn(`[cue gl] ${this.live.size} live textures (leak?)`);
   }
 
@@ -800,25 +955,38 @@ export class Compositor {
     return out;
   }
 
-  private rt8: { tex: WebGLTexture; fb: WebGLFramebuffer } | null = null;
+  private rt8: Tex | null = null;
   private buf8: Uint8Array | null = null;
   /** The presented frame as RGBA8 bytes (top row first), encoded on the GPU into an RGBA8 target: no CPU conversion. */
-  readBytes(): Uint8Array {
+  readBytes(bits=8,width=this.W,height=this.H): Uint8Array {
     const gl = this.gl;
     if (!this.last) throw new Error("no frame");
+    const w=bits===8?width:width*bits/32;
+    if(this.rt8&&(this.rt8.w!==w||this.rt8.h!==height)){
+      gl.deleteTexture(this.rt8.t);
+      gl.deleteFramebuffer(this.rt8.fb);
+      this.rt8=null;
+    }
     if (!this.rt8) {
       const tex = gl.createTexture()!;
       gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, this.W, this.H);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, height);
       const fb = gl.createFramebuffer()!;
       gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-      this.rt8 = { tex, fb };
-      this.buf8 = new Uint8Array(this.W * this.H * 4);
+      if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw new Error("export frame exceeds GPU texture limit");
+      this.rt8 = { t:tex, fb, w,h:height,key:"rt8" };
+      this.buf8 = new Uint8Array(w * height * 4);
     }
-    this.run("core.encode", CORE.encode, { t: this.rt8.tex, fb: this.rt8.fb, w: this.W, h: this.H, key: "rt8" }, { u_alpha: 0, u_dither:this.dither }, { u_src: this.last });
+    if(bits===8)this.run("core.encode", CORE.encode, this.rt8, { u_alpha: 0, u_dither:this.dither }, { u_src: this.last });
+    else{
+      const dither=gl.isEnabled(gl.DITHER);
+      gl.disable(gl.DITHER);
+      this.run("core.pack16",CORE.pack16,this.rt8,{u_width:width,u_alpha:bits===64?1:0},{u_src:this.last});
+      if(dither)gl.enable(gl.DITHER);
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.rt8.fb);
-    gl.readPixels(0, 0, this.W, this.H, gl.RGBA, gl.UNSIGNED_BYTE, this.buf8!);
+    gl.readPixels(0, 0, w, height, gl.RGBA, gl.UNSIGNED_BYTE, this.buf8!);
     return this.buf8!;
   }
 

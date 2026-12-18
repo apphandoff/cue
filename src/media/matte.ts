@@ -10,7 +10,8 @@ import { pieceLayout } from "../math.js";
 import type { VideoItem } from "../schema.js";
 import { cueDir, ensureDir } from "../store.js";
 import { probe, run, type MediaInfo } from "./ffprobe.js";
-import { contentHash, nativeFrame, seekFrame } from "./frames.js";
+import {contentHash} from "./frames.js";
+import {sampleClock} from "./sampling.js";
 
 export interface MatteBackend {
   /** Stable model + preprocessing revision, part of the cache identity. */
@@ -326,7 +327,8 @@ function ffmpeg(args: string[]) {
 }
 
 async function* decode(file: string, info: MediaInfo, span: Span, fps: number, w: number, h: number): AsyncGenerator<Buffer> {
-  const target = (i: number) => nativeFrame(info, span.targets?.[i] ?? span.start + i * 1000 * span.speed / fps);
+  const clock=await sampleClock(file);
+  const target = (i: number) => clock.nearest(Math.round(span.targets?.[i] ?? span.start + i * 1000 * span.speed / fps));
   const first = target(0), last = target(span.frames - 1);
   // FFmpeg buffers a reversed span. Split on the source frame count, even at high speeds.
   if (span.reversed && last - first >= 60) {
@@ -337,12 +339,12 @@ async function* decode(file: string, info: MediaInfo, span: Span, fps: number, w
   }
   const count = last - first + 1;
   const filters = [
-    `fps=${info.fps || 30}:start_time=0`, `scale=${w}:${h}:flags=area`, "format=rgb24",
+    `scale=${w}:${h}:flags=area`, "format=rgb24",
     `tpad=stop_mode=clone:stop=${count}`, `trim=end_frame=${count}`,
     ...(span.reversed ? ["reverse"] : []),
   ];
-  const { child, done } = ffmpeg(["-threads", "2", "-ss", seekFrame(info, first), "-i", file,
-    "-an", "-vf", filters.join(","), "-f", "rawvideo", "pipe:1"]);
+  const { child, done } = ffmpeg(["-threads", "2", "-ss", clock.seek(first), "-i", file,
+    "-an", "-vf", filters.join(","), "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"]);
   child.stdin.end();
   const bytes = w * h * 3;
   let frame = Buffer.allocUnsafe(bytes), used = 0, received = 0, emitted = 0;
@@ -407,7 +409,7 @@ export async function extractMatte(root: string, file: string, opts: MatteOption
   const { spans, duration_ms } = spansFor(opts, info.video_duration_ms ?? info.duration_ms, item);
   const { fps, erode_px, feather_px, temporal_smooth } = opts;
   const frames = spans.reduce((n, s) => n + s.frames, 0);
-  const hash = createHash("sha256").update(JSON.stringify([5, backend.id, contentHash(file), spans, duration_ms, fps, erode_px, feather_px, temporal_smooth])).digest("hex");
+  const hash = createHash("sha1").update(JSON.stringify([6, backend.id, contentHash(file), spans, duration_ms, fps, erode_px, feather_px, temporal_smooth])).digest("hex");
   const matte_src = `.cue/cache/mattes/${hash}.mp4`;
   const result = { matte_src, width, height, fps, frames, duration_ms, backend: backend.name, cached: true };
   const dest = path.join(ensureDir(cueDir(root, "cache", "mattes")), hash + ".mp4");

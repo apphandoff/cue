@@ -71,6 +71,31 @@ export const CORE: Record<string, string> = {
   copy: fs(`uniform float u_op; void main(){ o = S(v_uv) * u_op; }`),
   /** DOM plate upload (sRGB, straight alpha from texElementSubImage2D) → linear premultiplied */
   upload: fs(`uniform float u_op; uniform int u_premul; void main(){ vec4 c = S(v_uv); vec3 s = u_premul == 1 ? unpm(c) : c.rgb; o = vec4(srgb2lin(s) * c.a, c.a) * u_op; }`),
+  // Store two little-endian components in a four-byte RGBA8 texel. Packing
+  // after the linear compositor avoids a float readback, a CPU quantization
+  // loop and an extra pass stripping alpha from 48-bit RGB exports.
+  pack16: fs(`uniform int u_alpha; uniform float u_width;
+    vec4 pixel(int x){
+      vec4 c=S(vec2((float(x)+.5)/u_width,v_uv.y));
+      float a=clamp(c.a,0.,1.);
+      vec3 rgb=lin2srgb(unpm(vec4(c.rgb,max(a,1e-5))));
+      return clamp(vec4(u_alpha==1?rgb:rgb*a,a),0.,1.);
+    }
+    void main(){
+      int k=int(gl_FragCoord.x);
+      vec2 v;
+      if(u_alpha==1){
+        vec4 c=pixel(k/2);
+        v=(k%2==0)?c.rg:c.ba;
+      }else{
+        int x=2*(k/3);
+        if(k%3==0)v=pixel(x).rg;
+        else if(k%3==1)v=vec2(pixel(x).b,pixel(x+1).r);
+        else v=pixel(x+1).gb;
+      }
+      vec2 n=floor(v*65535.+.5);
+      o=vec4(mod(n.x,256.),floor(n.x/256.),mod(n.y,256.),floor(n.y/256.))/255.;
+    }`),
   /** linear premultiplied → sRGB canvas (flipped), optional straight alpha, ordered dither */
   present: fs(triangularNoise+`uniform int u_alpha; uniform int u_tv; uniform float u_dither; void main(){
     vec4 c = texture(u_src, vec2(v_uv.x, 1.0 - v_uv.y));

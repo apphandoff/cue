@@ -88,7 +88,7 @@ describe("v0.2 end-to-end proof", () => {
     expect(strip.warnings).toEqual([]);
     console.log(`[proof] ${measured} measurements, ${warnings.length} warnings, exporting ${MP4}`);
 
-    const out = (await callTool("export_video", { project: ROOT, output_path: MP4, quality: "final", codec: "mp4" })) as any;
+    const out = (await callTool("export_video", { project: ROOT, output_path: MP4, quality: "final", codec: "mp4", refresh_cache: true })) as any;
     console.log(`[proof] render_fps=${out.render_fps} end_to_end_fps=${out.end_to_end_fps} workers=${out.workers} encoder=${out.encoder} loudness=${JSON.stringify(out.verify.loudness)}`);
     expect(out.render_fps).toBeGreaterThanOrEqual(15);
     expect(out.verify.ok).toBe(true);

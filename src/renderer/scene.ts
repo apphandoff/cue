@@ -62,6 +62,10 @@ export interface SceneCtx {
   alpha?: boolean;
   /** motion-blur & preview quality knobs */
   draft?: boolean;
+  direct?:boolean;
+  /** Layout requests have no pixel consumer. Keep positioned boxes and fonts,
+   * but do not seek video or create matte paint nodes for them. */
+  layoutOnly?:boolean;
 }
 
 // ───────────────────────────── small helpers ─────────────────────────────
@@ -239,6 +243,7 @@ class ShotBuilder {
   maskSources = new Set<string>();
   cam!: CameraPose;
   camM!: M.M4;
+  private fixedPlate=false;
   camCss = "";
   fxDof: Record<string, unknown> | null = null;
   fxMb: Record<string, unknown> | null = null;
@@ -399,6 +404,26 @@ class ShotBuilder {
     const outer = this.outerNode(it, pose, kin, key, t);
     const rt: RT = { it, key, outer, vis: [], kids: [], gpu: null, z, m, t };
     rt.pinned = !!it.pinned || it.layer_depth_z===0;
+    if(this.sc.direct){
+      // Camera attachment belongs to the entire top-level plate, including media in a pinned panel.
+      if(depth===0)this.fixedPlate=rt.pinned;
+      const projection=this.fixedPlate?m:M.mul(this.camM,m);
+      outer.projection=[projection[0],projection[1],projection[3],projection[4],projection[5],projection[7],projection[12],projection[13],projection[15]];
+      if(it.type==="text"&&it.design&&pose.h===undefined&&pose.pivot_y){
+        const unit=M.mul(parentM,this.localMatrix(pose,w,1,kin));
+        const atOne=this.fixedPlate?unit:M.mul(this.camM,unit);
+        outer.pivotHeight=[12,13,15].map(i=>atOne[i]-projection[i]);
+      }
+      if(it.type==="video"||it.type==="image"){
+        const dims=this.sc.media.dims(it.src);
+        outer.natural=[dims.w,dims.h];
+        if(it.type==="video")outer.softFit=it.blurred_bg_dials;
+        const mask=it.mask;
+        if(mask?.shape==="rectangle"&&!mask.inverted&&!this.num(it,"mask_inset",t)&&!this.num(it,"mask_expansion",t)
+          &&!this.num(it,"mask_feather",t)&&this.num(it,"mask_opacity",t)===1)outer.radius=mask.corner_radius??0;
+      }
+      if(it.type==="shape"&&it.ground&&it.kind==="rectangle"&&!it.corner_radii&&!this.num(it,"radius",t)&&!it.stroke&&!it.fills?.length)outer.isGround=true;
+    }
     const vis = rt.vis;
     switch (it.type) {
       case "video": case "image": this.media(it, pose, t, vis); break;
@@ -689,6 +714,7 @@ class ShotBuilder {
 
   // ─────────── item kinds ───────────
   media(it: VideoItem | ImageItem, pose: Pose, t: number, vis: NodeScene[]): void {
+    if(this.sc.layoutOnly&&it.type==="video")return;
     const W = pose.w ?? this.W, H = pose.h ?? this.H;
     const d = this.sc.media.dims(it.src);
     const crop = { top: this.num(it, "crop_top", t), right: this.num(it, "crop_right", t), bottom: this.num(it, "crop_bottom", t), left: this.num(it, "crop_left", t) };
@@ -1340,7 +1366,7 @@ class ShotBuilder {
     const lf = it.layer_fx ?? {};
     const fx: FxScene[] = this.effects(it, it.effects, t, (p) => this.lane(it, p, t));
     fx.push(...studioFx(it,t-it.start_ms,this.ref.shot.id));
-    if((it.type==="video"||it.type==="image")&&it.cutout){
+    if(!this.sc.layoutOnly&&(it.type==="video"||it.type==="image")&&it.cutout){
       const mask=isolate(it,t,this.fps,this.sc.media,this.ectx,rt.pinned?rt.m:M.mul(this.camM,rt.m),rt.vis,
         this.ref.shot.id+":aux:"+rt.key,this.W,this.H);
       if(mask){rt.aux=mask.aux;fx.unshift(mask.fx);}
@@ -1661,7 +1687,7 @@ function buildShot(sc: SceneCtx, fonts: Fonts, shot: Shot, t: number, tg: number
     const track=["subject","front","hud"].includes(it.plane??(it.type==="text"||it.type==="captions"?"front":"bg"))?"foreground":"background";
     if(asm.cur&&asm.cur.track!==track)asm.cur=null;
     const start=asm.plates.length;
-    asm.add(rt, !!findSurface(shot,"depth_of_field") || !!dof || !!b.fxMb || !!it.motions?.some(m=>m.motion_blur));
+    asm.add(rt, !!sc.direct || !!findSurface(shot,"depth_of_field") || !!dof || !!b.fxMb || !!it.motions?.some(m=>m.motion_blur));
     for(let i=start;i<asm.plates.length;i++){
       const pl=asm.plates[i];
       pl.track=track;
@@ -1748,6 +1774,7 @@ function finish(sc: SceneCtx, fonts: Fonts, shots: ShotScene[], label: string, o
 
 /** Scene at global movie time T (handles transitions). */
 export function sceneAtGlobal(sc: SceneCtx, T: number, frame?: GlobalFrame): FrameScene {
+  svgSeq=0;
   const p = evaluateProject(sc.project);
   if (p !== sc.project) { sc = { ...sc, project: p }; frame = undefined; }
   const f = frame ?? activeAtShots(p.shots, T);
@@ -1763,6 +1790,7 @@ export function sceneAtGlobal(sc: SceneCtx, T: number, frame?: GlobalFrame): Fra
 
 /** Scene for one shot at shot-local time (no transitions): measure_frame / render_still. */
 export function sceneAtShot(sc: SceneCtx, shot: Shot, local: number): FrameScene {
+  svgSeq=0;
   const p = evaluateProject(sc.project);
   if (p !== sc.project) {
     sc = { ...sc, project: p };

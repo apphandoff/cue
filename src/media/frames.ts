@@ -2,6 +2,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import {sampleClock} from "./sampling.js";
 import { cueDir, ensureDir } from "../store.js";
 import { probe, run, type MediaInfo } from "./ffprobe.js";
 
@@ -47,13 +48,16 @@ export function seekFrame(info: MediaInfo, index: number) {
 
 export async function extractStill(root: string, src: string, ms: number, maxDim = 1920): Promise<string> {
   const info = await probe(src);
-  const t = nativeFrame(info, ms);
-  const dir = ensureDir(cueDir(root, "cache", "frames", `${fileKey(src)}_${maxDim}_native`));
-  const out = path.join(dir, `${String(t).padStart(8, "0")}.jpg`);
+  const clock=await sampleClock(src);
+  const t = clock.nearest(Math.round(ms));
+  const dir = ensureDir(cueDir(root, "cache", "frames", `${fileKey(src)}_${maxDim}_sample`));
+  const alpha = /^(yuva|gbrap|rgba|bgra|argb|abgr|ya|ayuv)/.test(info.pix_fmt ?? "");
+  const ext = alpha ? "webp" : "jpg";
+  const out = path.join(dir, `${String(t).padStart(8, "0")}.${ext}`);
   if (fs.existsSync(out) && fs.statSync(out).size > 0) return out;
   const vf = await scaleFilter(src, maxDim);
-  const tmp = `${out}.${process.pid}.tmp.jpg`;
-  await run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-ss", seekFrame(info, t), "-i", src, "-frames:v", "1", ...(vf ? ["-vf", vf] : []), "-q:v", "2", tmp]);
+  const tmp = `${out}.${process.pid}.tmp.${ext}`;
+  await run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-ss", clock.seek(t), "-i", src, "-frames:v", "1", ...(vf ? ["-vf", vf] : []), ...(alpha ? ["-pix_fmt","bgra","-c:v","libwebp","-lossless","1"] : ["-q:v","2"]), tmp]);
   if (!fs.existsSync(tmp) || fs.statSync(tmp).size === 0) throw new Error(`ffmpeg produced no frame for ${src} @ frame ${t}`);
   fs.renameSync(tmp, out);
   return out;
@@ -72,21 +76,21 @@ export async function extractSequence(
   srcStartMs: number, outDurationMs: number, stageFps: number, speed = 1, maxDim = 1920,
 ): Promise<FrameSequence> {
   const info = await probe(src);
-  const first = nativeFrame(info, srcStartMs);
+  const clock=await sampleClock(src);
+  const first = clock.nearest(Math.round(srcStartMs));
   const rate = info.fps || stageFps;
-  const startMs = first * 1000 / rate;
+  const startMs = clock.order[first].t;
   const srcDur = Math.min(outDurationMs * speed + 200, Math.max(1, info.duration_ms - startMs));
-  const key = crypto.createHash("sha1").update(`native|${fileKey(src)}|${first}|${srcDur}|${rate}|${maxDim}`).digest("hex").slice(0, 12);
+  const key = crypto.createHash("sha256").update(`sample|${fileKey(src)}|${first}|${srcDur}|${rate}|${maxDim}`).digest("hex").slice(0, 20);
   const dir = ensureDir(cueDir(root, "cache", cacheName, key));
   const done = path.join(dir, ".done");
   if (!fs.existsSync(done)) {
     for (const f of fs.readdirSync(dir)) fs.rmSync(path.join(dir, f));
     const scale = await scaleFilter(src, maxDim);
-    const vf = [`fps=${rate}:start_time=0`, scale].filter(Boolean).join(",");
     await run("ffmpeg", [
       "-hide_banner", "-loglevel", "error", "-y",
-      "-ss", seekFrame(info, first), "-i", src, "-t", (srcDur / 1000).toFixed(3),
-      "-an", "-vf", vf, "-q:v", "2", "-start_number", "0", path.join(dir, "%06d.jpg"),
+      "-ss", clock.seek(first), "-i", src, "-t", (srcDur / 1000).toFixed(3),
+      "-an", ...(scale?["-vf",scale]:[]), "-fps_mode","passthrough","-q:v", "2", "-start_number", "0", path.join(dir, "%06d.jpg"),
     ]);
     fs.writeFileSync(done, "");
   }
@@ -96,7 +100,7 @@ export async function extractSequence(
     dir,
     count: frames.length,
     frameAt(offsetMs: number) {
-      const k = Math.min(frames.length - 1, Math.max(0, nativeFrame(info, srcStartMs + offsetMs * speed) - first));
+      const k = Math.min(frames.length - 1, Math.max(0, clock.nearest(Math.round(srcStartMs + offsetMs * speed)) - first));
       return path.join(dir, frames[k]);
     },
   };

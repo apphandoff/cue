@@ -1,5 +1,6 @@
 // cue v0.2 — persistent headless Chromium with HTML-in-Canvas + WebGL2, a token-gated localhost file server, the
 // esbuild-bundled page runtime, CDP frame capture, and the media context (asset URLs, probed dims, exact video frames).
+import {spawn} from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -33,6 +34,7 @@ export class FileServer {
   private files = new Map<string, string>();
   private byPath = new Map<string, string>();
   private mem = new Map<string, { body: Buffer | string; type: string }>();
+  private decoders=new Map<string,string[]>();
   private wss: WebSocketServer | null = null;
   /** binary frame sinks: stage id → resolver queue (pixels streamed page → node over a local WebSocket) */
   readonly sinks = new Map<string, (b: Buffer) => void>();
@@ -47,6 +49,21 @@ export class FileServer {
         const parts: Buffer[] = [];
         req.on("data", (d: Buffer) => parts.push(d));
         req.on("end", () => { res.writeHead(204, { "access-control-allow-origin": "*" }); res.end(); this.sinks.get(url.searchParams.get("id") ?? "")?.(Buffer.concat(parts)); });
+        return;
+      }
+      const decode=this.decoders.get(url.pathname);
+      if(decode){
+        const ff=spawn("ffmpeg",decode,{stdio:["ignore","pipe","pipe"],windowsHide:true});
+        let err="";
+        ff.stderr.on("data",s=>err=(err+s).slice(-2048));
+        ff.on("error",e=>res.destroy(e));
+        ff.on("close",code=>{
+          if(code&&!res.destroyed)res.destroy(new Error(err||"decoder failed"));
+          else if(!res.destroyed)res.end();
+        });
+        res.on("close",()=>{if(ff.exitCode===null)ff.kill();});
+        res.writeHead(200,{"content-type":"application/octet-stream","cache-control":"no-store"});
+        ff.stdout.pipe(res,{end:false});
         return;
       }
       const m = this.mem.get(url.pathname);
@@ -78,6 +95,17 @@ export class FileServer {
   serve(pathname: string, body: Buffer | string, type: string): string {
     this.mem.set(pathname, { body, type });
     return `http://127.0.0.1:${this.port}${pathname}`;
+  }
+
+  mediaStream(args:string[]){
+    const route="/decode/"+crypto.randomUUID();
+    this.decoders.set(route,args);
+    return `http://127.0.0.1:${this.port}${route}`;
+  }
+  release(url:string){
+    const route=new URL(url).pathname;
+    this.mem.delete(route);
+    this.decoders.delete(route);
   }
 
   url(file: string): string {
@@ -123,7 +151,7 @@ export function angleArgs(platform: NodeJS.Platform, override?: string): string[
 export const CHROMIUM_ARGS = [
   "--enable-blink-features=CanvasDrawElement", ...angleArgs(process.platform, process.env.CUE_ANGLE_BACKEND), "--force_high_performance_gpu", "--enable-gpu", "--ignore-gpu-blocklist", "--enable-unsafe-swiftshader",
   "--font-render-hinting=none", "--disable-lcd-text", "--force-color-profile=srgb", "--hide-scrollbars", "--disable-background-timer-throttling",
-  "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
+  "--disable-frame-rate-limit", "--disable-gpu-vsync", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
 ];
 
 /** One stage page (viewport = stage size) running the cue page runtime. */
@@ -160,8 +188,9 @@ export class Stage {
   private sinkQ: ((b: Buffer) => void)[] = [];
   private sinkBuf: Buffer[] = [];
   sinkId = "";
-  onSink = (b: Buffer): void => { const r = this.sinkQ.shift(); if (r) r(b); else this.sinkBuf.push(b); };
-  private nextSink(): Promise<Buffer> {
+  private rawSink = (b: Buffer): void => { const r = this.sinkQ.shift(); if (r) r(b); else this.sinkBuf.push(b); };
+  onSink=this.rawSink;
+  nextSink(): Promise<Buffer> {
     const b = this.sinkBuf.shift();
     return b ? Promise.resolve(b) : new Promise((r) => this.sinkQ.push(r));
   }
@@ -183,22 +212,31 @@ export class Stage {
   private encWait: (() => void) | null = null;
   private encWant = -1;
   /** start in-page WebCodecs encoding to an Annex-B elementary stream file; false if the GPU encoder is unavailable */
-  async encStart(cfg: { codec: string; fps: number; q: number; kind: "avc" | "hevc"; gop: number }, file: string): Promise<boolean> {
+  async encStart(cfg: { width?:number;height?:number;codec: string; fps: number; q: number; kind: "avc" | "hevc"; gop: number }, file: string): Promise<boolean> {
     this.encFile = fs.createWriteStream(file);
     this.encGot = 0; this.encWant = -1;
     this.onSink = (b) => { this.encFile!.write(b); this.encGot++; if (this.encGot === this.encWant) this.encWait?.(); };
-    const ok = await this.page.evaluate((c) => (window as unknown as { __cueEncStart: (x: unknown) => Promise<boolean> }).__cueEncStart(c), { ...cfg, width: this.w, height: this.h });
-    if (!ok) { this.encFile.close(); this.encFile = null; }
+    const ok = await this.page.evaluate((c) => (window as unknown as { __cueEncStart: (x: unknown) => Promise<boolean> }).__cueEncStart(c), { width:this.w,height:this.h,...cfg });
+    if (!ok) { this.encFile.close(); this.encFile = null; this.onSink=this.rawSink; }
     return ok;
   }
   async frameEnc(scene: FrameScene): Promise<void> {
     await this.page.evaluate((s) => (window as unknown as { __cueFrameEnc: (x: unknown) => Promise<unknown> }).__cueFrameEnc(s), scene as unknown as Record<string, unknown>);
   }
-  async encEnd(): Promise<void> {
+  async encEnd(): Promise<number> {
     const n = await this.page.evaluate(() => (window as unknown as { __cueEncEnd: () => Promise<number> }).__cueEncEnd());
     if (this.encGot < n) await new Promise<void>((r) => { this.encWant = n; this.encWait = r; });
     await new Promise<void>((r) => this.encFile!.end(r));
     this.encFile = null;
+    this.onSink=this.rawSink; this.encWait=null;
+    return n;
+  }
+  async prepare(effects:string[],out:{width:number;height:number}){
+    return this.page.evaluate(args=>(window as unknown as {__cuePrepare:(a:unknown)=>Promise<void>}).__cuePrepare(args),
+      {width:this.w,height:this.h,outputWidth:out.width,outputHeight:out.height,effects});
+  }
+  async batch(url:string,encode:boolean){
+    return this.page.evaluate(([u,e])=>(window as unknown as {__cueBatch:(url:string,encode:boolean)=>Promise<Record<string,number>>}).__cueBatch(u,e),[url,encode] as const);
   }
   async close(): Promise<void> { await this.page.context().close().catch(() => undefined); }
 }
@@ -211,6 +249,24 @@ export class Renderer {
   private main: Stage | null = null;
   readonly files: FileServer;
   private ownFiles: boolean;
+  private pool:Renderer[]=[];
+  private queue:Promise<void>=Promise.resolve();
+  /** Exports serialize access to the encoder pool. Preview has its own page. */
+  async withStages<T>(count:number,w:number,h:number,fn:(stages:Stage[])=>Promise<T>):Promise<T>{
+    const previous=this.queue;
+    let release!:()=>void;
+    this.queue=new Promise<void>(resolve=>{release=resolve;});
+    await previous;
+    try{
+      while(this.pool.length<count)this.pool.push(new Renderer(this.files));
+      while(this.pool.length>Math.max(count,2))await this.pool.pop()!.close();
+      const stages=await Promise.all(this.pool.slice(0,count).map(b=>b.stage(w,h)));
+      return await fn(stages);
+    }catch(e){
+      await Promise.all(this.pool.splice(0).map(r=>r.close()));
+      throw e;
+    }finally{release();}
+  }
   /** pass a FileServer to share one asset/sink server between several browser processes (parallel export) */
   constructor(files?: FileServer) { this.files = files ?? new FileServer(); this.ownFiles = !files; }
 
@@ -250,6 +306,7 @@ export class Renderer {
     const st = new Stage(page, w, h);
     st.sinkId = crypto.randomBytes(8).toString("hex");
     this.files.sinks.set(st.sinkId, (b) => st.onSink(b));
+    page.once("close",()=>this.files.sinks.delete(st.sinkId));
     await page.evaluate(([url]) => (window as unknown as { __cueSink: (u: string) => Promise<void> }).__cueSink(url), [`ws://127.0.0.1:${this.files.port}/sink?id=${st.sinkId}`] as const);
     st.cdp = await ctx.newCDPSession(page);
     if (transparent) await st.cdp.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } });
@@ -290,6 +347,7 @@ export class Renderer {
   }
 
   async close(): Promise<void> {
+    await Promise.all(this.pool.splice(0).map(r=>r.close()));
     await this.browser?.close().catch(() => undefined);
     this.browser = null; this.main = null;
     if (this.ownFiles) await this.files.stop();
@@ -329,7 +387,7 @@ export async function mediaDims(root: string, project: Project): Promise<Map<str
 }
 
 /** Base media context (no video frames prepared). */
-export async function baseMedia(r: Renderer, root: string, project: Project): Promise<MediaCtx> {
+export async function baseMedia(r: Renderer, root: string, project: Project,layoutOnly=false): Promise<MediaCtx> {
   await r.files.start();
   const dims = await mediaDims(root, project);
   const masks=new Map<string,string>();
@@ -337,7 +395,7 @@ export async function baseMedia(r: Renderer, root: string, project: Project): Pr
   for(const s of [...project.shots,...project.comps.flatMap(c=>c.shots)])walkItems(s.items,it=>{
     if(it.type==="video"&&(it.cutout?.mode==="person"||it.cutout?.mode==="object")&&!it.hidden)sources.push(it);
   });
-  if(sources.length){
+  if(!layoutOnly&&sources.length){
     const {prepareMatte}=await import("../media/matte.js");
     for(const item of sources) {
       const result=await prepareMatte(root,item,project.stage.fps,assetPath(root,item.src));

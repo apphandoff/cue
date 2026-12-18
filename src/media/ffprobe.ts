@@ -56,6 +56,7 @@ export interface MediaInfo {
   video_duration_ms?: number;
   has_audio: boolean;
   video_codec?: string;
+  pix_fmt?: string;
   audio_codec?: string;
   audio_sample_rate?: number;
 }
@@ -92,6 +93,7 @@ export async function probe(file: string): Promise<MediaInfo> {
     video_duration_ms: kind === "video" && Number(v?.duration) > 0 ? Math.round(Number(v?.duration) * 1000) : undefined,
     has_audio: !!a,
     video_codec: v ? String(v.codec_name) : undefined,
+    pix_fmt: v?.pix_fmt ? String(v.pix_fmt) : undefined,
     audio_codec: a ? String(a.codec_name) : undefined,
     audio_sample_rate: a ? Number(a.sample_rate) : undefined,
   };

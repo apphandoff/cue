@@ -23,7 +23,8 @@ import {resolution,canvasSize} from "./ops/timeline.js";
 import {exportSlices,sliceInput} from "./media/slices.js";
 import { CODECS, exportMp4, exportVideo } from "./media/export.js";
 import { measureFrame, type LintWarning } from "./renderer/measure.js";
-import { renderFilmstrip } from "./renderer/filmstrip.js";
+import {colorTagAndPtsCheck} from "./media/integrity.js";
+import { renderFilmstrip,renderCutJoins } from "./renderer/filmstrip.js";
 import { Renderer } from "./renderer/browser.js";
 import { closeGlslCompiler } from "./renderer/glsl.js";
 import { SLOT_TYPES } from "./ops/power.js";
@@ -134,7 +135,7 @@ function opTool(opName: string, description?: string) {
 
 export const studioFamilies = ["cut_clips","cut_out","text_and_captions","transitions","camera_and_motion","masks_and_reveals","in_out_animations",
   "backgrounds_and_scrims","color_grade_and_looks","effects_and_surfaces","cards_shapes_and_graphics","audio_and_sfx","project_and_export"];
-const projectActions=["render_still","render_filmstrip","render_range","render_ab","export_video","export_slices","undo","redo","save_space","clone_space","bind_slots"];
+const projectActions=["render_still","render_filmstrip","render_cut_joins","color_tag_and_pts_check","render_range","render_ab","export_video","export_slices","undo","redo","save_space","clone_space","bind_slots"];
 function studioTool(name:string) {
   const op=OPS.get(name)!;
   return def({name,description:op.doc,input:z.looseObject({project:projectArg,dry_run:z.boolean().optional()}),
@@ -398,7 +399,7 @@ export const TOOLS: ToolDef[] = [
   def({
     name: "render_ab",
     description: "Before/after check: render shot_id at time_ms from a history snapshot (default: the state before the last edit; steps_back N, or before=<snapshot path>) or at before_time_ms, next to the current project plus a difference heat map. Returns { path, changed_fraction, mean_abs_diff, changed_bbox, identical }.",
-    input: z.strictObject({ shot_id: z.string(), time_ms: msArg, before: z.string().optional(), steps_back: z.number().int().min(1).optional(), before_time_ms: msArg.optional(), output_path: z.string().optional(), project: projectArg }),
+    input: z.strictObject({ shot_id: z.string(), time_ms: msArg, checkpoint_a:z.string().optional(),checkpoint_b:z.string().optional(), before: z.string().optional(), steps_back: z.number().int().min(1).optional(), before_time_ms: msArg.optional(), output_path: z.string().optional(), project: projectArg }),
     long_running: true,
     async run(a) {
       const root = projectRoot(a.project);
@@ -409,7 +410,7 @@ export const TOOLS: ToolDef[] = [
   def({
     name: "render_filmstrip",
     description: "Render 2 to 144 evenly spaced frames with time and shot labels. Omit shot_id for global time and transitions.",
-    input: z.strictObject({ shot_id: z.string().optional(), start_ms: msArg.optional(), end_ms: msArg.optional(), count: z.number().int().min(2).max(144).optional(), output_path: z.string().optional(), project: projectArg }),
+    input: z.strictObject({ video_path:z.string().optional(), tile_width:z.number().int().min(128).max(1024).optional(), shot_id: z.string().optional(), start_ms: msArg.optional(), end_ms: msArg.optional(), count: z.number().int().min(2).max(144).optional(), output_path: z.string().optional(), project: projectArg }),
     long_running: true,
     async run(a) {
       const root = projectRoot(a.project);
@@ -441,16 +442,22 @@ export const TOOLS: ToolDef[] = [
     },
   }),
 
+  def({name:"color_tag_and_pts_check",description:"Compare MP4 colr/nclx with AVC SPS VUI and check packet PTS and DTS on every stream.",
+    input:z.strictObject({project:projectArg,file:z.string()}),async run(a){return colorTagAndPtsCheck(path.resolve(projectRoot(a.project),a.file));}}),
+  def({name:"render_cut_joins",description:"Render one labeled five-frame row per cut. Pass video_path to inspect a finished master.",
+    input:z.strictObject({project:projectArg,output_path:z.string().optional(),video_path:z.string().optional(),tile_width:z.number().int().min(128).max(1024).optional()}),
+    long_running:true,async run(a){const root=projectRoot(a.project);return renderCutJoins(root,readProject(root),a);}}),
   def({name:"export_slices",description:"Split a panoramic stage into seamless PNG stills or full MP4 panels with shared audio.",input:sliceInput,long_running:true,
     async run(a){const root=projectRoot(a.project);return exportSlices(root,readProject(root),a);}}),
   def({name:"render_range",description:"Render a frame-aligned [start_ms,end_ms) draft MP4 on the global clock.",
-    input:z.strictObject({project:projectArg,start_ms:msArg,end_ms:msArg,output_path:z.string().optional(),workers:z.number().int().min(1).max(8).optional()}),long_running:true,
+    input:z.strictObject({project:projectArg,start_ms:msArg,end_ms:msArg,quality:z.literal("draft").optional(),output_path:z.string().optional(),workers:z.number().int().min(1).max(8).optional()}),long_running:true,
     async run(a){const root=projectRoot(a.project);return exportVideo(root,readProject(root),{...a,output_path:a.output_path??cueDir(root,"renders",`range-${a.start_ms}-${a.end_ms}.mp4`),codec:"h264",quality:"draft"});}}),
   def({
     name: "export_video",
     aliases: ["export_mp4"],
     description: "Render the full deterministic video on a parallel pool of GPU stage workers with the mastered audio mix (-14 LUFS), then verify with ffprobe (resolution, fps, duration, codec, pix_fmt, loudness). codec: h264 / mp4 | h265 | prores | alpha_webm | prores-422-hq | prores-4444 (alpha) | dnxhr-hqx | hevc-10bit | h264-10bit | vp9-10bit. Returns { path, codec, width, height, fps, duration_ms, has_audio, size_bytes, workers, render_fps, verify }.",
     input: z.strictObject({ output_path: z.string(), quality: z.enum(["draft", "final"]).optional(), codec: z.enum(CODECS).optional(),
+      refresh_cache:z.boolean().optional().describe("Rebuild video chunks even on cache hits, for fresh render measurements."),
       crf:z.number().int().min(0).max(51).optional(),hardware_accel:z.boolean().optional(),faststart:z.boolean().optional(),
       audio_bitrate:z.string().regex(/^[1-9][0-9]{1,5}k?$/).optional(),workers: z.number().int().min(1).max(8).optional(), normalize_audio: z.boolean().optional(), project: projectArg }),
     long_running: true,

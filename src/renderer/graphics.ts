@@ -14,6 +14,7 @@ export function diagram(g:Diagram,w:number,h:number,t:number,fps:number,draw:num
   const duration="duration_ms" in g?g.duration_ms:0,stagger="stagger_ms" in g?g.stagger_ms:0;
   const progress=(i=0)=>clamp(draw*(duration?ease("settle",(t-stagger*i)/duration,duration):t>=stagger*i?1:0),0,1);
   const k=progress(),s=Math.min(w,h),parts:string[]=[];
+  let timecode:string|undefined;
   function path(d:string,c=ink,width=sw,p=1,extra=""){
     if(p<=0)return;
     const trim=p<1?`pathLength="1" stroke-dasharray="${p} 2"`:"";
@@ -61,8 +62,8 @@ export function diagram(g:Diagram,w:number,h:number,t:number,fps:number,draw:num
       label(g.label_text,s*.096,s*.082,s*.036,ink,"start",1,w*.55);
       if(g.timecode){
         const fr=Math.floor(t*fps/1000);
-        const code=[Math.floor(fr/fps/3600),Math.floor(fr/fps/60)%60,Math.floor(fr/fps)%60,fr%fps].map(v=>String(v).padStart(2,"0")).join(":");
-        label(code,w-s*.055,h-s*.058,s*.029,ink,"end",1);
+        timecode=[Math.floor(fr/fps/3600),Math.floor(fr/fps/60)%60,Math.floor(fr/fps)%60,fr%fps].map(v=>String(v).padStart(2,"0")).join(":");
+        label(timecode,w-s*.055,h-s*.058,s*.029,ink,"end",1);
       }
       break;
     }
@@ -183,5 +184,8 @@ export function diagram(g:Diagram,w:number,h:number,t:number,fps:number,draw:num
     }
   }
   const html=`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" overflow="visible" stroke-linecap="round" stroke-linejoin="round">${parts.join("")}</svg>`;
-  return {k:"graphic",tag:"svg-html",cls:"pv",st:{position:"absolute",inset:"0",overflow:"visible"},html};
+  const hud=g.type==="viewfinder_hud"?{color:ink,width:sw,corners:g.corner_brackets,label:g.label_text,family:fonts[1],
+    dot:Math.cos(t*.002*Math.PI*g.blink_rate)>=0?color(g.rec_dot_color):undefined,
+    time:timecode}:undefined;
+  return {k:"graphic",hud,tag:"svg-html",cls:"pv",st:{position:"absolute",inset:"0",overflow:"visible"},html};
 }

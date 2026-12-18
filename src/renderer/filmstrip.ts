@@ -1,7 +1,8 @@
 // cue v0.1 — render_still (optional zoom_rect crop) + labeled 6/9-panel contact sheets via sharp.
 import path from "node:path";
 import sharp from "sharp";
-import { activeAt, totalDuration } from "../math.js";
+import {cutFrames,masterSamples} from "./review.js";
+import { activeAt, totalDuration, shotStartMs } from "../math.js";
 import type { Project } from "../schema.js";
 import { cueDir, ensureDir } from "../store.js";
 import { findShot } from "../ops.js";
@@ -56,9 +57,9 @@ function labelSvg(w: number, h: number, label: string, sub?: string): Buffer {
 }
 
 /** Stitch tiles (PNG buffers) into a 3-column grid with time labels. */
-export async function contactSheet(tiles: Array<{ png: Buffer; label: string; sub?: string }>, stage: { width: number; height: number }, out: string): Promise<{ path: string; width: number; height: number }> {
-  const cols = tiles.length===4?2:Math.min(8,Math.max(3,Math.ceil(Math.sqrt(tiles.length)))), rows = Math.ceil(tiles.length / cols);
-  const tileW = stage.width >= stage.height ? 640 : 360;
+export async function contactSheet(tiles: Array<{ png: Buffer; label: string; sub?: string }>, stage: { width: number; height: number }, out: string, options:{columns?:number;tile_width?:number}={}): Promise<{ path: string; width: number; height: number }> {
+  const cols = options.columns??(tiles.length===4?2:Math.min(8,Math.max(3,Math.ceil(Math.sqrt(tiles.length))))), rows = Math.ceil(tiles.length / cols);
+  const tileW = options.tile_width??(stage.width >= stage.height ? 640 : 360);
   const tileH = Math.round((tileW * stage.height) / stage.width);
   // Keep time and shot labels outside the image. Corner detail is part of the review.
   const gap = 12, pad = 16, footer = 30;
@@ -68,7 +69,7 @@ export async function contactSheet(tiles: Array<{ png: Buffer; label: string; su
   for (let i = 0; i < tiles.length; i++) {
     const t = tiles[i];
     const left = pad + (i % cols) * (tileW + gap), top = pad + Math.floor(i / cols) * (tileH + footer + gap);
-    const resized = await sharp(t.png).resize(tileW, tileH, { fit: "fill", kernel: "lanczos3" }).png().toBuffer();
+    const resized = await sharp(t.png).resize(tileW, tileH, { fit: "fill", kernel: "lanczos3" }).png({compressionLevel:1}).toBuffer();
     composites.push({ input: resized, left, top });
     composites.push({ input: labelSvg(tileW, footer, t.label, t.sub), left, top: top + tileH });
   }
@@ -87,13 +88,27 @@ export function evenTimes(start: number, end: number, count: number): number[] {
  * render_filmstrip: `count` (6 or 9) evenly spaced frames across start..end.
  * With shot_id: shot-local times. Without shot_id: global movie times (labels show shot ids).
  */
-export async function renderFilmstrip(root: string, project: Project, args: { shot_id?: string; start_ms?: number; end_ms?: number; count?: number; output_path?: string }) {
+export async function renderFilmstrip(root: string, project: Project, args: { video_path?:string;tile_width?:number;shot_id?: string; start_ms?: number; end_ms?: number; count?: number; output_path?: string }) {
   const count = args.count ?? 6;
   if (!Number.isInteger(count)||count<2||count>144) throw new Error("count must be between 2 and 144");
   const tiles: Array<{ png: Buffer; label: string; sub?: string }> = [];
   const warnings: LintWarning[] = [];
   let times: number[];
-  if (args.shot_id) {
+  if(args.video_path){
+    const off=args.shot_id?shotStartMs(project,args.shot_id):0;
+    const total=args.shot_id?findShot(project,args.shot_id).duration_ms:totalDuration(project);
+    const s=args.start_ms??0,e=Math.min(args.end_ms??total,total);
+    if(e<=s)throw new Error("end_ms must be > start_ms");
+    const n=Math.round(totalDuration(project)*project.stage.fps/1000);
+    const frames=evenTimes(s,e,count).map(t=>Math.min(n-1,Math.floor((off+t)*project.stage.fps/1000)));
+    times=frames.map(i=>Math.round(i*1000/project.stage.fps-off));
+    const width=args.tile_width??(project.stage.width>=project.stage.height?640:360);
+    const samples=await masterSamples(root,project,args.video_path,frames,width);
+    for(const [i,frame] of frames.entries()){
+      const shot=activeAt(project,frame*1000/project.stage.fps).layers.at(-1)!.shot.id;
+      tiles.push({png:samples.get(frame)!,label:`${times[i]}ms`,sub:shot.slice(0,Math.floor(width/9)-10)});
+    }
+  }else if (args.shot_id) {
     const shot = findShot(project, args.shot_id);
     const s = args.start_ms ?? 0, e = Math.min(args.end_ms ?? shot.duration_ms, shot.duration_ms);
     if (e <= s) throw new Error("end_ms must be > start_ms");
@@ -114,6 +129,24 @@ export async function renderFilmstrip(root: string, project: Project, args: { sh
     }
   }
   const out = args.output_path ? path.resolve(root, args.output_path) : path.join(cueDir(root, "renders"), `filmstrip_${args.shot_id ?? "movie"}_${times[0]}-${times[times.length - 1]}ms.png`);
-  const sheet = await contactSheet(tiles, project.stage, out);
+  const sheet = await contactSheet(tiles, project.stage, out, {tile_width:args.tile_width});
   return { ...sheet, times_ms: times, count, warnings };
+}
+
+export async function renderCutJoins(root:string,p:Project,args:{video_path?:string;output_path?:string;tile_width?:number}){
+  const cuts=cutFrames(p);
+  if(!cuts.length)throw new Error("timeline has no cut boundaries");
+  const {fps,width,height}=p.stage,n=Math.round(totalDuration(p)*fps/1000);
+  const tile_width=args.tile_width??(width>=height?416:240);
+  const offsets=[-2,-1,0,1,2];
+  const frames=cuts.map(c=>offsets.map(d=>Math.max(0,Math.min(n-1,c+d))));
+  const samples=args.video_path?await masterSamples(root,p,args.video_path,frames.flat(),tile_width):new Map<number,Buffer>();
+  const tiles=[];
+  for(const [i,row] of frames.entries())for(const [j,f] of row.entries()){
+    if(!samples.has(f))samples.set(f,await renderGlobalPng(root,p,f*1000/fps));
+    const d=offsets[j];
+    tiles.push({png:samples.get(f)!,label:`#${i+1}  ${d===0?"CUT":(d>0?"+":"")+d+"f"}`,sub:`F${f}`});
+  }
+  const out=args.output_path?path.resolve(root,args.output_path):cueDir(root,"renders","cut-joins.png");
+  return {...await contactSheet(tiles,p.stage,out,{columns:5,tile_width}),cuts,frames,offsets};
 }

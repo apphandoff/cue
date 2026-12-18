@@ -1,6 +1,9 @@
 // cue v0.2 — the page runtime (bundled by esbuild, served to headless Chromium). Keeps a persistent keyed DOM per
 // plate inside an HTML-in-Canvas <canvas>, patches only what changed each frame, waits for fonts/images, lays out
 // line-mode kinetic text, then hands the plates to the WebGL2 compositor. Also measures layout for lint.
+import {DecodeBatch} from "./decoder.js";
+import {prepareDirect} from "./direct.js";
+import type {DecodeJob} from "./types.js";
 import { Compositor } from "./gl.js";
 import { kinCss } from "./kinetic.js";
 import { oklabToSrgb, srgbToOklab } from "../color.js";
@@ -206,6 +209,17 @@ function scopeSvg(markup: string): string {
 import { renderInk,inkMetrics } from "./ink.js";
 const inkQueue=new Map<HTMLCanvasElement,NonNullable<NodeScene["ink"]>>();
 function patchNode(el: El, n: NodeScene): void {
+  if(n.frame){
+    const {image:img,rotation}=n.frame,cv=el as HTMLCanvasElement;
+    const w=img instanceof VideoFrame?img.displayWidth:img.width;
+    const h=img instanceof VideoFrame?img.displayHeight:img.height;
+    const width=rotation%180?h:w,height=rotation%180?w:h;
+    if(cv.width!==width||cv.height!==height){cv.width=width;cv.height=height;}
+    const g=cv.getContext("2d")!;
+    g.setTransform(1,0,0,1,width/2,height/2);g.rotate(-rotation*Math.PI/180);
+    g.globalCompositeOperation="copy";
+    g.drawImage(img,-w/2,-h/2);
+  }
   if(n.ink)inkQueue.set(el as HTMLCanvasElement,n.ink);
   if (n.cls !== undefined && el.className !== n.cls) el.className = n.cls;
   patchStyle(el, n.st);
@@ -420,6 +434,7 @@ async function frame(scene: FrameScene, encodeThis = false): Promise<{ ms: numbe
   const t1 = performance.now();
   await painted();
   const t2 = performance.now();
+  comp!.direct=undefined;
   comp!.tvRange = encodeThis && encTv;
   comp!.render(scene, els, bgEls, bounds);
   if (encodeThis && enc) await encodeCanvas();
@@ -483,6 +498,57 @@ w.__cueEncStart = async (c: { codec: string; width: number; height: number; fps:
   enc.configure(cfg as unknown as VideoEncoderConfig);
   encTv = true;
   return true;
+};
+w.__cuePrepare=async({width,height,outputWidth,outputHeight,effects}:{width:number;height:number;outputWidth:number;outputHeight:number;effects:string[]})=>{
+  if(!comp||comp.W!==width||comp.H!==height){document.body.innerHTML="";plates.clear();init(width,height);}
+  if(canvas.width!==outputWidth||canvas.height!==outputHeight){
+    canvas.width=outputWidth;canvas.height=outputHeight;
+  }
+  await comp!.prepare(effects);
+};
+w.__cueBatch=async(url:string,encode:boolean)=>{
+  const {frames,jobs,pre,raw,size}=await (await fetch(url)).json() as {frames:FrameScene[];jobs:DecodeJob[];pre:number;raw:number;size:{width:number;height:number}};
+  const decoder=new DecodeBatch(jobs);
+  const stats={decode_open:0,layout:0,paint:0,draw:0,submit:0,dom_frames:0,frames:frames.length};
+  const t0=performance.now();
+  try{
+    const first=frames[0];
+    if(!comp||comp.W!==first.w||comp.H!==first.h){document.body.innerHTML="";plates.clear();init(first.w,first.h);}
+    const c=comp!;
+    c.resetTemporal();
+    await Promise.all([decoder.open(),...frames.map(loadFonts)]);
+    stats.decode_open=performance.now()-t0;
+    for(const [i,scene] of frames.entries()){
+      const a=performance.now();
+      await loadLuts(scene);
+      const direct=await prepareDirect(scene,decoder);
+      c.direct=direct;
+      const b=performance.now();
+      let els=new Map<string,HTMLElement>(),bgEls=new Map<string,HTMLElement>();
+      if(direct.dom.shots.length){
+        const result=await layout(direct.dom);
+        els=result.els;bgEls=result.bgEls;
+        result.bounds.forEach((v,k)=>direct.bounds.set(k,v));
+        await painted();stats.dom_frames++;
+      }
+      const d=performance.now();
+      c.tvRange=encode&&encTv;
+      c.render(scene,els,bgEls,direct.bounds);
+      const e=performance.now();
+      if(i>=pre){
+        if(encode)await encodeCanvas();
+        else{
+          while(sink!.bufferedAmount>8*1024*1024)await new Promise(r=>setTimeout(r,1));
+          sink!.send(c.readBytes(raw,size.width,size.height) as Uint8Array<ArrayBuffer>);
+        }
+      }
+      decoder.advance(i);
+      c.direct=undefined;
+      stats.layout+=b-a;stats.paint+=d-b;stats.draw+=e-d;stats.submit+=performance.now()-e;
+    }
+    if(c.gl.isContextLost())throw new Error("GPU context lost during export");
+    return {...stats,...decoder.stats()};
+  }finally{decoder.close();if(comp)comp.direct=undefined;}
 };
 w.__cueFrameEnc = (scene: FrameScene) => frame(scene, true);
 w.__cueEncEnd = async () => { encTv = false; await enc!.flush(); enc!.close(); enc = null; if (encErr) throw new Error(encErr); return encSent; };
