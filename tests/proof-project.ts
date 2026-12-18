@@ -6,11 +6,14 @@ import { run } from "../src/media/ffprobe.js";
 
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-/** Link a repo file into a project dir: symlink, else hardlink (Windows without symlink rights), else copy. */
+/** Legacy projects need a local assets tree. A hard link would change the
+ * source's ctime both on creation and on teardown, invalidating every open
+ * project that uses the same media. Prefer a symlink, then a private clone. */
 export function linkAsset(src: string, dst: string): void {
   if (fs.existsSync(dst)) return;
   fs.mkdirSync(path.dirname(dst), { recursive: true });
-  try { fs.symlinkSync(src, dst); } catch { try { fs.linkSync(src, dst); } catch { fs.copyFileSync(src, dst); } }
+  try { fs.symlinkSync(src, dst); }
+  catch { fs.copyFileSync(src, dst, fs.constants.COPYFILE_FICLONE | fs.constants.COPYFILE_EXCL); }
 }
 export const TALK = "assets/test-onto/IBl0wFSfAHpIyb7P.mp4"; // 1920×1080 25fps talking head, AAC
 export const CAFE = "assets/test-onto/Man_working_in_coffee_shop_c2b7a449.mp4"; // 1280×720 24fps, audio

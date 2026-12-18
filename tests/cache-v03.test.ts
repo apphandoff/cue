@@ -11,6 +11,7 @@ import {probe,run} from "../src/media/ffprobe.js";
 import {FileServer,mediaDims} from "../src/renderer/browser.js";
 import {ensureDir,readProject,flushCheckpoints} from "../src/store.js";
 import {callTool} from "../src/tools.js";
+import {linkAsset} from "./proof-project.js";
 
 let root:string;
 beforeEach(()=>{
@@ -20,6 +21,27 @@ afterEach(()=>{
   flushCheckpoints();
   fs.rmSync(root,{recursive:true,force:true,maxRetries:5});
 });
+
+it("opening and closing a sibling project leaves the shared media index valid",async()=>{
+  const file=path.join(root,"source.bmp");
+  await run("ffmpeg",["-v","error","-f","lavfi","-i","color=lime:size=96x48","-frames:v","1",file]);
+  const project=path.join(root,"original");
+  await callTool("project_init",{path:project});
+  await callTool("apply_edits",{project,measure:false,ops:[
+    {op:"add_shot",id:"one",duration_ms:500},
+    {op:"add_image",src:"../source.bmp",shot_id:"one",id:"picture"},
+  ]});
+  const stamp=fileStamp(file);
+  const other=path.join(root,"other","source.bmp");
+  linkAsset(file,other);
+  expect(fs.readFileSync(other)).toEqual(fs.readFileSync(file));
+  expect(fileStamp(file)).toBe(stamp);
+  fs.unlinkSync(other);
+  expect(fileStamp(file)).toBe(stamp);
+  const flight=await callTool("preflight",{project}) as {elapsed_ms:number};
+  expect(flight).toMatchObject({ok:true,reused:true});
+  expect(flight.elapsed_ms).toBeLessThan(50);
+},30000);
 
 it("re-probes equal-length media replaced with the original modification time",async()=>{
   const pair=["a.bmp","b.bmp"].map(n=>path.join(root,n));

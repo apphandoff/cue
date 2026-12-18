@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import assert from "node:assert/strict";
 import {callTool} from "../src/tools.js";
-import {REPO,linkAsset,CAFE,PODCAST,STUDIO,TALK} from "./proof-project.js";
+import {REPO,CAFE,PODCAST,STUDIO,TALK} from "./proof-project.js";
 import {type Score,record} from "./proof-v03-score.js";
 
 export const out=path.join(REPO,"out");
@@ -31,8 +31,9 @@ export const themes={
 export type Theme=keyof typeof themes;
 export const cue=async<T=unknown>(project:string,name:string,args:Fields={})=>callTool(name,{project,...args}) as Promise<T>;
 export function asset(project:string,index:number){
-  const f=roll(index);
-  linkAsset(path.join(REPO,f),path.join(project,f));return f;
+  // Use one source path across all edits, including both Space bindings.
+  // Keeping the reference relative also lets the library move with the repo.
+  return path.relative(project,path.join(REPO,roll(index))).split(path.sep).join("/");
 }
 export class Film {
   ops:Op[]=[];
@@ -45,7 +46,7 @@ export class Film {
     this.project=path.join(roots,name);
     this.ops.push({op:"swap_theme",tokens:themes[theme]});
   }
-  src(index:number){this.sources.add(index);return roll(index);}
+  src(index:number){this.sources.add(index);return asset(this.project,index);}
   add(op:string,fields:Fields={}){
     this.ops.push({op,...fields});
   }
@@ -133,7 +134,6 @@ export class Film {
   }
   async build(){
     const root=this.project;
-    for(const i of this.sources)asset(root,i);
     await callTool("project_init",{path:root,resolution:[this.w,this.h],fps:30,overwrite:true});
     console.log(this.name,"building",this.length,"ms",this.ops.length,"edits",[...this.sources]);
     let offset=0;
