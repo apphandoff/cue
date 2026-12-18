@@ -11,7 +11,7 @@ import {contentHash} from "./frames.js";
 import {mixAudio,type AudioInput,type Span} from "./audio.js";
 
 export const digest=(x:unknown)=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
-const revision="cue-v03-linear-4";
+const revision="cue-v03-linear-6";
 
 /** Cache the digest, never use a filename or an mtime in place of one. Include
  * change time and file ID so a rename preserving size and mtime invalidates. */

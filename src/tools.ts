@@ -159,7 +159,7 @@ export const TOOLS: ToolDef[] = [
   def({name:"save_space",description:"Save a portable JSON space with typed slots and operation defaults.",
     input:spaceInput,async run(a) {return saveSpace(projectRoot(a.project),a);} }),
   def({name:"clone_space",description:"Instantiate a space JSON file in a fresh project folder.",
-    input:z.strictObject({space:z.string(),path:z.string()}),async run(a) {return cloneSpace(path.resolve(a.space),projectRoot(a.path));} }),
+    input:z.strictObject({space:z.string(),path:z.string(),overwrite:z.boolean().default(false)}),async run(a) {return cloneSpace(path.resolve(a.space),projectRoot(a.path),a.overwrite);} }),
   def({name:"bind_slots",description:"Atomically bind all named slots in a cloned space.",
     input:z.strictObject({project:projectArg,bindings}),async run(a) {
       const root=projectRoot(a.project);

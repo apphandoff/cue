@@ -8,7 +8,7 @@ import {lookup,palette} from "../tokens.js";
 
 const place={...stackFields,id:idArg.optional(),ref:refName,shot_id:idArg,parent_id:idArg.optional(),x:z.number().default(0),y:z.number().default(0),
   width:z.number().positive().optional(),height:z.number().positive().optional(),start_ms:msInt.default(0),end_ms:msInt.optional()};
-type Source=string|{src:string;in_point:number;muted:boolean};
+type Source=string|{src:string;in_point:number;muted:boolean;reframe_crop?:{focus_x:number;focus_y:number;zoom:number}};
 defOp({
   name:"cards_shapes_and_graphics",group:"studio",doc:"Build an editable card or vector graphic. Points use local pixels. Use duration_ms 0 for a fixed progress dial. Animated charts stagger in list order.",
   schema:z.strictObject({...place,graphic:z.union([cardSchema,diagramSchema])}),
@@ -25,8 +25,11 @@ defOp({
     function source(s:Source,x:number,y:number,width:number,height:number,radius=0){
       const {src,in_point,muted}=typeof s==="string"?{src:s,in_point:0,muted:true}:s;
       const props={src,x,y,w:width,h:height,fit:"cover",...(radius?{mask:{shape:"rectangle",corner_radius:radius}}:{})};
-      if(IMAGE_EXT.has(path.extname(src).toLowerCase()))insertItem(ctx,shot_id,{type:"image",...props,start_ms,end_ms},id);
-      else placeChild("cut_clips",{action:"add",src,x,y,w:width,h:height,in_point,muted,duration_ms:end_ms-start_ms});
+      const reframe_crop=typeof s==="string"?undefined:s.reframe_crop;
+      if(IMAGE_EXT.has(path.extname(src).toLowerCase())){
+        if(reframe_crop)throw new Error("reframe_crop requires video");
+        insertItem(ctx,shot_id,{type:"image",...props,start_ms,end_ms},id);
+      }else placeChild("cut_clips",{action:"add",src,x,y,w:width,h:height,in_point,muted,reframe_crop,duration_ms:end_ms-start_ms});
     }
     function text(content:string,x:number,y:number,width:number,size:number,style:Record<string,unknown>={}){
       placeChild("text_and_captions",{content,x,y,max_width:width,font_size:size,auto_clear_stack:false,alignment:"center",vertical_alignment:"center",...style});

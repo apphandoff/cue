@@ -3,7 +3,7 @@
 // line-mode kinetic text, then hands the plates to the WebGL2 compositor. Also measures layout for lint.
 import {DecodeBatch} from "./decoder.js";
 import {prepareDirect} from "./direct.js";
-import type {DecodeJob} from "./types.js";
+import type {DecodeJob,EncoderSettings} from "./types.js";
 import { Compositor } from "./gl.js";
 import { kinCss } from "./kinetic.js";
 import { oklabToSrgb, srgbToOklab } from "../color.js";
@@ -208,22 +208,35 @@ function scopeSvg(markup: string): string {
 
 import { renderInk,inkMetrics } from "./ink.js";
 const inkQueue=new Map<HTMLCanvasElement,NonNullable<NodeScene["ink"]>>();
+// texElementSubImage2D samples a nested canvas at the origin of its
+// containing plate. When CSS must composite a video (layout, filters,
+// clipping), decode its correctly oriented pixels into an image instead.
+// Never serialize a frame to the filesystem or send it back to Node.
+const cssFrames=new WeakMap<HTMLImageElement,NonNullable<NodeScene["frame"]>>();
+async function paintMedia(el:HTMLImageElement,pic:NonNullable<NodeScene["frame"]>){
+  if(cssFrames.get(el)===pic)return;
+  const {image:img,rotation}=pic;
+  const w=img instanceof VideoFrame?img.displayWidth:img.width;
+  const h=img instanceof VideoFrame?img.displayHeight:img.height;
+  const cv=new OffscreenCanvas(rotation%180?h:w,rotation%180?w:h);
+  const g=cv.getContext("2d")!;
+  g.translate(cv.width/2,cv.height/2);
+  g.rotate(-rotation*Math.PI/180);
+  g.drawImage(img,-w/2,-h/2);
+  const url=URL.createObjectURL(await cv.convertToBlob());
+  try{
+    el.src=url;
+    await el.decode();
+    cssFrames.set(el,pic);
+  }finally{URL.revokeObjectURL(url);}
+}
 function patchNode(el: El, n: NodeScene): void {
-  if(n.frame){
-    const {image:img,rotation}=n.frame,cv=el as HTMLCanvasElement;
-    const w=img instanceof VideoFrame?img.displayWidth:img.width;
-    const h=img instanceof VideoFrame?img.displayHeight:img.height;
-    const width=rotation%180?h:w,height=rotation%180?w:h;
-    if(cv.width!==width||cv.height!==height){cv.width=width;cv.height=height;}
-    const g=cv.getContext("2d")!;
-    g.setTransform(1,0,0,1,width/2,height/2);g.rotate(-rotation*Math.PI/180);
-    g.globalCompositeOperation="copy";
-    g.drawImage(img,-w/2,-h/2);
-  }
   if(n.ink)inkQueue.set(el as HTMLCanvasElement,n.ink);
   if (n.cls !== undefined && el.className !== n.cls) el.className = n.cls;
   patchStyle(el, n.st);
   patchAttrs(el, n.at);
+  if(n.frame)pending.push(paintMedia(el as HTMLImageElement,n.frame));
+  else if(el instanceof HTMLImageElement)cssFrames.delete(el);
   if (n.html !== undefined) {
     if (el.__html !== n.html) {
       const html = n.html.includes("GEN{") ? resolveGen(n.html) : n.html;
@@ -474,37 +487,59 @@ let encCfg = { fps: 30, q: 18, kind: "avc" as "avc" | "hevc", gop: 60 };
 let encN = 0, encSent = 0;
 let encErr: string | null = null;
 let encTv = false;
+let wakeEncoder:(()=>void)|undefined;
 async function encodeCanvas(): Promise<void> {
-  if (encErr) throw new Error(encErr);
-  while (enc!.encodeQueueSize > 3) await new Promise((r) => enc!.addEventListener("dequeue", r, { once: true }));
+  while(!encErr&&enc!.encodeQueueSize>3)await new Promise<void>(resolve=>{
+    const timeout=setTimeout(()=>{encErr="encoder queue stalled";wakeEncoder?.();},15000);
+    wakeEncoder=()=>{clearTimeout(timeout);wakeEncoder=undefined;resolve();};
+    enc!.addEventListener("dequeue",wakeEncoder,{once:true});
+  });
+  if(encErr)throw new Error(encErr);
   const us = 1e6 / encCfg.fps;
   const vf = new VideoFrame(canvas, { timestamp: Math.round(encN * us), duration: Math.round(us), alpha: "discard" });
   const opts: Record<string, unknown> = { keyFrame: encN % encCfg.gop === 0 };
   opts[encCfg.kind] = { quantizer: encCfg.q };
-  enc!.encode(vf, opts as VideoEncoderEncodeOptions);
-  vf.close();
+  try{enc!.encode(vf, opts as VideoEncoderEncodeOptions);}finally{vf.close();}
   encN++;
 }
-w.__cueEncStart = async (c: { codec: string; width: number; height: number; fps: number; q: number; kind: "avc" | "hevc"; gop: number }) => {
+// On first use Chromium enumerates platform encoders. Start that query
+// alongside shader linking and keep it local to this browser context.
+let capability:{key:string;result:Promise<VideoEncoderConfig|null>}|undefined;
+function encoderConfig(c:EncoderSettings){
+  if(typeof VideoEncoder==="undefined")return Promise.resolve(null);
+  const cfg:VideoEncoderConfig={codec:c.codec,width:c.width,height:c.height,framerate:c.fps,
+    hardwareAcceleration:"prefer-hardware",bitrateMode:"quantizer",latencyMode:"quality",
+    [c.kind]:{format:"annexb"}};
+  const key=JSON.stringify(cfg);
+  if(capability?.key!==key){
+    capability={key,result:VideoEncoder.isConfigSupported(cfg).then(s=>s.supported?cfg:null)};
+  }
+  return capability.result;
+}
+w.__cueEncStart = async (c: EncoderSettings) => {
   encCfg = c; encN = 0; encSent = 0; encErr = null;
+  const cfg=await encoderConfig(c);
+  if(!cfg)return false;
   enc = new VideoEncoder({
-    output: (chunk) => { const b = new Uint8Array(chunk.byteLength); chunk.copyTo(b); sink!.send(b); encSent++; },
-    error: (e) => { encErr = String(e); },
+    output: (chunk) => {
+      if(sink?.readyState!==WebSocket.OPEN){encErr="encoder output socket closed";wakeEncoder?.();return;}
+      const b = new Uint8Array(chunk.byteLength); chunk.copyTo(b); sink.send(b); encSent++;
+    },
+    error: (e) => { encErr = String(e); wakeEncoder?.(); },
   });
-  const cfg: Record<string, unknown> = { codec: c.codec, width: c.width, height: c.height, framerate: c.fps, hardwareAcceleration: "prefer-hardware", bitrateMode: "quantizer", latencyMode: "quality" };
-  cfg[c.kind] = { format: "annexb" };
-  const sup = await VideoEncoder.isConfigSupported(cfg as unknown as VideoEncoderConfig);
-  if (!sup.supported) { enc.close(); enc = null; return false; }
-  enc.configure(cfg as unknown as VideoEncoderConfig);
+  enc.configure(cfg);
   encTv = true;
   return true;
 };
-w.__cuePrepare=async({width,height,outputWidth,outputHeight,effects}:{width:number;height:number;outputWidth:number;outputHeight:number;effects:string[]})=>{
+w.__cuePrepare=async({width,height,outputWidth,outputHeight,effects,encoder}:{width:number;height:number;outputWidth:number;outputHeight:number;effects:string[];encoder?:EncoderSettings})=>{
+  const support=encoder&&encoderConfig(encoder);
   if(!comp||comp.W!==width||comp.H!==height){document.body.innerHTML="";plates.clear();init(width,height);}
   if(canvas.width!==outputWidth||canvas.height!==outputHeight){
     canvas.width=outputWidth;canvas.height=outputHeight;
   }
-  await comp!.prepare(effects);
+  await Promise.all([support,comp!.prepare(effects)]);
+  const gl=comp!.gl,info=gl.getExtension("WEBGL_debug_renderer_info");
+  return String(gl.getParameter(info?.UNMASKED_RENDERER_WEBGL??gl.RENDERER));
 };
 w.__cueBatch=async(url:string,encode:boolean)=>{
   const {frames,jobs,pre,raw,size}=await (await fetch(url)).json() as {frames:FrameScene[];jobs:DecodeJob[];pre:number;raw:number;size:{width:number;height:number}};
@@ -551,7 +586,17 @@ w.__cueBatch=async(url:string,encode:boolean)=>{
   }finally{decoder.close();if(comp)comp.direct=undefined;}
 };
 w.__cueFrameEnc = (scene: FrameScene) => frame(scene, true);
-w.__cueEncEnd = async () => { encTv = false; await enc!.flush(); enc!.close(); enc = null; if (encErr) throw new Error(encErr); return encSent; };
+w.__cueEncEnd = async () => {
+  encTv = false;
+  try{
+    if(!encErr)await enc!.flush();
+    if(encErr)throw new Error(encErr);
+    return encSent;
+  }finally{
+    if(enc&&enc.state!=="closed")enc.close();
+    enc=null;
+  }
+};
 w.__cuePassProf = (on: boolean) => { const r = comp!.passProf; comp!.passProf = on ? {} : null; return r; };
 let sink: WebSocket | null = null;
 w.__cueSink = (url: string) => new Promise<void>((res, rej) => { sink = new WebSocket(url); w.__sinkWs = sink; sink.binaryType = "arraybuffer"; sink.onopen = () => res(); sink.onerror = () => rej(new Error("sink connect failed")); });

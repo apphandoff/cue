@@ -11,6 +11,7 @@ import type { VideoItem } from "../schema.js";
 import { cueDir, ensureDir } from "../store.js";
 import { probe, run, type MediaInfo } from "./ffprobe.js";
 import {contentHash} from "./frames.js";
+import {fileStamp} from "../file-identity.js";
 import {sampleClock} from "./sampling.js";
 
 export interface MatteBackend {
@@ -99,19 +100,41 @@ function refineEdges(p: Float32Array, rgb: Uint8Array, w: number, h: number) {
   return fg;
 }
 
-class LocalPortrait implements MatteBackend {
+// Small or distant subjects only occupy a handful of cells in the first
+// prediction. Use their support to frame a second view before growing edges.
+function subjectWindow(p:Float32Array,w:number,h:number){
+  const x=new Uint32Array(w),y=new Uint32Array(h);
+  let area=0;
+  for(let i=0;i<p.length;i++)if(p[i]>.67){x[i%w]++;y[Math.floor(i/w)]++;area++;}
+  if(area<64||area>w*h*.42)return;
+  const support=(bins:Uint32Array)=>{
+    let a=0,b=bins.length-1,lo=0,hi=0;
+    while(a<b&&lo+bins[a]<area*.003)lo+=bins[a++];
+    while(b>a&&hi+bins[b]<area*.003)hi+=bins[b--];
+    return [a,b+1];
+  };
+  const [l,r]=support(x),[t,b]=support(y);
+  const pad=Math.ceil(Math.max(r-l,b-t)*.092);
+  const left=Math.max(0,l-pad),top=Math.max(0,t-pad);
+  const width=Math.min(w,r+pad)-left,height=Math.min(h,b+pad)-top;
+  if(width*height<w*h*.79)return {left,top,width,height};
+}
+
+export class LocalPortrait implements MatteBackend {
   readonly name = "local";
-  readonly id = `${portraitModel}@${revision}:q8`;
+  readonly id = `${portraitModel}@${revision}:q8:detail1`;
   private loaded?: ReturnType<typeof loadPortraitModel>;
 
-  async segment(rgb: Uint8Array, w: number, h: number) {
+  private async infer(rgb: Uint8Array, w: number, h: number,region?:{left:number;top:number;width:number;height:number}) {
     const { model, Tensor } = await (this.loaded ??= loadPortraitModel());
     // Give thin limbs enough support along the short axis. Return to the original
     // aspect ratio before edge refinement, temporal filtering and pixel-space choke.
     const short = Math.round(Math.max(w, h) * 0.75 / 32) * 32;
-    const width = Math.max(short, w), height = Math.max(short, h);
-    const input = width === w && height === h ? rgb : await sharp(rgb, { raw: { width: w, height: h, channels: 3 } })
-      .resize(width, height, { fit: "fill" }).raw().toBuffer();
+    const rw=region?.width??w,rh=region?.height??h;
+    const width=region?(rw>=rh?512:352):Math.max(short,w),height=region?(rw>=rh?352:512):Math.max(short,h);
+    const image=sharp(rgb,{raw:{width:w,height:h,channels:3}});
+    if(region)image.extract(region);
+    const input = !region&&width===w&&height===h?rgb:await image.resize(width,height,{fit:"fill"}).raw().toBuffer();
     const n = width * height, pixels = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) {
       pixels[i] = (input[3 * i] / 255 - 0.485) / 0.229;
@@ -121,9 +144,22 @@ class LocalPortrait implements MatteBackend {
     const pixel_values = new Tensor("float32", pixels, [1, 3, height, width]);
     try {
       const { logits } = await model({ pixel_values });
-      try { return refineEdges(bodyConfidence(logits.data as Float32Array, logits.dims, w, h), rgb, w, h); }
+      try { return bodyConfidence(logits.data as Float32Array, logits.dims, rw, rh); }
       finally { logits.dispose(); }
     } finally { pixel_values.dispose(); }
+  }
+
+  async segment(rgb: Uint8Array,w:number,h:number){
+    const p=await this.infer(rgb,w,h);
+    const box=subjectWindow(p,w,h);
+    if(box){
+      const detail=await this.infer(rgb,w,h,box);
+      for(let y=0;y<box.height;y++)for(let x=0;x<box.width;x++){
+        const i=(box.top+y)*w+box.left+x;
+        p[i]=p[i]*.17+detail[y*box.width+x]*.83;
+      }
+    }
+    return refineEdges(p,rgb,w,h);
   }
 
   async dispose() {
@@ -169,16 +205,15 @@ export async function prepareMatte(root:string,item:VideoItem,fps:number,file:st
   const [start_ms,end_ms]=c.time_range?.map(t=>Math.round(t*1000))??[];
   const backend=c.mode==="object"?new LocalObject(c.object_box):new LocalPortrait();
   const opts={fps,start_ms,end_ms,temporal_smooth:c.temporal_smooth,erode_px:0,feather_px:0};
-  const stat=fs.statSync(file);
-  const key=JSON.stringify([root,file,stat.size,stat.mtimeMs,opts,backend.id,item.pieces,item.end_ms-item.start_ms]);
+  const key=JSON.stringify([root,file,fileStamp(file),opts,backend.id,item.pieces,item.end_ms-item.start_ms]);
   const prev=prepared.get(key);
   if(prev){
-    const st=fs.statSync(path.join(root,prev.result.matte_src),{throwIfNoEntry:false});
-    if(st&&prev.stamp===st.size+":"+st.mtimeMs)return {...prev.result,cached:true};
+    const stamp=fileStamp(path.join(root,prev.result.matte_src));
+    if(stamp&&prev.stamp===stamp)return {...prev.result,cached:true};
   }
   const result=await extractMatte(root,file,opts,item,backend);
-  const st=fs.statSync(path.join(root,result.matte_src));
-  prepared.set(key,{stamp:st.size+":"+st.mtimeMs,result});
+  if(prepared.size>=128)prepared.delete(prepared.keys().next().value!);
+  prepared.set(key,{stamp:fileStamp(path.join(root,result.matte_src)),result});
   return result;
 }
 

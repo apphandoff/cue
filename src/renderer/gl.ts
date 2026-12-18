@@ -75,7 +75,7 @@ export class Compositor {
   private vertex?:WebGLShader;
   private free = new Map<string, Tex[]>();
   private live = new Set<Tex>();
-  private upTex: WebGLTexture[] = [];
+  private upTex?: WebGLTexture;
   private vao: WebGLVertexArrayObject;
   private curvesTex = new Map<string, WebGLTexture>();
   private luts = new Map<string, { t: WebGLTexture; size: number }>();
@@ -126,11 +126,20 @@ export class Compositor {
   async prepare(effects:string[]){
     const gl=this.gl;
     const ext=gl.getExtension("KHR_parallel_shader_compile");
-    const programs:Record<string,string>={direct:PLANE,"core.present":CORE.present,"core.copy":CORE.copy};
+    const programs:Record<string,string>={direct:PLANE,"core.present":CORE.present,"core.copy":CORE.copy,
+      "core.upload":CORE.upload,"core.composite":CORE.composite};
+    const core=(...keys:string[])=>{for(const k of keys)programs["core."+k]=CORE[k];};
     for(const name of effects){
+      if(["studioCut","studioGrade","splice","blur","glow","bloom","colorGrade","core.dof"].includes(name))
+        core("down","blur1d","bright");
       if(name==="studioCut"){
         Object.assign(programs,{"cut.key":KEY,"cut.clean":CLEAN,"cut.material":MATERIAL,"cut.pivot":HINGE,"cut.holes":PATCH_HOLES});
       }else if(name==="studioGrade")programs.studioGrade=GRADE;
+      else if(name==="colorGrade"){
+        for(const k of ["node","key","film"])programs["grade."+k]=GRADE_FS[k];
+      }
+      else if(name==="bloom"||name==="glow")core("addglow","blur1s");
+      else if(name==="directionalBlur")core("dirblur");
       else if(name==="splice")programs["studio.splice"]=SPLICE;
       else if(name.startsWith("core."))programs[name]=CORE[name.slice(5)];
       else if(STUDIO_FS[name])programs[name]=STUDIO_FS[name];
@@ -319,12 +328,19 @@ export class Compositor {
   }
   private drawPlane(d:Draw,slot:string,target:Tex){
     const gl=this.gl;
+    if(d.group){
+      if(d.opacity<=0)return;
+      const layer=this.tex();
+      this.clear(layer);
+      for(const [i,child] of d.group.entries())this.drawPlane(child,slot+"/"+i,layer);
+      this.blendInto(()=>this.run("core.copy",CORE.copy,target,{u_op:d.opacity},{u_src:layer}));
+      this.rel(layer);
+      return;
+    }
     const [x,y,w,h]=d.bounds;
     if(x>=this.W||y>=this.H||x+w<=0||y+h<=0||d.opacity<=0)return;
     if(d.domKey){
-      const surface=this.capture(this.elements.get(d.domKey)!);
-      this.blendInto(()=>this.copyInto(surface,target));
-      this.rel(surface);
+      this.capture(this.elements.get(d.domKey)!,1,target);
       return;
     }
     const pixels=this.upload(d,slot);
@@ -379,9 +395,9 @@ export class Compositor {
   }
 
   /** Capture a DOM plate into a linear float texture. */
-  capture(el: HTMLElement, op = 1, idx = 0): Tex {
+  capture(el: HTMLElement, op = 1, target?:Tex): Tex {
     const gl = this.gl;
-    let up = this.upTex[idx];
+    let up = this.upTex;
     if (!up) {
       up = gl.createTexture()!;
       gl.bindTexture(gl.TEXTURE_2D, up);
@@ -390,12 +406,13 @@ export class Compositor {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      this.upTex[idx] = up;
+      this.upTex = up;
     }
     gl.bindTexture(gl.TEXTURE_2D, up);
     (gl as unknown as { texElementSubImage2D: (t: number, l: number, x: number, y: number, e: Element) => void }).texElementSubImage2D(gl.TEXTURE_2D, 0, 0, 0, el);
-    const out = this.tex();
-    this.run("core.upload", CORE.upload, out, { u_op: op, u_premul: 0 }, { u_src: up });
+    const out = target??this.tex();
+    const paint=()=>this.run("core.upload", CORE.upload, out, { u_op: op, u_premul: 0 }, { u_src: up });
+    if(target)this.blendInto(paint);else paint();
     return out;
   }
 
@@ -449,7 +466,7 @@ export class Compositor {
     this.run("cut.clean",CLEAN,layer,u,{u_src:raw,u_main:src,u_holes:holes??undefined});this.rel(raw);this.rel(holes);
     const sigma=(u.u_edge as number[])[1];
     if(sigma>=.3){const blur=this.blur(layer,sigma);this.rel(layer);layer=blur;}
-    if(u.u_line){
+      if(u.u_line&&(u.u_open as number[])[0]!==1){
       const rig=this.tex();this.run("cut.pivot",HINGE,rig,u,{u_src:layer,u_inside:get("inside")});
       this.rel(layer);layer=rig;
     }
@@ -660,9 +677,10 @@ export class Compositor {
   private grade(src: Tex, g: Record<string, unknown>, time: number): Tex {
     void time;
     const step = (key: string, u: Record<string, UVal | undefined>, tx: Record<string, Tex | WebGLTexture | { t3: WebGLTexture } | undefined>) => {
-      const o = this.tex(); this.run(`grade.${key}`, GRADE_FS[key], o, u, tx); this.rel(cur); cur = o;
+      const o = this.tex(); this.run(`grade.${key}`, GRADE_FS[key], o, u, tx); if(cur!==src)this.rel(cur); cur = o;
     };
-    let cur = this.copyOf(src);
+    // The caller owns src. Borrow until the first real grade operation.
+    let cur = src;
     const input = SPACES.indexOf(String(g.input ?? "srgb"));
     const nr = Number(g.noise_reduction ?? 0);
     if (input > 1 || nr > 0) step("input", { u_space: Math.max(0, input), u_nr: nr }, { u_src: cur });
@@ -727,8 +745,8 @@ export class Compositor {
     const lut = lk ? this.luts.get(lk) : undefined;
     if (lut) step("lut", { u_size: lut.size, u_mix: Number(g.look_lut_mix ?? 1) }, { u_src: cur, u_lut: { t3: lut.t } });
     const mix = Number(g.mix ?? 1);
-    if (mix < 1) { const o = this.tex(); this.run("grade.mix", GRADE_FS.mix, o, { u_mix: mix }, { u_a: src, u_src: cur }); this.rel(cur); cur = o; }
-    return cur;
+    if (mix < 1 && cur!==src) step("mix",{u_mix:mix},{u_a:src,u_src:cur});
+    return cur===src?this.copyOf(src):cur;
   }
 
   // ─────────── shots ───────────
@@ -745,9 +763,7 @@ export class Compositor {
       this.run(`bg.${b.preset}`, src, acc, { u_c: pad(cols.flat(), 12), u_nc: Math.min(4, cols.length), u_speed: b.knobs.speed ?? 1, u_waves: b.knobs.waves ?? 1, u_focus: b.knobs.focus ?? 1, u_glow: b.knobs.glow ?? 0.6, u_shine: b.knobs.shine ?? 0.6, u_angle: b.knobs.angle ?? 0, u_time: b.time, u_seed: b.seed }, {});
     } else if (b.kind === "dom" && bgEl) {
       this.run("core.solid", CORE.solid, acc, { u_color: [s2l(b.base[0]), s2l(b.base[1]), s2l(b.base[2]), 1] }, {});
-      const t = this.capture(bgEl);
-      const o = this.tex(); this.run("core.composite", CORE.composite, o, { u_mode: 0, u_op: 1 }, { u_dst: acc, u_src: t });
-      this.copyInto(o, acc); this.rel(o); this.rel(t);
+      this.capture(bgEl,1,acc);
     }
     if (s.bgPost) {
       let cur = this.copyOf(acc);
@@ -778,9 +794,10 @@ export class Compositor {
       const el = els.get(p.key);
       const direct=this.direct?.draws.has(p.key),ground=this.direct?.ground.has(p.key);
       if (!el&&!direct) continue;
-      if(direct&&p.kind==="dom"&&!depth&&!p.mb&&!p.dof&&!p.trails&&!p.amask&&!p.matte&&!p.backdrop&&
-         p.blend==="normal"&&p.opacity===1&&p.fx.length===(ground?1:0)){
-        this.paintDraws(p,acc);continue;
+      if(p.kind==="dom"&&!depth&&!p.mb&&!p.dof&&!p.trails&&!p.amask&&!p.matte&&!p.backdrop&&
+         p.blend==="normal"&&(!direct||p.opacity===1)&&p.fx.length===(ground?1:0)){
+        if(direct)this.paintDraws(p,acc);else this.capture(el!,p.opacity,acc);
+        continue;
       }
       const b = bounds.get(p.key);
       if (p.kind === "adjust") {
@@ -830,6 +847,11 @@ export class Compositor {
       if (p.matte) {
         const m = named.get(p.matte.src);
         const mode = ["alpha", "alphaInverted", "luma", "lumaInverted"].indexOf(p.matte.mode);
+        if(m&&!p.backdrop&&!depth&&p.blend==="normal"&&p.opacity===1){
+          this.blendInto(()=>this.run("core.matte",CORE.matte,acc,{u_mode:mode,u_op:1},{u_src:L,u_m:m}));
+          this.rel(L);
+          continue;
+        }
         if (m) { const o = this.tex(); this.run("core.matte", CORE.matte, o, { u_mode: mode, u_op: 1 }, { u_src: L, u_m: m }); this.rel(L); L = o; }
       }
       if (p.backdrop) {
@@ -869,7 +891,7 @@ export class Compositor {
     if(scene.splice){
       const {kind,track,after,u}=scene.splice;
       const renderPart=(i:number,part:string)=>{
-        const s=scene.shots[i];
+        const s=scene.shots[scene.shots.length===1?0:i];
         const clear=part==="foreground"||part==="subject";
         const selected=part==="all"?s:{...s,
           bg:clear?{kind:"clear" as const}:s.bg,
@@ -878,7 +900,7 @@ export class Compositor {
           post:part==="subject"?[]:s.post};
         return this.renderShot(selected,els,bgEls.get(s.key)??null,clear||scene.alpha,frameMs,bounds);
       };
-      const one=["whip_throw","glitch_cut","flash_frame","rack_focus_cut","hard_cut"].includes(kind);
+      const one=scene.shots.length===1;
       const a=one&&after?null:renderPart(0,track);
       const b=one&&!after?null:renderPart(1,kind==="silhouette_flash"?"subject":track);
       if(kind==="rack_focus_cut")frame=this.blur((a??b)!,Number(u.energy)*Number(u.blur)*12);
@@ -917,7 +939,7 @@ export class Compositor {
       this.run("core.overlay", CORE.overlay, o, { u_color: [s2l(c[0]), s2l(c[1]), s2l(c[2]), scene.overlay.opacity] }, { u_src: frame });
       this.rel(frame); frame = o;
     }
-    this.dither=scene.shots[scene.splice?.after?1:0]?.dither??.75;
+    this.dither=scene.shots[scene.splice?.after?scene.shots.length-1:0]?.dither??.75;
     this.run("core.present", CORE.present, null, { u_dither:this.dither,u_alpha: scene.alpha ? 1 : 0, u_tv: this.tvRange ? 1 : 0 }, { u_src: frame });
     if (this.last) this.rel(this.last);
     this.last = frame;

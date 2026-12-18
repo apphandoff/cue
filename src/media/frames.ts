@@ -2,13 +2,13 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import {fileStamp} from "../file-identity.js";
 import {sampleClock} from "./sampling.js";
 import { cueDir, ensureDir } from "../store.js";
 import { probe, run, type MediaInfo } from "./ffprobe.js";
 
 export function fileKey(file: string): string {
-  const st = fs.statSync(file);
-  return crypto.createHash("sha1").update(`${path.resolve(file)}|${st.size}|${st.mtimeMs}`).digest("hex").slice(0, 16);
+  return crypto.createHash("sha1").update(path.resolve(file)+"|"+fileStamp(file)).digest("hex").slice(0, 16);
 }
 
 export function contentHash(file: string): string {
@@ -16,8 +16,9 @@ export function contentHash(file: string): string {
   const fd = fs.openSync(file, "r");
   const buf = Buffer.alloc(1 << 20);
   let n: number;
-  while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) h.update(buf.subarray(0, n));
-  fs.closeSync(fd);
+  try {
+    while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) h.update(buf.subarray(0, n));
+  } finally { fs.closeSync(fd); }
   return h.digest("hex");
 }
 

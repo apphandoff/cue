@@ -5,6 +5,7 @@ import { ProjectSchema, formatZodError, migrateProject, type Project } from "./s
 import { palette, parseStyled } from "./tokens.js";
 import { rippleAnchors } from "./anchors.js";
 import { z } from "zod";
+import { fileStamp as identity } from "./file-identity.js";
 import { safeName } from "./recipe.js";
 
 export const PROJECT_FILE = "project.json";
@@ -105,10 +106,6 @@ function checkpointFile(root:string,name:string) {
 }
 type Journal = {fd:number;stamp:string;body:string;waiting:Map<string,string>};
 const journals = new Map<string,Journal>();
-function identity(file:string) {
-  const s = fs.statSync(file);
-  return [s.ino,s.mtimeMs,s.size].join("/");
-}
 // One synchronous append is the commit point. Materialize human-readable
 // JSON files at the end of the turn. An interrupted flush is replayed on open.
 function journal(root:string) {

@@ -83,13 +83,17 @@ export function saveSpace(root:string,input:z.infer<typeof spaceInput>) {
   return {path:file,name:input.name,typed_slots:slots,bytes:Buffer.byteLength(body)};
 }
 
-export function cloneSpace(file:string,root:string) {
+export function cloneSpace(file:string,root:string,overwrite=false) {
   const f = projectFile(root);
-  if (fs.existsSync(f)) throw new Error("project already exists at "+root);
+  const exists=fs.existsSync(f);
+  if (exists&&!overwrite) throw new Error("project already exists at "+root);
   const {project,version,...space} = blueprint.parse(JSON.parse(fs.readFileSync(file,"utf8")));
   const p = parseProject({...project as Dict,space});
   ensureDir(root);
-  fs.writeFileSync(f,JSON.stringify(p,null,2)+"\n",{flag:"wx"});
+  if(exists){
+    snapshot(root,"clone_space");
+    writeProject(root,p);
+  }else fs.writeFileSync(f,JSON.stringify(p,null,2)+"\n",{flag:"wx"});
   return {path:f,root,space};
 }
 

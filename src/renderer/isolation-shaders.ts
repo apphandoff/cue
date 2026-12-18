@@ -83,10 +83,22 @@ void main(){
   vec4 src=S(v_uv);
   vec2 px=1./u_res;
   float a=src.a,clean=u_edge.z,choke=u_edge.x;
+  // Erosion cannot add coverage. Most of a portrait is empty space.
+  if(a==0.&&choke>=0.&&(u_mode<2||u_mode>3||u_invert>.5)){o=vec4(0.);return;}
   vec2 grad=vec2(0.);
   float best=a;
   vec3 interior=src.rgb;
-  if(abs(choke)>.01||clean>.0){
+  bool solidCore=a==1.&&abs(choke)<=2.;
+  if(solidCore){
+    vec2 d=px*max(1.,abs(choke));
+    solidCore=min(min(alpha(v_uv+d),alpha(v_uv-d)),min(alpha(v_uv+vec2(d.x,-d.y)),alpha(v_uv+vec2(-d.x,d.y))))==1.
+      &&min(min(alpha(v_uv+vec2(d.x,0)),alpha(v_uv-vec2(d.x,0))),min(alpha(v_uv+vec2(0,d.y)),alpha(v_uv-vec2(0,d.y))))==1.;
+    if(solidCore&&clean>0.){
+      d=px*5.;
+      solidCore=min(min(alpha(v_uv+d),alpha(v_uv-d)),min(alpha(v_uv+vec2(d.x,-d.y)),alpha(v_uv+vec2(-d.x,d.y))))==1.;
+    }
+  }
+  if(!solidCore&&(abs(choke)>.01||clean>.0)){
     float radius=max(1.,abs(choke));
     for(int i=0;i<8;i++){
       float theta=PI*.25*float(i);
@@ -120,7 +132,7 @@ void main(){
     }
     src.rgb=mix(src.rgb,interior,clean*smoothstep(0.,.65,best)*(1.-smoothstep(.60,1.,src.a)));
   }
-  if((u_mode==2||u_mode==3)&&u_invert<.5){
+  if(a<1.&&(u_mode==2||u_mode==3)&&u_invert<.5){
     vec3 v=texture(u_holes,v_uv).rgb;
     vec2 delta=3.3/vec2(textureSize(u_holes,0));
     float beyond=max(max(texture(u_holes,v_uv+vec2(delta.x,0.)).r,texture(u_holes,v_uv-vec2(delta.x,0.)).r),
@@ -161,15 +173,24 @@ void main(){
   float d=seam(p),e=seam(q);
   vec4 base=S(v_uv),lid=S(uv);
   if(any(lessThan(uv,vec2(0.)))||any(greaterThan(uv,vec2(1.))))lid=vec4(0.);
-  float phase=dot(p/u_size-.5,u_gradient)+.5;
+  float open=smoothstep(0.,.13,length(u_open-vec2(1.,0.)));
+  // Show a shallow return on the stationary half. A copy of the
+  // entire lifted silhouette makes the lid look painted on a wall.
+  float depth=max(2.,min(u_size.x,u_size.y)*.041);
+  float phase=dot(vec2(p.x/u_size.x-.5,clamp(d/depth+.5,-.5,.5)),u_gradient)+.5;
   vec4 color=mix(u_innerA,u_innerB,clamp(phase,0.,1.));
   vec4 inside=u_textureFill!=0?texture(u_inside,v_uv):vec4(srgb2lin(color.rgb)*color.a,color.a);
-  vec4 body=mix(inside*base.a,base,smoothstep(-.65,.65,d));
-  float ao=1.-u_ao.y*exp(-min(abs(d),abs(e))/max(.001,u_ao.x));
-  body.rgb*=ao;
-  lid*=1.-smoothstep(-.65,.65,e);
-  lid.rgb*=1.-u_ao.y*.65*exp(-abs(e)/max(.001,u_ao.x));
-  o=lid+body*(1.-lid.a);
+  float aa=max(.5,.65*fwidth(d));
+  float cap=1.-smoothstep(-aa,aa,d);
+  float back=smoothstep(-depth-aa,-depth+aa,d);
+  float radius=max(.001,u_ao.x);
+  float ao=u_ao.y*open;
+  inside.rgb*=1.-ao*exp(-abs(d+depth)/radius);
+  vec4 body=mix(base,inside*(base.a*back),cap);
+  body.rgb*=1.-ao*exp(-abs(d)/radius)*(.52+.48*lid.a);
+  lid*=1.-smoothstep(-aa,aa,e);
+  lid.rgb*=1.-ao*.65*exp(-abs(e)/radius);
+  o=mix(base,lid+body*(1.-lid.a),open);
 }`;
 
 export const MATERIAL=HEAD+`
@@ -185,8 +206,8 @@ void main(){
   float a=src.a;
   vec2 p=v_uv*u_res;
   float edge=0.,dilate=0.;
-  if(u_style==3||u_style==4||u_wrap.y>0.){
-    float brush=u_brush.x*(1.+u_brush.y*(noise2(p*.14)-.5)*.9);
+  if(u_style==3||(a>0.&&(u_style==4||u_wrap.y>0.))){
+    float brush=u_style==3?u_brush.x*(1.+u_brush.y*(noise2(p*.14)-.5)*.9):0.;
     for(int i=0;i<12;i++){
       float theta=PI/6.*float(i);
       vec2 d=vec2(cos(theta),sin(theta))/u_res;

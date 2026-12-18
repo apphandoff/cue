@@ -18,6 +18,8 @@ class Decoder {
   private next=0;
   private flushed=false;
   private reader?:ReadableStreamDefaultReader<Uint8Array>;
+  private reading?:Promise<void>;
+  private controller=new AbortController();
   private remain=new Uint8Array(0) as Uint8Array;
   private rawIndex=0;
   private samples:number[];
@@ -26,12 +28,14 @@ class Decoder {
   private cropRotation=0;
   private closing=false;
   private releaseAt=new Map<number,number>();
+  private demand=new Map<number,number>();
   private detached?:OffscreenCanvas;
   private present=0;
   mode="raw";
   constructor(private job:DecodeJob){
     for(const use of job.uses){
       this.needed.add(use.index);
+      this.demand.set(use.first,Math.max(use.index,this.demand.get(use.first)??0));
       this.releaseAt.set(use.index,Math.max(this.releaseAt.get(use.index)??0,use.last));
     }
     this.samples=[...this.needed].sort((a,b)=>a-b);
@@ -70,7 +74,7 @@ class Decoder {
   private async openRaw(){
     this.mode="raw";
     this.cropRotation=0;
-    const response=await fetch(this.job.raw);
+    const response=await fetch(this.job.raw,{signal:this.controller.signal});
     if(!response.ok||!response.body)throw new Error("could not start FFmpeg source stream");
     this.reader=response.body.getReader();
     this.rawIndex=0;
@@ -116,6 +120,15 @@ class Decoder {
       if(this.needed.has(i))this.retain(i,new VideoFrame(buf,init));
     }
   }
+  get firstUse(){return Math.min(...this.job.uses.map(u=>u.first));}
+  get hardwareCandidate(){return !!this.job.config;}
+  // Read a bounded window independently of painting and video encoder waits.
+  // One reader per lane also handles ping-pong and delayed-echo requests.
+  prefetch(){
+    if(this.hw||this.closing||this.reading||this.error||this.rawIndex>=this.samples.length)return;
+    const target=this.samples[Math.min(this.rawIndex+2,this.samples.length-1)];
+    this.reading=this.rawUntil(target).catch(e=>{this.error=e;}).finally(()=>{this.reading=undefined;});
+  }
   private fill(index:number){
     if(!this.hw||this.error||this.flushed)return;
     const j=this.job;
@@ -158,9 +171,15 @@ class Decoder {
       console.warn("using FFmpeg decoder: "+this.error.message);
       if(this.hw.state!=="closed")this.hw.close();
       this.hw=undefined;
-      await this.openRaw();
+      this.error=undefined;
+      this.mode="raw";
     }
-    if(!this.hw&&!this.buffer.has(index))await this.rawUntil(index);
+    while(!this.hw&&!this.buffer.has(index)&&!this.error){
+      this.prefetch();
+      if(!this.reading)break;
+      await this.reading;
+    }
+    if(this.error)throw this.error;
     const value=this.buffer.get(index);
     if(!value)throw new Error(`no source sample ${index}`);
     return value;
@@ -171,10 +190,16 @@ class Decoder {
       v.image.close();this.buffer.delete(k);
     }
     if(!this.closing&&this.releaseAt.size&&i>=this.lastUse)this.close();
+    else if(this.hw&&!this.closing&&this.buffer.size<8){
+      const next=this.demand.get(this.present);
+      if(next!==undefined)this.fill(next);
+    }
+    else if(!this.hw&&i>=this.firstUse&&this.buffer.size<=2)this.prefetch();
   }
   private get lastUse(){return Math.max(...this.releaseAt.values());}
   close(){
     this.closing=true;
+    this.controller.abort();
     if(this.hw&&this.hw.state!=="closed")this.hw.close();
     this.bytes=undefined;
     this.reader?.cancel().catch(()=>{});
@@ -184,6 +209,7 @@ class Decoder {
 }
 
 export class DecodeBatch {
+  private wait={hw_wait:0,raw_wait:0};
   private decoders:Decoder[]=[];
   private urls=new Map<string,{decoder:Decoder;index:number}>();
   constructor(jobs:DecodeJob[]){
@@ -193,13 +219,36 @@ export class DecodeBatch {
       for(const use of j.uses)this.urls.set(use.url,{decoder,index:use.index});
     }
   }
-  async open(){await Promise.all(this.decoders.map(d=>d.open()));}
-  async picture(url:string){
-    const item=this.urls.get(url);
-    if(!item)throw new Error("no decoder for "+url);
-    return item.decoder.get(item.index);
+  async open(){
+    for(const d of this.decoders.filter(d=>!d.hardwareCandidate).sort((a,b)=>a.firstUse-b.firstUse).slice(0,2))d.prefetch();
+    await Promise.all(this.decoders.map(d=>d.open()));
+  }
+  /** Resolve a presentation instant. Independent sources may overlap, but
+   * a single decoder has exactly one waiter and only one reader on its pipe.
+   * Multiple references to one sample all receive the same VideoFrame. */
+  async pictures(requests:{url:string;apply:(picture:Picture)=>void}[]){
+    const groups=new Map<Decoder,Map<number,((pic:Picture)=>void)[]>>();
+    for(const {url,apply} of requests){
+      const item=this.urls.get(url);
+      if(!item)throw new Error("no decoder for "+url);
+      const {decoder,index}=item;
+      let jobs=groups.get(decoder);
+      if(!jobs)groups.set(decoder,jobs=new Map());
+      let refs=jobs.get(index);
+      if(!refs)jobs.set(index,refs=[]);
+      refs.push(apply);
+    }
+    await Promise.all([...groups].map(async([decoder,jobs])=>{
+      const start=performance.now();
+      for(const [index,refs] of jobs){
+        const pic=await decoder.get(index);
+        for(const apply of refs)apply(pic);
+      }
+      // Accumulated per-source wait time. Parallel waits can overlap.
+      this.wait[decoder.mode==="raw"?"raw_wait":"hw_wait"]+=performance.now()-start;
+    }));
   }
   advance(index:number){for(const d of this.decoders)d.advance(index);}
-  stats(){return {video_decoders:this.decoders.length,webcodecs:this.decoders.filter(d=>d.mode==="webcodecs").length};}
+  stats(){return {...this.wait,video_decoders:this.decoders.length,webcodecs:this.decoders.filter(d=>d.mode==="webcodecs").length};}
   close(){for(const d of this.decoders)d.close();}
 }

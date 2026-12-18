@@ -1,6 +1,6 @@
 // cue v0.2 — persistent headless Chromium with HTML-in-Canvas + WebGL2, a token-gated localhost file server, the
 // esbuild-bundled page runtime, CDP frame capture, and the media context (asset URLs, probed dims, exact video frames).
-import {spawn} from "node:child_process";
+import {serveRange,type SourceRange} from "../media/range-stream.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -11,9 +11,9 @@ import { chromium, type Browser, type CDPSession, type Page } from "playwright";
 import { walkItems, type Project, type VideoItem } from "../schema.js";
 import { assetPath } from "../store.js";
 import { probe } from "../media/ffprobe.js";
-import { extractStill } from "../media/frames.js";
+import { extractStill,fileKey } from "../media/frames.js";
 import type { MediaCtx, SceneCtx } from "./scene.js";
-import type { FrameScene, MeasuredNode } from "./types.js";
+import type { EncoderSettings, FrameScene, MeasuredNode } from "./types.js";
 
 export type { MeasuredNode, Rect } from "./types.js";
 
@@ -34,7 +34,7 @@ export class FileServer {
   private files = new Map<string, string>();
   private byPath = new Map<string, string>();
   private mem = new Map<string, { body: Buffer | string; type: string }>();
-  private decoders=new Map<string,string[]>();
+  private decoders=new Map<string,SourceRange>();
   private wss: WebSocketServer | null = null;
   /** binary frame sinks: stage id → resolver queue (pixels streamed page → node over a local WebSocket) */
   readonly sinks = new Map<string, (b: Buffer) => void>();
@@ -52,20 +52,7 @@ export class FileServer {
         return;
       }
       const decode=this.decoders.get(url.pathname);
-      if(decode){
-        const ff=spawn("ffmpeg",decode,{stdio:["ignore","pipe","pipe"],windowsHide:true});
-        let err="";
-        ff.stderr.on("data",s=>err=(err+s).slice(-2048));
-        ff.on("error",e=>res.destroy(e));
-        ff.on("close",code=>{
-          if(code&&!res.destroyed)res.destroy(new Error(err||"decoder failed"));
-          else if(!res.destroyed)res.end();
-        });
-        res.on("close",()=>{if(ff.exitCode===null)ff.kill();});
-        res.writeHead(200,{"content-type":"application/octet-stream","cache-control":"no-store"});
-        ff.stdout.pipe(res,{end:false});
-        return;
-      }
+      if(decode)return serveRange(res,decode);
       const m = this.mem.get(url.pathname);
       if (m) { res.writeHead(200, { "content-type": m.type, "cache-control": "no-store" }); res.end(m.body); return; }
       const file = this.files.get(url.pathname.split("/")[2] ?? "");
@@ -76,7 +63,7 @@ export class FileServer {
       if (range) {
         const start = range[1] ? parseInt(range[1], 10) : 0, end = range[2] ? Math.min(size - 1, parseInt(range[2], 10)) : size - 1;
         res.writeHead(206, { ...head, "content-range": `bytes ${start}-${end}/${size}`, "content-length": end - start + 1 });
-        fs.createReadStream(file, { start, end }).pipe(res);
+        fs.createReadStream(file, { start, end,highWaterMark:512*1024 }).pipe(res);
         return;
       }
       res.writeHead(200, { ...head, "content-length": size });
@@ -97,7 +84,7 @@ export class FileServer {
     return `http://127.0.0.1:${this.port}${pathname}`;
   }
 
-  mediaStream(args:string[]){
+  mediaStream(args:SourceRange){
     const route="/decode/"+crypto.randomUUID();
     this.decoders.set(route,args);
     return `http://127.0.0.1:${this.port}${route}`;
@@ -206,34 +193,48 @@ export class Stage {
     await this.page.evaluate((a) => (window as unknown as { __cuePush: (k: number) => void }).__cuePush(a ? 64 : 48), alpha);
     return got;
   }
-  // ── hardware encode: bitstream chunks arrive on the sink and are appended to a file in order
-  private encFile: fs.WriteStream | null = null;
-  private encGot = 0;
+  // A segment contains at most two seconds of compressed access units.
+  // Write only after the encoder and transport agree on the whole segment.
+  private encFile = "";
+  private units: Buffer[] = [];
   private encWait: (() => void) | null = null;
   private encWant = -1;
   /** start in-page WebCodecs encoding to an Annex-B elementary stream file; false if the GPU encoder is unavailable */
-  async encStart(cfg: { width?:number;height?:number;codec: string; fps: number; q: number; kind: "avc" | "hevc"; gop: number }, file: string): Promise<boolean> {
-    this.encFile = fs.createWriteStream(file);
-    this.encGot = 0; this.encWant = -1;
-    this.onSink = (b) => { this.encFile!.write(b); this.encGot++; if (this.encGot === this.encWant) this.encWait?.(); };
-    const ok = await this.page.evaluate((c) => (window as unknown as { __cueEncStart: (x: unknown) => Promise<boolean> }).__cueEncStart(c), { width:this.w,height:this.h,...cfg });
-    if (!ok) { this.encFile.close(); this.encFile = null; this.onSink=this.rawSink; }
+  async encStart(cfg: EncoderSettings, file: string): Promise<boolean> {
+    const ok = await this.page.evaluate((c) => (window as unknown as { __cueEncStart: (x: unknown) => Promise<boolean> }).__cueEncStart(c), cfg);
+    if(ok){
+      this.encFile=file;
+      this.encWant=-1;
+      this.onSink=b=>{
+        this.units.push(b);
+        if(this.units.length===this.encWant)this.encWait?.();
+      };
+    }
     return ok;
   }
   async frameEnc(scene: FrameScene): Promise<void> {
     await this.page.evaluate((s) => (window as unknown as { __cueFrameEnc: (x: unknown) => Promise<unknown> }).__cueFrameEnc(s), scene as unknown as Record<string, unknown>);
   }
   async encEnd(): Promise<number> {
-    const n = await this.page.evaluate(() => (window as unknown as { __cueEncEnd: () => Promise<number> }).__cueEncEnd());
-    if (this.encGot < n) await new Promise<void>((r) => { this.encWant = n; this.encWait = r; });
-    await new Promise<void>((r) => this.encFile!.end(r));
-    this.encFile = null;
-    this.onSink=this.rawSink; this.encWait=null;
-    return n;
+    try{
+      const n = await this.page.evaluate(() => (window as unknown as { __cueEncEnd: () => Promise<number> }).__cueEncEnd());
+      if(this.units.length<n)await new Promise<void>((resolve,reject)=>{
+        const timeout=setTimeout(()=>reject(new Error(`encoder transport stalled at ${this.units.length}/${n}`)),15000);
+        this.encWant=n;
+        this.encWait=()=>{clearTimeout(timeout);resolve();};
+      });
+      if(this.units.length!==n)throw new Error("unexpected number of encoder output packets");
+      await fs.promises.writeFile(this.encFile,this.units);
+      return n;
+    }finally{
+      this.units=[];
+      this.onSink=this.rawSink;
+      this.encWait=null;
+    }
   }
-  async prepare(effects:string[],out:{width:number;height:number}){
-    return this.page.evaluate(args=>(window as unknown as {__cuePrepare:(a:unknown)=>Promise<void>}).__cuePrepare(args),
-      {width:this.w,height:this.h,outputWidth:out.width,outputHeight:out.height,effects});
+  async prepare(effects:string[],out:{width:number;height:number},encoder?:EncoderSettings){
+    return this.page.evaluate(args=>(window as unknown as {__cuePrepare:(a:unknown)=>Promise<string>}).__cuePrepare(args),
+      {width:this.w,height:this.h,outputWidth:out.width,outputHeight:out.height,effects,encoder});
   }
   async batch(url:string,encode:boolean){
     return this.page.evaluate(([u,e])=>(window as unknown as {__cueBatch:(url:string,encode:boolean)=>Promise<Record<string,number>>}).__cueBatch(u,e),[url,encode] as const);
@@ -356,8 +357,7 @@ export class Renderer {
 
 // ───────────────────────────── media context ─────────────────────────────
 
-/** Natural dims for every media src in the project (probed once per file, cached by mtime). */
-const dimsCache = new Map<string, { w: number; h: number; m: number }>();
+/** The probe cache owns both file identity and natural dimensions. */
 export async function mediaDims(root: string, project: Project): Promise<Map<string, { w: number; h: number }>> {
   const out = new Map<string, { w: number; h: number }>();
   const srcs = new Set<string>();
@@ -375,12 +375,8 @@ export async function mediaDims(root: string, project: Project): Promise<Map<str
   for (const src of srcs) {
     const f = assetPath(root, src);
     if (!fs.existsSync(f)) continue;
-    const m = fs.statSync(f).mtimeMs;
-    const c = dimsCache.get(f);
-    if (c && c.m === m) { out.set(src, { w: c.w, h: c.h }); continue; }
     const info = await probe(f);
     const d = { w: info.width ?? 1, h: info.height ?? 1 };
-    dimsCache.set(f, { ...d, m });
     out.set(src, d);
   }
   return out;
@@ -404,7 +400,7 @@ export async function baseMedia(r: Renderer, root: string, project: Project,layo
   }
   return {
     masks,
-    url: (abs) => r.files.url(abs),
+    url: (abs) => r.files.url(abs)+"?v="+fileKey(abs),
     asset: (src) => assetPath(root, src),
     dims: (src) => dims.get(src) ?? { w: 1, h: 1 },
     videoFrame: (item) => { throw new Error(`frame not prepared for ${item.id}`); },

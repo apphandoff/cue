@@ -2,7 +2,8 @@ import {describe,expect,it} from "vitest";
 import {applyOps, OPS} from "../src/ops.js";
 import {studioFamilies, describeTool} from "../src/tools.js";
 import {ProjectSchema,SpliceSchema,StudioMotionSchema,RevealSchema,spliceTypes,walkItems,type Project,type VideoItem} from "../src/schema.js";
-import {cameraAt, ease, videoSourceAt, monotoneCubic} from "../src/math.js";
+import {activeAt, cameraAt, ease, videoSourceAt, monotoneCubic} from "../src/math.js";
+import {cutFrames} from "../src/renderer/review.js";
 import {viewMatrix,moves,revealShapes} from "../src/optics.js";
 import {motion,revealFx,motionFx,pathProgress} from "../src/renderer/moves.js";
 import {activeSplice,spliceFrames} from "../src/renderer/splice.js";
@@ -17,6 +18,37 @@ const add={op:"cut_clips",action:"add",src:"clip.mov",id:"clip",shot_id:"one",du
 const edit=(ops:unknown[],p:Project=blank())=>applyOps(p,ops,{oracle:fakeOracle}).then(r=>r.project);
 const clip=(p:Project,index=0)=>p.shots[0].items[index] as VideoItem;
 describe("studio contracts",()=>{
+  it.each([24,30,60] as const)("keeps authored 2f flickers, camera cuts and join samples together at %i fps",async fps=>{
+    const base=blank();
+    base.stage.fps=fps;
+    const ms=(i:number)=>Math.round(i*1000/fps);
+    base.shots[0].duration_ms=ms(8);
+    const p=await edit([
+      {op:"apply_macro",name:"flicker_stack",dials:{shot_id:"one",clips:["a.mov","b.mp4"],cadence_frames:[2]}},
+      {op:"camera_and_motion",shot_id:"one",punch_in:[{at_ms:ms(2),zoom:1.45}],
+        camera_motion_blur:{cut_aware_shutter:true,shutter_angle:360}},
+    ],base);
+    expect(cutFrames(p)).toEqual([2,4,6,8]);
+    for(let i=0;i<8;i++){
+      const t=1000*i/fps,scene=sceneAtGlobal({project:p,media,direct:true},t);
+      const source=p.shots[0].items[Math.floor(i/2)];
+      const clips=scene.shots[0].plates.flatMap(pl=>pl.nodes);
+      expect(clips.map(n=>n.at?.["data-id"])).toEqual([source.id]);
+      expect(cameraAt(p.shots[0],t,p.stage).zoom).toBeCloseTo(i<2?1:1.45,2);
+      expect(scene.shots[0].plates.every(pl=>!pl.mb)).toBe(true);
+    }
+    expect(activeAt(p,8000/fps).layers[0]).toMatchObject({index:1});
+  });
+  it("isolates a hard zoom across a full shutter on a continuous source",async()=>{
+    const p=await edit([add,{op:"camera_and_motion",shot_id:"one",punch_in:[{at_ms:67,zoom:1.61}],
+      camera_motion_blur:{cut_aware_shutter:true,shutter_angle:360}}]);
+    expect(cutFrames(p)).toEqual([2,60]);
+    const plate=(project:Project)=>sceneAtGlobal({project,media,direct:true},2000/30).shots[0].plates[0];
+    expect(plate(p).mb).toBeUndefined();
+    const off=await edit([{op:"camera_and_motion",shot_id:"one",
+      camera_motion_blur:{cut_aware_shutter:false,shutter_angle:360}}],p);
+    expect(plate(off).mb?.length).toBeGreaterThan(1);
+  });
   it("publishes strict operations and full tool schemas for all 13 families",()=>{
     expect(studioFamilies.length).toBe(13);
     for(const name of studioFamilies){
@@ -51,6 +83,26 @@ describe("studio contracts",()=>{
     expect(clip(p,2).end_ms).toBe(620);
     expect(videoSourceAt(clip(p,2),530).src_ms).toBe(360);
     await expect(edit([{...add,speed_ramp:[{t:0,speed:16},{t:2000,speed:16}]}])).rejects.toThrow(/exceeds/);
+  });
+  it("replaces, resizes and removes loops without nesting or losing the original ramp",async()=>{
+    const op="cut_clips",change={op,action:"edit",item_id:"clip"};
+    const original=await edit([{...add,in_point:220,out_point:2500,
+      speed_ramp:[{t:0,speed:1},{t:500,speed:2}]}]);
+    const ping=await edit([{...change,loop_mode:"ping_pong",loop_count:3}],original);
+    expect(clip(ping).end_ms).toBe(1500);
+    expect(videoSourceAt(clip(ping),650).src_ms).toBeCloseTo(videoSourceAt(clip(original),350).src_ms,4);
+    const again=await edit([{...change,loop_mode:"repeat",duration_ms:1350}],ping);
+    expect(clip(again).end_ms).toBe(1350);
+    expect(videoSourceAt(clip(again),650).src_ms).toBeCloseTo(videoSourceAt(clip(original),150).src_ms,4);
+    const resized=await edit([{...change,loop_count:2}],again);
+    expect(clip(resized).end_ms).toBe(1000);
+    const once=await edit([{...change,loop_mode:"none"}],resized);
+    expect(clip(once).pieces).toEqual(clip(original).pieces);
+    expect(clip(once).end_ms).toBe(500);
+    const split=await edit([{op,action:"split_at",item_id:"clip",at_ms:500}],ping);
+    const tail=await edit([{...change,item_id:clip(split,1).id,loop_mode:"none"}],split);
+    expect(clip(tail,1).end_ms).toBe(1000);
+    expect(videoSourceAt(clip(tail,1),650).src_ms).toBeCloseTo(videoSourceAt(clip(original),350).src_ms,4);
   });
   it("composes fitted video, a grid and a shadowed PIP with frame-correct echoed cutouts",async()=>{
     const p=await edit([{...add,fit_mode:"blurred_bg_fit",reframe_crop:{focus_x:.1,focus_y:.8,zoom:1.4}},

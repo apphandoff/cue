@@ -1,8 +1,26 @@
 // Display order differs from decode order. Stills, matte inference and GPU
 // export must all choose the same sample, including on VFR phone footage.
-import fs from "node:fs";
+import {fileStamp} from "../file-identity.js";
 import {packetFields,type PacketReport} from "./iso.js";
 import {run} from "./ffprobe.js";
+
+/** FFmpeg limits expression depth. Fold adjacent samples into intervals
+ * and balance the sum so hundreds of joins still need one decode pass. */
+export function sampleSelection(indices:number[],base=0){
+  const terms:string[]=[];
+  for(let i=0;i<indices.length;){
+    const lo=indices[i++]-base;
+    while(i<indices.length&&indices[i]===indices[i-1]+1)i++;
+    const hi=indices[i-1]-base;
+    terms.push(lo===hi?`eq(n,${lo})`:`between(n,${lo},${hi})`);
+  }
+  while(terms.length>1){
+    const count=terms.length;
+    for(let i=0;i<count;i+=2)terms[i/2]=i+1===count?terms[i]:`(${terms[i]}+${terms[i+1]})`;
+    terms.length=Math.ceil(count/2);
+  }
+  return "select='"+(terms[0]??"0")+"'";
+}
 
 async function load(file:string){
   const r=await run("ffprobe",["-v","error","-select_streams","v:0","-show_packets","-show_entries",
@@ -29,8 +47,7 @@ async function load(file:string){
 }
 const indexes=new Map<string,ReturnType<typeof load>>();
 export function sampleClock(file:string){
-  const st=fs.statSync(file,{bigint:true});
-  const key=[file,st.size,st.mtimeNs,st.ctimeNs].join("/");
+  const key=file+":"+fileStamp(file);
   let reading=indexes.get(key);
   if(!reading){
     reading=load(file);

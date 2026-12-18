@@ -65,12 +65,14 @@ describe("v0.3 compounding core",()=>{
   it("expands starter specs into ordinary editable items",async()=>{
     const r = await applyOps(readProject(root),[add,video,
       {op:"apply_macro",name:"depth_headline",dials:{subject_id:"v",hero_text:"OPEN",accent_text:"now"}},
-      {op:"apply_macro",name:"stagger_cards",dials:{shot_id:"s",items:["a.jpg","b.mp4"],layout:"grid"}},
-      {op:"apply_macro",name:"flicker_stack",dials:{shot_id:"s",clips:["a.mp4","b.mp4"],duration_ms:300,cadence_frames:[2,3]}}],
+      {op:"apply_macro",name:"stagger_cards",dials:{shot_id:"s",items:["a.jpg",{src:"b.mp4",src_in_ms:200,speed:.6}],layout:"grid"}},
+      {op:"apply_macro",name:"flicker_stack",dials:{shot_id:"s",clips:[{src:"a.mp4",speed:1.5},"b.mp4"],duration_ms:300,cadence_frames:[2,3]}}],
       {oracle:fakeOracle});
     const items = r.project.shots[0].items;
     expect(items.slice(0,3).map(it=>it.plane)).toEqual(["subject","behind_subject","front"]);
     expect(items.filter(it=>it.type==="box")).toHaveLength(2);
+    expect(items[4]).toMatchObject({children:[{type:"video",pieces:[{src_in_ms:200,speed:.6}]}]});
+    expect(items[7]).toMatchObject({pieces:[{src_in_ms:101,speed:1.5}]});
     expect(items.slice(5).map(it=>it.start_ms)).toEqual([0,67,167,233]);
     expect(items.at(-1)?.end_ms).toBe(300);
     await expect(applyOps(r.project,[{op:"apply_macro",name:"stagger_cards",dials:{shot_id:"s",items:["a.jpg"]}}])).rejects.toThrow();
@@ -115,6 +117,7 @@ describe("v0.3 compounding core",()=>{
     expect(await cue("diff_checkpoints",{from:"base",to:"new"})).toMatchObject({changes:expect.arrayContaining([
       expect.objectContaining({path:"tokens.accent",after:"#001122"}),expect.objectContaining({path:"shots.s.items.word.x",after:60})])});
     await cue("revert_checkpoint",{name:"base"});
+    expect(await cue("preflight")).toMatchObject({ok:true,reused:true});
     expect(readProject(root).shots[0].items[0].x).toBe(0);
     await cue("undo"); expect(readProject(root).shots[0].items[0].x).toBe(60);
     await cue("redo"); expect(readProject(root).shots[0].items[0].x).toBe(0);

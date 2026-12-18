@@ -450,6 +450,8 @@ export const PieceSchema = z.strictObject({
   reversed: z.boolean().optional(),
   hold_ms: z.number().int().positive().optional(),
   ramp: z.boolean().optional(),
+  // Preserve cycle boundaries through ordinary NLE splits and slips.
+  loop: z.strictObject({pass:ms,mode:z.enum(["repeat","ping_pong"])}).optional(),
 });
 export type Piece = z.infer<typeof PieceSchema>;
 

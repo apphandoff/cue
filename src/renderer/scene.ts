@@ -10,7 +10,7 @@ import { activeSplice } from "./splice.js";
 import { diagram } from "./graphics.js";
 import { isolate,mediaClock } from "./isolate.js";
 import { animatePose, motion, motionFx, perUnit, pathProgress, revealFx } from "./moves.js";
-import { pieceLayout } from "../math.js";
+import { editEdge, pieceLayout } from "../math.js";
 import { planes } from "../schema.js";
 
 function ordered(items: Item[]) {
@@ -380,7 +380,11 @@ class ShotBuilder {
 
   resolve(it: Item, t: number, parentM: M.M4, parentZ: number, keyPrefix: string, depth: number): RT | null {
     if (it.hidden) return null;
-    if (t < it.start_ms || t >= it.end_ms) return null;
+    // Edits store integer milliseconds. A 2-frame edge at 30 fps is saved
+    // as 67 ms and must activate on frame 2 (66.666...), not frame 3.
+    const clock=Math.round(t);
+    if (clock < it.start_ms || clock >= it.end_ms) return null;
+    if(t<it.start_ms)t=it.start_ms;
     if (depth > 24) return null;
     if (it.type === "component") return this.component(it, t, parentM, parentZ, keyPrefix, depth);
     const boil=findSurface(it,"stop_motion_boil");
@@ -1553,9 +1557,9 @@ class PlateAsm {
             start=Math.max(start,root.it.start_ms,0);
             end=Math.min(end,root.it.end_ms-.001,b.ref.shot.duration_ms-.001);
             const clip=(v:number)=>{if(v<=b.tc)start=Math.max(start,v);else end=Math.min(end,v-.001);};
-            for(const cut of b.ref.shot.camera.cuts)clip(cut.at_ms);
+            for(const cut of b.ref.shot.camera.cuts)clip(editEdge(cut.at_ms));
             if(root.it.type==="video"&&root.it.pieces.length>1)
-              for(const l of pieceLayout(root.it))if(!l.piece.ramp)clip(root.it.start_ms+l.start);
+              for(const l of pieceLayout(root.it))if(!l.piece.ramp)clip(editEdge(root.it.start_ms+l.start));
           }
           if(end<=start)return;
           let samples=n;

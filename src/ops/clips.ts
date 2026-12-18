@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { defOp, idArg, msInt, refName, cloneWithFreshIds, insertItem, mustItem, findShot, mustType, type OpCtx } from "../ops-core.js";
 import { BLEND_MODES, EasingSchema, stackFields, type Piece, type VideoItem, type Item } from "../schema.js";
-import { ease, clamp, shotOffsets, pieceDuration, monotoneCubic } from "../math.js";
-import { remapItem, remapShot, sliceItem, piecesDuration, splitPieces } from "./time.js";
+import { ease, clamp, shotOffsets, monotoneCubic } from "../math.js";
+import { closePieces, remapItem, remapShot, sliceItem, piecesDuration, splitPieces } from "./time.js";
 import { rippleCut } from "./av.js";
 
 const speed = z.number().min(0.1).max(16);
@@ -97,9 +97,22 @@ async function configure(ctx:OpCtx,v:VideoItem,a:Partial<Clip>,creating=false) {
     v.w??=ctx.p.stage.width;v.h??=ctx.p.stage.height;v.fit??="cover";
     ctx.info.normalized={width:v.w,height:v.h,fps:ctx.p.stage.fps,sample_rate:48000};
   }
+  const retime=creating || Object.keys(timing).some(k=>k in a);
+  const previous=retime?v.pieces[0]?.loop:undefined;
+  const mode=a.loop_mode??previous?.mode??(a.loop_count?"repeat":"none");
+  if(a.loop_count && mode==="none")throw new Error("loop_count requires repeat or ping_pong");
+  let passes=2;
+  // Rebuild from the first surviving pass, including partial cycles left by
+  // a cut. A stored copy of the original would lose subsequent slip edits.
+  if(previous){
+    passes=new Set(v.pieces.map(pc=>pc.loop?.pass)).size;
+    v.pieces=v.pieces.filter(pc=>pc.loop?.pass===previous.pass);
+    for(const pc of v.pieces)delete pc.loop;
+  }
   if (creating || a.in_point!==undefined || a.out_point!==undefined || a.speed_ramp || a.speed!==undefined || a.reverse!==undefined) {
     const first=v.pieces[0];
-    const lo=a.in_point??first?.src_in_ms??0,hi=a.out_point??v.pieces.at(-1)?.src_out_ms??src.duration_ms;
+    const lo=a.in_point??(first?Math.min(...v.pieces.map(pc=>pc.src_in_ms)):0);
+    const hi=a.out_point??(first?Math.max(...v.pieces.map(pc=>pc.src_out_ms??(pc.hold_ms?pc.src_in_ms:src.duration_ms))):src.duration_ms);
     if (hi<=lo || hi>src.duration_ms) throw new Error("source trim outside "+v.src);
     if (a.speed_ramp && a.speed!==undefined) throw new Error("choose speed or speed_ramp");
     v.pieces=a.speed_ramp ? rampPieces(a.speed_ramp,ctx.p.stage.fps,lo,hi,a.reverse??first?.reversed) :
@@ -117,11 +130,17 @@ async function configure(ctx:OpCtx,v:VideoItem,a:Partial<Clip>,creating=false) {
     } else v.pieces=splitPieces(v.pieces,-a.time_offset)[1];
     if (!v.pieces.length) throw new Error("time_offset consumes entire clip");
   }
-  if (a.loop_mode && a.loop_mode!=="none") {
+  if (mode!=="none") {
+    closePieces(v);
     const pcs=v.pieces, dur=piecesDuration(pcs);
-    const count=a.loop_count??(a.duration_ms ? Math.ceil(a.duration_ms/dur):2);
+    const count=a.loop_count??(a.duration_ms ? Math.ceil(a.duration_ms/dur-1e-9):passes);
     if (count*pcs.length>8192) throw new Error("loop exceeds piece limit");
-    v.pieces=Array.from({length:count},(_,i)=>a.loop_mode==="ping_pong"&&i%2 ? [...pcs].reverse().map(pc=>({...pc,reversed:pc.hold_ms?false:!pc.reversed})) : structuredClone(pcs)).flat();
+    v.pieces=Array.from({length:count},(_,pass)=>{
+      const reversed=mode==="ping_pong"&&pass%2===1;
+      return (reversed?[...pcs].reverse():pcs).map(pc=>({
+        ...pc,loop:{pass,mode},...(reversed&&!pc.hold_ms?{reversed:!pc.reversed}:{}),
+      }));
+    }).flat();
   }
   if (a.duration_ms && a.duration_ms<piecesDuration(v.pieces)) v.pieces=splitPieces(v.pieces,a.duration_ms)[0];
   if (a.muted!==undefined) (v.audio??={}).muted=a.muted;
@@ -132,7 +151,7 @@ async function configure(ctx:OpCtx,v:VideoItem,a:Partial<Clip>,creating=false) {
   }
   if (a.reframe_crop) v.reframe_crop=a.reframe_crop;
   layer(v,a);
-  if (creating || Object.keys(timing).some(k=>k in a)) v.end_ms=v.start_ms+Math.round(piecesDuration(v.pieces));
+  if (retime) v.end_ms=v.start_ms+Math.round(piecesDuration(v.pieces));
 }
 
 const shape = (ctx:OpCtx,shot_id:string,parent_id:string|undefined,id:string,start_ms:number,end_ms:number,x:number,y:number,w:number,h:number,fill:string) =>

@@ -1,6 +1,6 @@
 // cue v0.1 — process helpers, ffprobe media probing, scene-cut detection (media_scenes).
 import { spawn } from "node:child_process";
-import fs from "node:fs";
+import {fileStamp} from "../file-identity.js";
 import path from "node:path";
 
 export interface RunResult { code: number; stdout: Buffer; stderr: string }
@@ -64,8 +64,9 @@ export interface MediaInfo {
 const probeCache = new Map<string, MediaInfo>();
 
 export async function probe(file: string): Promise<MediaInfo> {
-  const st = fs.statSync(file);
-  const key = `${file}:${st.size}:${st.mtimeMs}`;
+  const id=fileStamp(file);
+  if (!id) throw new Error("missing media file "+file);
+  const key = file+":"+id;
   const hit = probeCache.get(key);
   if (hit) return hit;
   const ext = path.extname(file).toLowerCase();
@@ -97,6 +98,7 @@ export async function probe(file: string): Promise<MediaInfo> {
     audio_codec: a ? String(a.codec_name) : undefined,
     audio_sample_rate: a ? Number(a.sample_rate) : undefined,
   };
+  if(probeCache.size>=1024)probeCache.delete(probeCache.keys().next().value!);
   probeCache.set(key, info);
   return info;
 }

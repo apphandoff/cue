@@ -1,5 +1,5 @@
 import { spliceTypes, walkItems, type Item, type Project, type Splice, type Shot, type Easing } from "../schema.js";
-import { type ActiveShot, shotOffsets, cameraAt, clamp, ease, poseAt } from "../math.js";
+import { type ActiveShot, firstFrameAt, shotOffsets, cameraAt, clamp, ease, poseAt } from "../math.js";
 import { parseColor } from "../color.js";
 import { animatePose } from "./moves.js";
 import { viewMatrix } from "../optics.js";
@@ -55,13 +55,13 @@ function position(p:Project,s:Shot,t:number,track:Splice["target_track"]) {
 export function activeSplice(p:Project,T:number):{layers:ActiveShot[];splice:SpliceScene}|undefined{
   const {width:w,height:h,fps}=p.stage,dt=1000/fps;
   for(const {spec:s,a,b,edge,cut,offsets,pre,post} of splicePoints(p)){
-    const k=Math.round(T/dt)-Math.round(cut/dt);
-    const delayed=cut!==edge&&T>=Math.min(cut,edge)&&T<Math.max(cut,edge);
+    const k=Math.round(T/dt)-firstFrameAt(cut,fps);
+    const delayed=cut!==edge&&Math.round(T)>=Math.min(cut,edge)&&Math.round(T)<Math.max(cut,edge);
     if(!delayed&&(k< -pre||k>=post))continue;
     const after=k>=0,kind=delayed&&(k< -pre||k>=post)?"hard_cut":s.type;
     const layer=(i:number,inc:boolean):ActiveShot=>{
       const shot=p.shots[i],start_ms=offsets[i].start_ms;
-      const lo=inc?edge-start_ms:0,hi=inc?shot.duration_ms-1:Math.max(0,edge-start_ms-dt);
+      const lo=inc?edge-start_ms:0,hi=inc?shot.duration_ms-1:Math.max(0,(firstFrameAt(edge,fps)-1)*dt-start_ms);
       return {shot:inc&&a===b?{...shot,id:shot.id+"~next"}:shot,index:i,start_ms,local_ms:clamp(T-start_ms,lo,hi)};
     };
     const layers=[layer(a,false),layer(b,true)];
@@ -93,7 +93,11 @@ export function activeSplice(p:Project,T:number):{layers:ActiveShot[];splice:Spl
     }
     if(kind==="silhouette_flash")energy=Math.sin(Math.PI*(k+pre+.55)/(pre+.2))**.45;
     if(kind==="flash_frame")energy=Math.sin(Math.PI*overall);
-    return {layers,splice:{kind,track:s.target_track,after,u:{
+    // The velocity calculation needs both poses. A shutter, flash or rack
+    // samples just one side. Never request the hidden side's UHD keyframe
+    // dependencies, fonts and mattes just to throw those pixels away.
+    const currentOnly=["whip_throw","glitch_cut","flash_frame","rack_focus_cut","hard_cut"].includes(kind);
+    return {layers:currentOnly?[layers[after?1:0]]:layers,splice:{kind,track:s.target_track,after,u:{
       kind:spliceTypes.indexOf(kind),progress:prog,dir,offset:shift,velocity,
       after:+after,energy:clamp(energy,0,1),blur:s.blur_strength,flash:parseColor(s.flash_color??"#ffffff"),
       dip:+!!s.flash_color,glow:s.glow_radius,perceptual:+(s.blend_space==="oklab"),

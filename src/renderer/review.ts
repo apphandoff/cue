@@ -1,8 +1,9 @@
 import path from "node:path";
 import sharp from "sharp";
-import {contentTime,pieceLayout,shotOffsets,totalDuration} from "../math.js";
+import {contentTime,firstFrameAt,pieceLayout,shotOffsets,totalDuration} from "../math.js";
 import {walkItems,type Project,type VideoItem} from "../schema.js";
 import {run,probe} from "../media/ffprobe.js";
+import {sampleSelection} from "../media/sampling.js";
 import {splicePoints} from "./splice.js";
 
 /** First displayed frame on the incoming side. Anchor retimes replace the
@@ -12,12 +13,12 @@ export function cutFrames(p:Project) {
   const n=Math.round(totalDuration(p)*fps/1000);
   const points=splicePoints(p);
   const frames=new Set<number>();
-  const at=(ms:number)=>Math.ceil(ms*fps/1000-1e-7);
+  const at=(ms:number)=>firstFrameAt(ms,fps);
   const add=(ms:number)=>{
     const point=points.find(k=>Math.abs(k.edge-ms)<.001);
-    frames.add(point?Math.round(point.cut*fps/1000):at(ms));
+    frames.add(at(point?.cut??ms));
   };
-  for(const {cut} of points)frames.add(Math.round(cut*fps/1000));
+  for(const {cut} of points)frames.add(at(cut));
   for(const [i,off] of shotOffsets(p).entries()){
     if(i)add(off.start_ms);
     const shot=p.shots[i],clips:VideoItem[]=[];
@@ -30,7 +31,7 @@ export function cutFrames(p:Project) {
         if(contentTime(shot,mid,fps,{presets:p.easing_presets})<t)lo=mid;
         else hi=mid;
       }
-      return off.start_ms+hi;
+      return off.start_ms+Math.round(hi);
     };
     for(const clip of clips){
       if(clips.some(c=>c!==clip&&Math.abs(c.end_ms-clip.start_ms)<.5))add(display(clip.start_ms));
@@ -55,10 +56,10 @@ export async function masterSamples(root:string,p:Project,src:string,frames:numb
   if(meta.video_frames&&meta.video_frames!==n)throw new Error("video_path duration differs from project");
   const idx=[...new Set(frames)].sort((a,b)=>a-b);
   const height=Math.round(width*p.stage.height/p.stage.width);
-  const select=idx.map(i=>`eq(n\\,${i})`).join("+");
+  const select=sampleSelection(idx);
   const size=width*height*3;
   const {stdout}=await run("ffmpeg",["-v","error","-threads","4","-i",file,"-an","-vf",
-    `select=${select},scale=${width}:${height}:flags=lanczos,format=rgb24`,
+    `${select},scale=${width}:${height}:flags=lanczos,format=rgb24`,
     "-fps_mode","passthrough","-frames:v",String(idx.length),"-f","rawvideo","-"]);
   if(stdout.length!==idx.length*size)throw new Error("not all requested frames were decoded");
   const result=new Map<number,Buffer>();

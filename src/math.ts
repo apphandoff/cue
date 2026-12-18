@@ -13,6 +13,12 @@ import { coverCamera } from "./optics.js";
 export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
+// Authored millisecond edges represent rounded display times. Keep true
+// fractional sample times (for ramps and retimes) continuous. The identical
+// threshold is used by camera events, shutter clipping and cut inspection.
+export const editEdge=(ms:number)=>Number.isInteger(ms)?ms-.5:ms;
+export const firstFrameAt=(ms:number,fps:number)=>Math.ceil(editEdge(ms)*fps/1000-1e-7);
+
 // ───────────────────────────── Easing ─────────────────────────────
 
 export const EASING_BEZIERS: Record<string, [number, number, number, number]> = {
@@ -606,7 +612,7 @@ export function cameraAt(shot: Shot, t: number, stage: { width: number; height: 
     evs.sort((a, b) => a.at - b.at);
     let v = cur[ch];
     for (const e of evs) {
-      if (e.at > t) break;
+      if ((e.kind==="cut"?editEdge(e.at):e.at) > t) break;
       if (e.kind === "cut") { v = e.v; continue; }
       const b = e.b;
       let from = b.from ?? v;
@@ -768,11 +774,11 @@ export function activeAtShots(shots: Shot[], T: number): GlobalFrame {
   const t = clamp(T, 0, Math.max(0, total - 1));
   for (let i = offs.length - 1; i >= 0; i--) {
     const o = offs[i];
-    if (t >= o.start_ms) {
-      const inc: ActiveShot = { shot: shots[i], index: i, local_ms: t - o.start_ms, start_ms: o.start_ms };
-      if (o.transition_in && i > 0 && t < o.start_ms + o.transition_in.duration_ms) {
+    if (Math.round(t) >= o.start_ms) {
+      const inc: ActiveShot = { shot: shots[i], index: i, local_ms: Math.max(0,t - o.start_ms), start_ms: o.start_ms };
+      if (o.transition_in && i > 0 && Math.round(t) < o.start_ms + o.transition_in.duration_ms) {
         const prev = offs[i - 1];
-        return { layers: [{ shot: shots[i - 1], index: i - 1, local_ms: t - prev.start_ms, start_ms: prev.start_ms }, inc], transition: { type: o.transition_in.type, progress: (t - o.start_ms) / o.transition_in.duration_ms, duration_ms: o.transition_in.duration_ms } };
+        return { layers: [{ shot: shots[i - 1], index: i - 1, local_ms: t - prev.start_ms, start_ms: prev.start_ms }, inc], transition: { type: o.transition_in.type, progress: inc.local_ms / o.transition_in.duration_ms, duration_ms: o.transition_in.duration_ms } };
       }
       return { layers: [inc] };
     }
@@ -810,7 +816,7 @@ export function pieceLayout(v: VideoItem): Array<{ index: number; start: number;
 export function videoSourceAt(v: VideoItem, t: number): { src_ms: number; piece: number } {
   const off = Math.max(0, t - v.start_ms);
   for (const L of pieceLayout(v)) {
-    if (off < L.end || L.index === v.pieces.length - 1) {
+    if (off < (L.piece.ramp?L.end:editEdge(L.end)) || L.index === v.pieces.length - 1) {
       const pc = L.piece, local = Math.max(0, off - L.start);
       if (pc.hold_ms !== undefined) return { src_ms: pc.src_in_ms, piece: L.index };
       const sp = pc.speed ?? 1;

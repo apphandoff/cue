@@ -10,10 +10,12 @@ import {totalDuration} from "../math.js";
 import type {Project} from "../schema.js";
 import {cueDir,ensureDir} from "../store.js";
 import {Renderer,type Stage} from "../renderer/browser.js";
+import type {EncoderSettings} from "../renderer/types.js";
 import {collectAudio,measureLoudness} from "./audio.js";
-import {decodeJobs} from "./decode.js";
+import {decodeJobs,type SourceJob} from "./decode.js";
 import {sampleClock} from "./sampling.js";
 import {audioCache,Fingerprints,planSegments,publish,resolveFrames,type Plan,type Segment} from "./chunks.js";
+import {prepareRanges} from "./range-stream.js";
 import {colorTagAndPtsCheck,packetReport,set709,tag709,vui709} from "./integrity.js";
 import { run } from "./ffprobe.js";
 
@@ -53,20 +55,25 @@ export function workerCount(req?: number): number {
 
 type Quality="draft"|"final";
 type Size={width:number;height:number};
-async function encodeSegment(r:Renderer,st:Stage,plan:Plan,segment:Segment,spec:CodecSpec,quality:Quality,
-  size:Size,fps:number,out:string,opts:ExportArgs,hardware:boolean){
+async function encodeSegment(r:Renderer,st:Stage,plan:Plan,segment:Segment,inputs:SourceJob[],spec:CodecSpec,quality:Quality,
+  size:Size,fps:number,out:string,opts:ExportArgs,hardware?:EncoderSettings){
+  const started=performance.now();
   const frames=resolveFrames(segment,plan.assets);
-  const jobs=await decodeJobs(r.files,frames,plan.sources,Math.max(st.w,st.h));
+  const jobs=inputs.map(({range,...job})=>({...job,raw:r.files.mediaStream(range)}));
   const raw=spec.deep?(spec.alpha?64:48):8;
   const url=r.files.serve("/batch/"+crypto.randomUUID(),JSON.stringify({frames,jobs,pre:segment.pre,raw,size}),"application/json");
+  const staged=performance.now();
   try{
     const hevc=spec.vcodec==="hevc";
     const es=out.endsWith(".h264")?out:out+"."+spec.vcodec;
-    if(hardware&&await st.encStart({...size,codec:hevc?"hvc1.1.6.L153.B0":"avc1.640034",fps,q:opts.crf??(quality==="final"?17:26),
-      kind:hevc?"hevc":"avc",gop:fps*2},es)){
+    if(hardware&&await st.encStart(hardware,es)){
+      const opened=performance.now();
       let stats;
       let count=0;
-      try{stats=await st.batch(url,true);}finally{count=await st.encEnd();}
+      let drained=0;
+      try{stats=await st.batch(url,true);}finally{drained=performance.now();count=await st.encEnd();}
+      Object.assign(stats,{stage_ms:staged-started,encoder_open_ms:opened-staged,
+        batch_ms:drained-opened,drain_ms:performance.now()-drained});
       if(count!==segment.count)throw new Error(`encoder produced ${count} of ${segment.count} frames`);
       if(es!==out)await run("ffmpeg",["-v","error","-y","-fflags","+genpts","-r",String(fps),"-f",spec.vcodec,"-i",es,
         "-c:v","copy",...(hevc?["-tag:v","hvc1"]:[]),...vui709(spec.vcodec),...tag709,"-movflags","+write_colr","-an",out]);
@@ -189,8 +196,9 @@ async function cacheAvc(work:string,segments:Segment[],fps:number){
   for(const [i,c] of segments.entries())publish(path.join(work,`chunk-${i}.mp4`),c.path);
 }
 
-/** Read packet metadata while Chromium links shaders. No frames are decoded. */
-async function indexActive(plan:Plan,segments:Segment[]){
+/** Build decode plans only for misses. The CPU and GPU stages share the
+ * exact sample selection, including holds, reversed trims and echo offsets. */
+async function indexActive(r:Renderer,plan:Plan,segments:Segment[],maxDim:number){
   const unique=new Set<string>();
   for(const s of segments)for(const frame of s.frames)
     for(const m of frame.matchAll(/cue-frame:\/\/([0-9a-f]{64})/g))unique.add(plan.sources.get(m[1])!);
@@ -198,6 +206,15 @@ async function indexActive(plan:Plan,segments:Segment[]){
   await Promise.all(Array.from({length:Math.min(3,queue.length)},async()=>{
     for(let file=queue.shift();file;file=queue.shift())await sampleClock(file);
   }));
+  const jobs=new Map<Segment,SourceJob[]>();
+  const software=[];
+  for(const c of segments){
+    const frames=resolveFrames(c,plan.assets);
+    const inputs=await decodeJobs(r.files,frames,plan.sources,maxDim,path.resolve(c.path,"../../decoded"));
+    jobs.set(c,inputs);
+    for(const j of inputs)if(!j.config)software.push(j.range);
+  }
+  return {jobs,ranges:await prepareRanges(software)};
 }
 
 /** v0.1 name kept for callers. */
@@ -237,6 +254,8 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
   const r=await Renderer.get(),tb=Date.now();
   const hw=args.hardware_accel!==false&&["h264","hevc"].includes(spec.vcodec)&&!spec.deep&&!process.env.CUE_NO_HWENC;
   const elementary=hw&&spec.vcodec==="h264";
+  const hardware:EncoderSettings|undefined=hw?{...size,codec:elementary?"avc1.640034":"hvc1.1.6.L153.B0",
+    fps,q:args.crf??(quality==="final"?17:26),kind:elementary?"avc":"hevc",gop:fps*2}:undefined;
   const chunkExt=elementary?".h264":spec.ext;
   const plan=await planSegments(r,root,project,fingerprints,startFrame,endFrame,spec.alpha,spec.ext,
     {quality,codec,size,crf:args.crf,hw,accel:args.hardware_accel,software_decode:!!process.env.CUE_NO_HWDEC},args.refresh_cache);
@@ -247,20 +266,26 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
   const work=ensureDir(cueDir(root,"cache","export_chunks",crypto.randomUUID()));
   const chunks=plan.segments.map(c=>c.path);
   const encoders=new Set<string>();
+  const devices=new Set<string>();
   const timings:Record<string,number>={};
-  let done=nFrames-rendered,renderMs=0;
+  let done=nFrames-rendered,renderMs=0,setupMs=0;
   const tmp=`${out}.${crypto.randomUUID()}.part${spec.ext}`;
   try{
-    const indexed=indexActive(plan,misses);
+    const setupStart=performance.now();
+    const indexed=indexActive(r,plan,misses,Math.max(project.stage.width,project.stage.height));
     indexed.catch(()=>{});
     if(W)await r.withStages(W,project.stage.width,project.stage.height,async stages=>{
-      await Promise.all([indexed,...stages.map(st=>st.prepare(plan.effects,hw?size:project.stage))]);
+      const [{jobs}]=await Promise.all([indexed,...stages.map(async st=>devices.add(await st.prepare(plan.effects,hw?size:project.stage,hardware)))]);
       const tr=performance.now();
+      setupMs=tr-setupStart;
       const queue=misses.slice();
-      const workers=await Promise.allSettled(stages.map(async st=>{
+      const workers=await Promise.allSettled(stages.map(async (st,worker)=>{
         for(let c=queue.shift();c;c=queue.shift()){
           const file=path.join(work,c.key+chunkExt);
-          const {encoder,stats}=await encodeSegment(r,st,plan,c,spec,quality,size,fps,file,args,hw);
+          const started=performance.now();
+          const {encoder,stats}=await encodeSegment(r,st,plan,c,jobs.get(c)!,spec,quality,size,fps,file,args,hardware);
+          if(process.env.CUE_PROF)console.error(JSON.stringify({worker,frame:c.start,ms:Math.round(performance.now()-started),
+            ...Object.fromEntries(Object.entries(stats).map(([k,v])=>[k,Math.round(v)]))}));
           encoders.add(encoder);
           for(const [k,v] of Object.entries(stats))timings[k]=(timings[k]??0)+v;
           if(!elementary)publish(file,c.path);
@@ -291,10 +316,11 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
   return {
     path: out, codec, width: verify.width, height: verify.height, fps: verify.fps, duration_ms: verify.duration_ms,
     has_audio:verify.audio_codec!==null,size_bytes:fs.statSync(out).size,frames:verify.frames,quality,workers:W,
-    encoder:encoders.size?[...encoders].sort().join("+"):"cache",
+    encoder:encoders.size?[...encoders].sort().join("+"):"cache",render_devices:[...devices].sort(),
     audio_inputs:audioInputs.map(a=>a.label),render_seconds:+totalS.toFixed(3),
     render_fps:rendered?+(rendered*1000/renderMs).toFixed(1):0,render_ms:Math.round(renderMs),
-    end_to_end_fps:+(nFrames/totalS).toFixed(1),scene_build_ms:buildMs,
+    end_to_end_fps:+(nFrames/totalS).toFixed(1),scene_build_ms:buildMs,renderer_setup_ms:Math.round(setupMs),
+    software_ranges:(await indexed).ranges,
     chunk_render_cache:{hits:chunks.length-misses.length,misses:misses.length,rendered_frames:rendered,
       audio_hit:mix?.hit??false,segments:plan.segments.map(({key,start,count,hit})=>({key,start,count,hit}))},
     ...(process.env.CUE_PROF?{timings}:{}),verify,

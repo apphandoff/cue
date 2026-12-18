@@ -116,6 +116,9 @@ export interface SpliceScene {
   track:"background"|"foreground"|"all";kind:string;after:boolean;
   u:Record<string,number|number[]>;
 }
+export interface EncoderSettings {
+  width:number;height:number;fps:number;codec:string;kind:"avc"|"hevc";q:number;gop:number;
+}
 export interface DecodeJob {
   key:string;url:string;offset:number;
   config?:{codec:string;description:string;width:number;height:number;rotation:number};

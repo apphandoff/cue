@@ -4,7 +4,8 @@ const n=z.number(),positive=n.positive(),unit=n.min(0).max(1),count=n.int().nonn
 const text=z.string(),accent_color=color.default("$accent"),stroke_width=positive.default(3),ink=color.default("$ink");
 const shadow=z.strictObject({offset_x:n.default(0),offset_y:n.default(14),blur_px:n.nonnegative().default(32),color:color.default("#101011"),opacity:unit.default(.3)});
 const font=z.strictObject({font_family:text.default("Inter"),font_weight:n.min(100).max(900).default(640),font_size:positive.optional(),italic:z.boolean().default(false),color:ink});
-const src=z.union([text,z.strictObject({src:text,in_point:count.default(0),muted:z.boolean().default(true)})]);
+const src=z.union([text,z.strictObject({src:text,in_point:count.default(0),muted:z.boolean().default(true),
+  reframe_crop:z.strictObject({focus_x:unit.default(.5),focus_y:unit.default(.5),zoom:n.min(1).default(1)}).optional()})]);
 const photo={src,border_width:n.nonnegative().default(10),border_color:color.default("#fbf6ed"),corner_radius:n.nonnegative().default(12),tilt_deg:n.default(0),shadow:shadow.optional()};
 const items=z.array(text.min(1)).min(1).max(100),points=z.array(z.tuple([n,n])).min(2).max(1000);
 const stagger_ms=count.default(90),draw_progress=unit.default(1),duration_ms=count.default(420);

@@ -4,7 +4,7 @@ import {parseColor} from "../color.js";
 import {inv3} from "./mat.js";
 import {HEAD} from "./shaders.js";
 import {renderInk,type InkElement} from "./ink.js";
-import type {DecodeBatch} from "./decoder.js";
+import type {DecodeBatch,Picture} from "./decoder.js";
 import type {FrameScene,InkScene,NodeScene,PlateScene} from "./types.js";
 
 export type Rect=[number,number,number,number];
@@ -25,6 +25,8 @@ export interface Draw {
   parent?:{inv:number[];size:number[]};
   mask?:{url:string;size:number[];image?:HTMLImageElement};
   domKey?:string;
+  // The backing paper, ink, shadow and picture share one opacity.
+  group?:Draw[];
   pixels?:VideoFrame|ImageBitmap|HTMLImageElement|HTMLCanvasElement;
 }
 
@@ -105,6 +107,7 @@ function media(n:NodeScene){
 function eligible(n:NodeScene){
   return n.projection&&n.st?.position==="absolute"&&!n.st.filter&&!n.st["clip-path"]&&(!n.st["mask-image"]||n.natural)&&!n.st.display&&n.st.visibility!=="hidden";
 }
+const visible=(c:NodeScene):boolean=>c.st?.visibility==="visible"||!!c.ch?.some(visible);
 /** Editable cards are nested, projected planes. Keep the stock fill, shadow,
  * media and caption in paint order and decline forms with arbitrary CSS. */
 function panels(n:NodeScene){
@@ -112,9 +115,14 @@ function panels(n:NodeScene){
   const [,,w,h]=dimensions(n),rect:Rect=[0,0,w,h];
   const radii=(body?.st?.["border-radius"]??n.st?.["border-radius"]??"0").split(" ").map(px);
   const r=radii[0];
-  if(n.st?.opacity||radii.some(v=>v!==r)||!n.ch?.some(c=>c.natural))return;
+  if(radii.some(v=>v!==r)||!n.ch?.some(c=>c.natural))return;
+  const fade=n.st?.opacity!==undefined?layer(n,rect):undefined;
+  if(fade)n={...n,st:{...n.st,opacity:"1"}};
   const result:Draw[]=[];
-  for(const c of n.ch){
+  for(const c of n.ch!){
+    // Blended descendants get their own plate. The hidden layout shells
+    // left behind should not force all neighbouring videos through CSS.
+    if(c.st?.visibility==="hidden"&&!visible(c))continue;
     if(c.k==="body"&&c.st?.background&&!c.st["clip-path"]){
       result.push({...layer(n,rect,rect,r),color:parseColor(c.st.background)});
     }else if(c.k.startsWith("sh_")&&c.st?.["box-shadow"]&&!c.st["mix-blend-mode"]){
@@ -137,7 +145,7 @@ function panels(n:NodeScene){
       result.push({...layer(c,[0,0,cw,ch]),url:"data:image/svg+xml;charset=utf-8,"+encodeURIComponent(c.ch[0].html)});
     }else return;
   }
-  return result;
+  return fade?[{...fade,group:result}]:result;
 }
 
 // Split an unstyled absolute stage at video boundaries. CSS text, paths
@@ -160,15 +168,22 @@ function stage(n:NodeScene,pl:PlateScene,plates:PlateScene[]){
     draws.push({...layer(n,[0,0,w,h]),domKey:key});
     css=[];
   }
-  const visible=(c:NodeScene):boolean=>c.st?.visibility==="visible"||!!c.ch?.some(visible);
   for(const c of n.ch){
     if((c.st?.visibility??st.visibility)==="hidden"&&!visible(c))continue;
     const part=eligible(c)?c.natural?media(c):c.at?.["data-type"]==="box"?panels(c):undefined:undefined;
     if(!part){css.push(c);continue;}
     flush();
-    for(const d of part)draws.push({...d,parent});
+    for(const d of part){
+      for(const surface of d.group??[d])surface.parent=parent;
+      draws.push(d);
+    }
   }
-  if(!draws.length)return;
+  if(!draws.length){
+    // No layout dependencies between absolutely positioned children here.
+    // Drop hidden siblings from this CSS run, retaining visible descendants.
+    if(css.length<n.ch.length)pl.nodes=[{...n,ch:css}];
+    return;
+  }
   flush();
   plates.push(...runs);
   return draws;
@@ -236,7 +251,15 @@ export async function prepareDirect(scene:FrameScene,decoder:DecodeBatch){
       if(pl.nodes.length===1&&eligible(n)){
         const [,,w,h]=dimensions(n);
         if(n.natural)draws=media(n);
-        else if(n.at?.["data-type"]==="box")draws=panels(n);
+        else if(n.at?.["data-type"]==="box"){
+          // Keep a fading card together. Applying opacity to its individual
+          // draws would leak the backing paper through the moving image.
+          if(n.st?.opacity&&pl.kind==="dom"&&!pl.fx.length){
+            const {opacity,...st}=n.st;
+            draws=panels({...n,st});
+            if(draws)pl.opacity*=Number(opacity);
+          }else draws=panels(n);
+        }
         else if(n.ch?.length===1&&child?.ink){
           draws=[{...layer(n,[0,0,1,1]),ink:n}];
         }else if(n.ch?.length===1&&child?.hud){
@@ -252,7 +275,7 @@ export async function prepareDirect(scene:FrameScene,decoder:DecodeBatch){
       if(!draws&&pl.nodes.length===1&&n.at?.["data-type"]==="box")draws=stage(n,pl,plates);
       if(draws){
         plans.set(pl.key,draws);
-        for(const draw of draws)if(draw.ink){
+        for(const d of draws)for(const draw of d.group??[d])if(draw.ink){
           const ink=draw.ink,cv=canvasFor(shot.key+"/"+pl.key+"/"+ink.k);
           entries.set(cv,ink.ch![0].ink!);groups.set(cv,shot.key);
           glyphs.push({pl,n:ink,cv,draw});
@@ -262,7 +285,25 @@ export async function prepareDirect(scene:FrameScene,decoder:DecodeBatch){
     }
     if(plates.length||shot.bg.kind==="dom")dom.shots.push({...shot,plates});
   }
-  await renderInk(entries,groups);
+  const requests:{url:string;apply:(pic:Picture)=>void}[]=[];
+  const assets:Promise<void>[]=[];
+  for(const draws of plans.values())for(const entry of draws)for(const d of entry.group??[entry]){
+    const url=d.url,mask=d.mask;
+    if(!url)continue;
+    if(mask)assets.push(still(mask.url).then(img=>{mask.image=img;}));
+    if(url.startsWith("cue-frame://")){
+      requests.push({url,apply:pic=>{d.pixels=pic.image;d.rotation=pic.rotation;}});
+    }else assets.push(still(url).then(img=>{d.pixels=img;d.stamp=url;}));
+  }
+  function resolve(n:NodeScene){
+    const url=n.at?.src;
+    if(url?.startsWith("cue-frame://")){
+      requests.push({url,apply:pic=>{n.tag="img";n.frame=pic;delete n.at!.src;}});
+    }
+    n.ch?.forEach(resolve);
+  }
+  for(const s of dom.shots)for(const p of s.plates)p.nodes.forEach(resolve);
+  await Promise.all([decoder.pictures(requests),renderInk(entries,groups),...assets]);
   for(const {pl,n,cv,draw} of glyphs){
     const rect:Rect=[px(cv.style.left),px(cv.style.top),cv.width,cv.height];
     if(n.pivotHeight&&cv.__inkBounds){
@@ -271,27 +312,8 @@ export async function prepareDirect(scene:FrameScene,decoder:DecodeBatch){
     }
     Object.assign(draw,layer(n,rect));
     draw.pixels=cv;draw.stamp=cv.__inkKey;
-    if(plans.get(pl.key)?.length===1)boxes.set(pl.key,draw.bounds);
+    const list=plans.get(pl.key)!;
+    if(list.length===1&&list[0]===draw)boxes.set(pl.key,draw.bounds);
   }
-  // Requests sharing a decoder are intentionally ordered (adjacent temporal
-  // keyer taps, multiple echoes or two trims in a single split screen).
-  for(const draws of plans.values())for(const d of draws)if(d.url){
-    if(d.mask)d.mask.image=await still(d.mask.url);
-    if(d.url.startsWith("cue-frame://")){
-      const pic=await decoder.picture(d.url);
-      d.pixels=pic.image;d.rotation=pic.rotation;
-    }else{d.pixels=await still(d.url);d.stamp=d.url;}
-  }
-  async function resolve(n:NodeScene){
-    const u=n.at?.src;
-    if(u?.startsWith("cue-frame://")){
-      const pic=await decoder.picture(u);
-      n.tag="canvas";
-      n.frame=pic;
-      delete n.at!.src;
-    }
-    for(const child of n.ch??[])await resolve(child);
-  }
-  for(const s of dom.shots)for(const p of s.plates)for(const n of p.nodes)await resolve(n);
   return {draws:plans,ground,bounds:boxes,dom};
 }

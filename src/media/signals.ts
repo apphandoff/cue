@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { cueDir, ensureDir } from "../store.js";
+import {fileStamp} from "../file-identity.js";
 import { run } from "./ffprobe.js";
 import type { SignalSampler } from "../math.js";
 import { pieceLayout, shotOffsets, soundStart, videoSourceMs } from "../math.js";
@@ -136,10 +137,9 @@ function decode(s: string): SignalTracks | null {
 }
 
 const mem = new Map<string, SignalTracks>();
-/** Signal tracks for a media file (cached by path + size + mtime). */
+/** Signal tracks for a media file (cached by file identity). */
 export async function signalsFor(root: string, file: string): Promise<SignalTracks> {
-  const st = fs.statSync(file);
-  const key = crypto.createHash("sha1").update(`${path.resolve(file)}|${st.size}|${st.mtimeMs}|${SIGNALS_VERSION}`).digest("hex").slice(0, 20);
+  const key = crypto.createHash("sha1").update(`${path.resolve(file)}|${fileStamp(file)}|${SIGNALS_VERSION}`).digest("hex").slice(0, 20);
   const hit = mem.get(key);
   if (hit) return hit;
   const cache = path.join(ensureDir(cueDir(root, "cache", "signals")), `${key}.json`);

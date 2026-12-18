@@ -19,7 +19,7 @@ const builtin: MacroSpec[] = [
     },
     template: [
       {each:"beats", ops:[
-        {op:"add_video", id:"{{it.id}}", shot_id:"{{shot_id}}", src:"{{it.src}}", start_ms:"{{it.start}}", end_ms:"{{it.end}}", src_in_ms:"{{it.in}}",
+        {op:"add_video", id:"{{it.id}}", shot_id:"{{shot_id}}", src:"{{it.src}}", start_ms:"{{it.start}}", end_ms:"{{it.end}}", src_in_ms:"{{it.in}}",speed:"{{it.speed}}",
           muted:true, plane:"{{plane}}", parent_id:"{{parent_id}}"},
         {when:"mask", op:"set_layer_mask", item_id:"{{it.id}}", mask:"{{mask}}"},
         {when:"reveals",op:"masks_and_reveals",item_id:"{{it.id}}","$spread":"{{it.reveal}}"},
@@ -42,7 +42,7 @@ const builtin: MacroSpec[] = [
           start_ms:"{{it.start}}",fill:"$surface",clip_content:true,plane:"front",layer_order:"{{index}}"},
         {op:"update_asset",item_id:"{{it.id}}",rotation_deg:"{{it.angle}}"},
         {op:"{{it.kind}}",shot_id:"{{shot_id}}",parent_id:"{{it.id}}",src:"{{it.src}}",x:"{{it.pad}}",y:"{{it.pad}}",w:"{{it.iw}}",h:"{{it.ih}}",
-          start_ms:"{{it.start}}",fit:"cover",muted:"{{it.muted}}",src_in_ms:"{{it.in}}"},
+          start_ms:"{{it.start}}",fit:"cover",muted:"{{it.muted}}",src_in_ms:"{{it.in}}",speed:"{{it.speed}}"},
         {op:"add_animation",item_id:"{{it.id}}",prop:"y",from_delta:"{{it.rise}}",to_delta:0,start_ms:"{{it.start}}",duration_ms:"{{duration_ms}}",ease:"expo-out"},
         {op:"add_animation",item_id:"{{it.id}}",prop:"scale",from:0.62,to:1,start_ms:"{{it.start}}",duration_ms:"{{duration_ms}}",ease:"expo-out"},
         {op:"add_animation",item_id:"{{it.id}}",prop:"opacity",from:0,to:1,start_ms:"{{it.start}}",duration_ms:"{{duration_ms}}",ease:"expo-out"},
@@ -122,8 +122,9 @@ function dialValues(spec: MacroSpec, dials: Dict): Dict {
   return result;
 }
 function clip(x: unknown) {
-  const c = typeof x === "string" ? {src:x} : z.object({src:z.string().min(1),src_in_ms:z.number().nonnegative().optional()}).parse(x);
-  return {src:c.src, start:"src_in_ms" in c ? (c.src_in_ms ?? 0) : 0};
+  const c = z.strictObject({src:z.string().min(1),src_in_ms:z.number().nonnegative().default(0),
+    speed:z.number().min(.1).max(16).optional()}).parse(typeof x==="string"?{src:x}:x);
+  return {src:c.src,start:c.src_in_ms,speed:c.speed};
 }
 
 // Iteration domains are data, separate from the operations that consume them.
@@ -142,8 +143,8 @@ function layout(ctx: OpCtx, name: string, d: Dict) {
       const c = clips[i%clips.length];
       frame += cadence[i%cadence.length];
       const b = Math.min(end,start + Math.round(frame * 1000/fps));
-      beats.push({id:ctx.fresh("beat"),start:a,end:b,src:c.src,in:Math.round(c.start),reveal:reveals[i%reveals.length]});
-      c.start += b-a; a=b;
+      beats.push({id:ctx.fresh("beat"),start:a,end:b,src:c.src,in:Math.round(c.start),speed:c.speed,reveal:reveals[i%reveals.length]});
+      c.start += (b-a)*(c.speed??1); a=b;
       if (i > 2000) throw new Error("too many flicker cuts");
     }
     d.beats = beats;
@@ -158,7 +159,8 @@ function layout(ctx: OpCtx, name: string, d: Dict) {
       const x = (W-w)/2 + (fan ? u*W*0.48 : (i%cols-(cols-1)/2)*(w+W*0.018));
       const y = (H-h)/2 + (fan ? u*u*h*0.38 : (Math.floor(i/cols)-(rows-1)/2)*(h+H*0.018));
       const pad = w*0.025, image = /\.(?:png|webp|jpe?g|avif|svg)$/i.test(c.src);
-      return {id:ctx.fresh("card"),kind:image?"add_image":"add_video",muted:image?undefined:true,in:image?undefined:c.start,src:c.src,
+      if(image&&(c.speed!==undefined||c.start))throw new Error("source timing requires a video card");
+      return {id:ctx.fresh("card"),speed:c.speed,kind:image?"add_image":"add_video",muted:image?undefined:true,in:image?undefined:c.start,src:c.src,
         start:start + Math.round(i*Number(d.stagger_ms)),w,h,x,y,angle:fan ? u*Number(d.spread_angle) : 0,rise:h*0.55,pad,iw:w-2*pad,ih:h-2*pad};
     });
   } else if (name === "depth_headline") {

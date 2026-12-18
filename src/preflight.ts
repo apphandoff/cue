@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import {fileStamp as stamp} from "./file-identity.js";
 import {createHash} from "node:crypto";
 import {prepareMatte} from "./media/matte.js";
 import {sampleKey} from "./media/coverage.js";
@@ -21,10 +22,6 @@ type Registry = Record<string,Entry>;
 const indexPath = (root:string) => cueDir(root,"cache","media-index.json");
 function load(root:string): Registry {
   try { return JSON.parse(fs.readFileSync(indexPath(root),"utf8")); } catch { return {}; }
-}
-function stamp(file:string) {
-  const st = fs.statSync(file,{throwIfNoEntry:false});
-  return st?.isFile() ? [st.size,st.mtimeMs,st.ctimeMs].join("/") : "";
 }
 
 function inventory(p:Project) {
@@ -131,7 +128,8 @@ function knownFont(family:string) {
 
 type Issue={check:string;id:string;message:string};
 interface CheckIndex {digest:string;issues:Issue[];files:[string,string][]}
-const checkPath=(root:string)=>cueDir(root,"cache","preflight.json");
+// Undo, redo and checkpoint restores must be just as fast as the most recent edit.
+const checkPath=(root:string,hash:string)=>cueDir(root,"cache","preflight",hash+".json");
 const digest=(root:string)=>createHash("sha256").update("preflight-v3").update(fs.readFileSync(projectFile(root))).digest("hex");
 
 // Ingest computes the structural checks against immutable, token-resolved JSON.
@@ -213,7 +211,7 @@ export async function indexMedia(root:string,raw:Project,hash=digest(root)){
     issue("bounds_and_trim_check","project",(e as Error).message);
     return issues;
   }
-  const dst=checkPath(root);
+  const dst=checkPath(root,hash);
   ensureDir(path.dirname(dst));
   const record:CheckIndex={digest:hash,issues,files:[...dependencies]};
   const tmp=dst+"."+process.pid+".tmp";
@@ -227,7 +225,7 @@ export async function preflight(root:string) {
   try {
     const hash=digest(root);
     let prev:CheckIndex|undefined;
-    try{prev=JSON.parse(fs.readFileSync(checkPath(root),"utf8"));}catch{/* first ingest */}
+    try{prev=JSON.parse(fs.readFileSync(checkPath(root,hash),"utf8"));}catch{/* first ingest */}
     if(prev?.digest===hash&&prev.files.every(([file,id])=>stamp(file)===id)){
       issues=prev.issues;reused=true;
     }else issues=await indexMedia(root,readProject(root),hash);

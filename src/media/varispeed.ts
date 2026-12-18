@@ -2,6 +2,7 @@ import {createHash} from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {cueDir,ensureDir} from "../store.js";
+import {fileStamp} from "../file-identity.js";
 import {run} from "./ffprobe.js";
 
 export interface WarpSegment { duration:number; from:number; to:number }
@@ -32,8 +33,7 @@ export function resampleRamp(pcm:Float32Array, baseMs:number, segments:WarpSegme
   return output;
 }
 export async function renderRamp(root:string,file:string,segments:WarpSegment[]) {
-  const stat=fs.statSync(file);
-  const id=createHash("sha256").update(JSON.stringify([file,stat.mtimeMs,stat.size,segments])).digest("hex");
+  const id=createHash("sha256").update(JSON.stringify([file,fileStamp(file),segments])).digest("hex");
   const dst=path.join(ensureDir(cueDir(root,"cache","audio")),id+".f32");
   if(!fs.existsSync(dst)){
     const points=segments.flatMap(s=>[s.from,s.to]);

@@ -3,7 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import {callTool, shutdown} from "../src/tools.js";
 import type {exportVideo} from "../src/media/export.js";
-import {colorTagAndPtsCheck,packetReport} from "../src/media/integrity.js";
+import {colorTagAndPtsCheck,packetReport,tag709} from "../src/media/integrity.js";
+import {run} from "../src/media/ffprobe.js";
+import {sampleSelection} from "../src/media/sampling.js";
 import {linkAsset,REPO,PODCAST} from "./proof-project.js";
 
 type Result = Awaited<ReturnType<typeof exportVideo>>;
@@ -20,6 +22,99 @@ afterAll(async()=>{
 });
 
 describe("v0.3 public range, cache and review path",()=>{
+  it("keeps shared words and reveal slots fixed and separates stacked italic ink in Chromium",async()=>{
+    const root=path.join(project,"lockup"),shot_id="caption";
+    await callTool("project_init",{path:root,resolution:[960,720],fps:30});
+    const caption={op:"text_and_captions",shot_id,x:108,y:230,max_width:744,alignment:"center",
+      font_size:56,ink_bounds_align:true,fixed_slot_layout:true,auto_clear_stack:{group:"voices",min_gap_px:18}};
+    await callTool("apply_edits",{project:root,measure:false,ops:[
+      {op:"add_shot",id:shot_id,duration_ms:2000},
+      ...["the last light","the brightest light"].map((content,i)=>({...caption,id:"line"+i,content,
+        start_ms:i*1000,end_ms:(i+1)*1000,shared_word_lock:"phrase",
+        inline_spans:[{word_index:1,font_family:"Fraunces",italic:true,stretch:[.95,1.45],size:76}],
+        reveal_words:true,word_timings:[[0,300],[300,650],[650,1000]]})),
+      {...caption,id:"lower",y:244,content:"of day",font_size:92,italic:true,stretch_y:1.4},
+      {...caption,id:"reveal",y:550,content:"one steady line",reveal_words:true,
+        word_timings:[[0,350],[350,1550],[1550,2000]]},
+    ]});
+    type Bounds={x:number;y:number;w:number;h:number};
+    type Metrics={items:{id:string;words:(Bounds&{text:string})[];ink_bounds:Bounds}[];warnings:{code:string}[]};
+    const samples=[],slots:number[][]=[];
+    for(const time_ms of [50,450,850,1050,1450,1850]){
+      const {items,warnings}=await callTool("measure_frame",{project:root,shot_id,time_ms}) as Metrics;
+      const top=items.find(i=>i.id===(time_ms<1000?"line0":"line1"))!;
+      const bottom=items.find(i=>i.id==="lower")!.ink_bounds;
+      expect(top.words.map(w=>w.text)).toEqual(["the",time_ms<1000?"last":"brightest","light"]);
+      expect(bottom.y-top.ink_bounds.y-top.ink_bounds.h).toBeGreaterThanOrEqual(17.99);
+      expect(warnings.some(w=>w.code==="text_overlap")).toBe(false);
+      slots.push(items.find(i=>i.id==="reveal")!.words.map(w=>w.x));
+      samples.push(top.words);
+    }
+    for(const [i,words] of samples.entries()){
+      for(const k of [0,2])expect(words[k]).toEqual(samples[0][k]);
+      expect(words[1].x).toBe(samples[i<3?0:3][1].x);
+    }
+    expect(samples[3][1].w).toBeGreaterThan(samples[0][1].w);
+    expect(slots[0]).toHaveLength(3);
+    for(const positions of slots)expect(positions).toEqual(slots[0]);
+  },60000);
+  it("decodes hundreds of nonuniform cut samples in one FFmpeg pass",async()=>{
+    const indices=Array.from({length:185},(_,i)=>[i*7+2,i*7+3,i*7+4,i*7+6]).flat();
+    const {stdout}=await run("ffmpeg",["-v","error","-f","lavfi","-i","nullsrc=s=16x16:r=30:d=44",
+      "-vf","format=gray,geq=lum='mod(N,255)',"+sampleSelection(indices,2),"-fps_mode","passthrough","-f","rawvideo","-"]);
+    expect(stdout.length).toBe(indices.length*256);
+    expect(indices.map((_,i)=>stdout[i*256])).toEqual(indices.map(i=>(i-2)%255));
+  },20000);
+  it("retains the whole inset below a multiply stroke, including when CSS owns the subtree",async()=>{
+    const child=path.join(project,"nested");
+    const shot_id="paper",video=path.join(child,"green.mp4");
+    await callTool("project_init",{path:child,resolution:[480,620],fps:30});
+    await run("ffmpeg",["-v","error","-f","lavfi","-i","color=lime:size=320x240:rate=30:duration=2",
+      "-c:v","libx264","-threads","2",video]);
+    await callTool("apply_edits",{project:child,measure:false,ops:[
+      {op:"add_shot",id:shot_id,duration_ms:1500},
+      {op:"cards_shapes_and_graphics",shot_id,id:"note",x:60,y:132,width:360,height:440,
+        graphic:{type:"archival_document",title:"Photo",src:"green.mp4",body:"Ink",tilt_deg:0}},
+      {op:"cards_shapes_and_graphics",shot_id,id:"pen",parent_id:"note",x:16,y:264,width:85,height:20,start_ms:500,
+        graphic:{type:"highlighter_sweep",blend_mode:"multiply",duration_ms:184}},
+      {op:"add_path",shot_id,id:"star",parent_id:"note",x:302,y:361,start_ms:1000,d:"M0 0L30 18L10 20Z",fill:"#222222",plane:"bg"},
+    ]});
+    const result=await callTool("export_video",{project:child,output_path:"art.mp4",workers:1}) as Result;
+    expect(result.render_devices.length).toBeGreaterThan(0);
+    // Image bounds are y=[224,374]. The bottom previously disappeared when
+    // a blended child sent the surrounding card through HTML-in-Canvas.
+    const {stdout}=await run("ffmpeg",["-v","error","-i",result.path,"-vf",
+      sampleSelection([9,21,38])+",crop=200:80:140:278,scale=1:1:flags=area,format=rgb24","-fps_mode","passthrough","-f","rawvideo","-"]);
+    expect(stdout.length).toBe(9);
+    for(let i=0;i<9;i+=3){
+      expect(stdout[i+1]).toBeGreaterThan(208);
+      expect(Math.max(stdout[i],stdout[i+2])).toBeLessThan(47);
+    }
+  },90000);
+  it("fades a nested video and its border once before applying card effects",async()=>{
+    const child=path.join(project,"panel"),shot_id="fade";
+    await callTool("project_init",{path:child,resolution:[480,320],fps:30,background:"#000000"});
+    // Convert lavfi's SD YUV values before labelling the source BT.709.
+    await run("ffmpeg",["-v","error","-f","lavfi","-i","color=lime:size=320x240:rate=30:duration=1",
+      "-vf","scale=in_color_matrix=bt601:out_color_matrix=bt709:out_range=tv",
+      "-c:v","libx264",...tag709,"-threads","2",path.join(child,"lime.mp4")]);
+    await callTool("apply_edits",{project:child,measure:false,ops:[
+      {op:"add_shot",id:shot_id,duration_ms:800},
+      {op:"add_frame",shot_id,id:"stage",x:0,y:0,w:480,h:320,clip_content:true},
+      {op:"cut_clips",action:"pip_window",shot_id,parent_id:"stage",id:"card",src:"lime.mp4",
+        x:40,y:10,width:400,height:300,border_width:48,border_color:"#ff0000",opacity:.5},
+      {op:"set_effects",item_id:"card",effects:[{type:"blur",params:{radius:3}}]},
+    ]});
+    const r=await callTool("export_video",{project:child,output_path:"fade.mp4",workers:1}) as Result;
+    const {stdout}=await run("ffmpeg",["-v","error","-i",r.path,"-vf",
+      "crop=400:32:40:144,format=rgb24,scale=10:1:flags=area,format=rgb24","-frames:v","1","-f","rawvideo","-"]);
+    // One linear half-opacity blend over black is ~188. Independent child
+    // opacity would leak the red backing through the green inset.
+    expect(stdout.length).toBe(30);
+    expect(Math.abs(stdout[0]-188)).toBeLessThan(15);
+    expect(Math.abs(stdout[16]-188)).toBeLessThan(15);
+    expect(Math.max(stdout[1],stdout[15],stdout[17])).toBeLessThan(18);
+  },90000);
   it("invalidates only the edited 2 s window and verifies stream-copy joins",async()=>{
     linkAsset(path.join(REPO,PODCAST),path.join(project,PODCAST));
     await callTool("project_init",{path:project,resolution:"1080x1920",fps:30});
@@ -37,6 +132,7 @@ describe("v0.3 public range, cache and review path",()=>{
     expect(flight.elapsed_ms).toBeLessThan(50);
     await cue("save_checkpoint",{name:"first_ink"});
     const first=await master("original");
+    expect(first.software_ranges).toMatchObject({decoded:0,cached:0,streamed:0});
     expect(first.chunk_render_cache).toMatchObject({misses:3,hits:0,rendered_frames:180,audio_hit:false});
     expect(first.render_fps).toBeGreaterThan(0);
     await cue("swap_theme",{tokens:{accent:"#769aff"}});
@@ -54,6 +150,8 @@ describe("v0.3 public range, cache and review path",()=>{
       expect(s.key===first.chunk_render_cache.segments[i].key).toBe(i!==1);
     }
     const third=await master("unchanged");
+    expect(third.renderer_setup_ms).toBe(0);
+    expect(third.software_ranges).toMatchObject({decoded:0,cached:0,streamed:0});
     expect(third.chunk_render_cache).toMatchObject({hits:3,misses:0,rendered_frames:0,audio_hit:true});
     expect(fs.readFileSync(third.path).equals(fs.readFileSync(second.path))).toBe(true);
     expect(fs.readdirSync(path.join(project,".cue","cache"),{recursive:true}).filter(f=>/\.(jpe?g|png)$/i.test(String(f)))).toEqual([]);
