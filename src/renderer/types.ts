@@ -85,6 +85,7 @@ export interface PlateScene {
 }
 
 export type BgScene =
+  | {kind:"room";u:Record<string,number|number[]>}
   | {kind:"studio";u:Record<string,number|number[]>}
   | { kind: "color"; color: [number, number, number, number] }
   | { kind: "clear" }

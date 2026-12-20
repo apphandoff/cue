@@ -3,25 +3,67 @@ import { GROUND } from "./material-shaders.js";
 
 export const STUDIO_FS:Record<string,string>={
   studioGround:GROUND,
+  cyclorama:HEAD+`
+uniform vec4 u_center,u_corner;
+uniform vec3 u_cam;
+uniform vec2 u_light;
+uniform float u_floor,u_falloff,u_pulse;
+void main(){
+  vec2 uv=(v_uv-.5)/u_cam.z+.5+u_cam.xy;
+  vec2 d=(uv-vec2(.5,.44)-.16*u_light)*vec2(1.,1.18);
+  float floorLight=smoothstep(u_floor-.19,u_floor+.14,uv.y);
+  float r=exp(-dot(d,d)*u_falloff*(4.+u_pulse*4.));
+  vec3 c=mix(srgb2lin(u_corner.rgb),srgb2lin(u_center.rgb),r);
+  c*=1.+.05*floorLight-.061*exp(-pow(abs(uv.y-u_floor+.12)*7.,2.));
+  o=vec4(c*(1.+u_pulse*(.09*r-.04)),1.);
+}`,
   worldLight:HEAD+`
-uniform vec2 u_origin,u_extent,u_light;
+uniform vec2 u_origin,u_extent,u_light,u_contact;
 uniform vec4 u_tint,u_accent;
 uniform float u_age,u_reflect,u_bloom;
 void main(){
   vec4 s=S(v_uv);
-  if(s.a<=.0001){o=s;return;}
-  vec2 p=(v_uv*u_res-u_origin)/max(u_extent,vec2(1.));
-  float inside=1.-smoothstep(.42,1.05,length(p-.5));
-  vec2 n=normalize(p-.5+vec2(.0001));
-  float directional=.5+.5*dot(n,normalize(u_light+vec2(.0001)));
-  float pulse=clamp(1.-abs(u_age),0.,1.);
-  vec3 base=unpm(s);
-  vec3 tint=srgb2lin(u_tint.rgb);
-  vec3 accent=srgb2lin(u_accent.rgb);
-  float lift=inside*(.035+.075*directional)*u_reflect;
-  base*=1.+tint*lift;
-  base+=accent*(pulse*u_bloom*.12*inside*directional);
-  o=vec4(base*s.a,s.a);
+  vec2 px=v_uv*u_res, extent=max(vec2(1.),u_extent);
+  vec2 v=px-u_origin,p=v/extent;
+  vec2 dir=normalize(u_light+vec2(.00001));
+  float ambient=clamp(.55+dot(p,dir)*.48,0.,1.);
+  if(u_reflect>0.){
+    float gain=u_reflect==1.?1.:u_reflect==2.?.7:.42;
+    s.rgb*=mix(vec3(1.),srgb2lin(u_tint.rgb)*(.9+ambient*.32),.32*gain);
+    float shadow=0.;
+    if(u_contact.y>=0.){
+      vec2 q=(px-u_contact)/u_res.x;
+      vec2 f=q/vec2(.173,.018);
+      vec2 castOffset=(q+dir*vec2(.086,.026))/vec2(.24,.046);
+      shadow=.37*exp(-dot(f,f))+.19*exp(-dot(castOffset,castOffset));
+    }else if(u_reflect<=2.){
+      for(int i=0;i<8;i++){
+        float t=PI*.25*float(i);
+        shadow+=S(v_uv+(dir*10.+vec2(cos(t),sin(t))*5.)/u_res).a*.025;
+      }
+    }
+    s.a+=shadow*(1.-s.a);
+  }
+  if(u_age<1.){
+    float life=1.-abs(u_age);
+    float k=max(0.,u_age);
+    float l=min(u_res.x,u_res.y);
+    vec2 q=abs(v)/l;
+    float span=(extent.x*.49/l+k*.19);
+    vec2 b=vec2(q.x-span,q.y);
+    float burst=exp(-length(b*vec2(18.,9.)))*.38;
+    for(int j=0;j<4;j++){
+      float f=float(j);
+      vec2 z=abs(b-vec2(f*.016,k*(.08+f*.058)+f*.01));
+      burst+=1.-smoothstep(.002,.004,max(z.x,z.y)-.003*(1.-k));
+    }
+    if(u_age<0.)burst=1.-smoothstep(.001,.003,max(q.x-.12*life,q.y-.001));
+    float a=clamp(burst*life*life*u_accent.a,0.,1.);
+    s.rgb+=srgb2lin(u_accent.rgb)*a*(1.-s.a+u_bloom);
+    s.a+=a*(1.-s.a);
+    s.rgb*=1.+life*life*.35*u_bloom;
+  }
+  o=s;
 }`,
   studioHalftone:HEAD+`
 uniform float u_pitch,u_angle,u_strength,u_line;

@@ -98,7 +98,8 @@ export class Film {
     this.on("cards_shapes_and_graphics",{id,x,y,width,height,graphic:{type,...data},...opts});
     return id;
   }
-  enter(item_id:string,move="slide",opts:Fields={}){
+  enter(item_id:string,move?:string,opts:Fields={}){
+    if(!move)return item_id;
     this.add("in_out_animations",{item_id,move,...opts});
     return item_id;
   }

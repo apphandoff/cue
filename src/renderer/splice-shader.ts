@@ -25,19 +25,34 @@ void main(){
   float p=u_progress,e=u_energy;
   vec2 xy=v_uv-.5;
   if(u_kind==1){
-    vec2 uv=v_uv-u_offset/u_res;
+    // Contract the aperture by exactly the travel plus shutter footprint.
+    // This keeps every tap inside the SAME shot, including diagonal throws.
+    vec2 halfTrail=abs(u_velocity)*u_blur*.325;
+    float zoom=1.+2.*max((abs(u_offset.x)+halfTrail.x)/u_res.x,(abs(u_offset.y)+halfTrail.y)/u_res.y);
+    vec2 uv=.5+(xy-u_offset/u_res)/zoom;
     int n=int(clamp(ceil(length(u_velocity)*u_blur*.5),1.,12.));
     vec4 sum=vec4(0.);
     for(int i=0;i<12;i++){
       if(i>=n)break;
       vec2 trail=u_velocity*((float(i)+.5)/float(n)-.5)*u_blur*.65/u_res;
-      sum+=side(clamp(uv+trail,vec2(0.),vec2(1.)));
+      sum+=side(uv+trail/zoom);
     }
     o=sum/float(n);
   }else if(u_kind==2){
     float glow=texture(u_light,v_uv).a;
     float coverage=clamp((b.a+glow*.65)*e*u_flash.a,0.,1.);
     o=vec4(flash*coverage,coverage)+a*(1.-coverage);
+  }else if(u_kind==3){
+    // The focal plane stays in focus. Only the receding field is defocused.
+    float coc=e*u_blur*min(u_res.x,u_res.y)*.023*smoothstep(.12,.6,length(xy));
+    o=current;
+    if(coc>.45){
+      for(int i=1;i<=12;i++){
+        float t=float(i)*2.399963;
+        o+=side(v_uv+coc*sqrt(float(i)/12.)*vec2(cos(t),sin(t))/u_res);
+      }
+      o/=13.;
+    }
   }else if(u_kind==4){
     vec4 sum=vec4(0.);
     for(int i=0;i<8;i++)sum+=push(v_uv,clamp(p+((float(i)+.5)/8.-.5)*u_blur*.6/max(1.,u_span),0.,1.));

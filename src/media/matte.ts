@@ -122,7 +122,7 @@ function subjectWindow(p:Float32Array,w:number,h:number){
 
 export class LocalPortrait implements MatteBackend {
   readonly name = "local";
-  readonly id = `${portraitModel}@${revision}:q8:detail1`;
+  readonly id = `${portraitModel}@${revision}:q8:aspect2`;
   private loaded?: ReturnType<typeof loadPortraitModel>;
 
   private async infer(rgb: Uint8Array, w: number, h: number,region?:{left:number;top:number;width:number;height:number}) {
@@ -133,7 +133,7 @@ export class LocalPortrait implements MatteBackend {
     // portrait subjects before segmentation, which was visible as shoulder
     // halos and drifting hands after the matte was composited back.
     const rw=region?.width??w,rh=region?.height??h;
-    const limit=region?768:1024;
+    const limit=512;
     const scale=Math.min(1,limit/Math.max(rw,rh));
     const rounded=(v:number)=>Math.max(32,Math.round(v*scale/32)*32);
     const width=rounded(rw),height=rounded(rh);
@@ -348,7 +348,7 @@ function spansFor(opts: MatteOptions, duration: number, item?: VideoItem): { spa
 }
 
 function workingSize(width: number, height: number) {
-  const scale = Math.min(1, 1024 / Math.max(width, height));
+  const scale = Math.min(1, 512 / Math.max(width, height));
   const round32 = (x: number) => 32 * Math.max(1, Math.round(x * scale / 32));
   return { w: round32(width), h: round32(height), scale };
 }

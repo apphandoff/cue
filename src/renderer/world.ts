@@ -1,8 +1,8 @@
 import { cameraAt, clamp, lerp, poseAt, shotOffsets, type CameraPose, type EvalCtx, type Pose } from "../math.js";
 import type { Project, Item, Shot } from "../schema.js";
-import type { Entity, Landmark, PathKey, World, Cause } from "../world.js";
+import type { Entity, Landmark, World, Cause } from "../world.js";
 import { animatePose, curve, differential, settle } from "./trajectory.js";
-import { localMatrix, project } from "./mat.js";
+import { localMatrix, project, type M4 } from "./mat.js";
 import { parseColor } from "../color.js";
 import type { FxScene } from "./types.js";
 
@@ -58,6 +58,14 @@ export class Timeline {
       if(quiet&&r.first>=quiet.start_ms&&r.item.plane!=="subject"&&gain[r.track.attention]>=.8)continue;
       out.push(r.item);
     }
+    // Stable ordering within a plane follows the declared stack, even if
+    // its members were added in a different order.
+    const positions=new Map(out.map((it,i)=>[it.id,i]));
+    for(const s of this.world.stacks){
+      const indices=s.items.map(id=>positions.get(id)).filter((n):n is number=>n!==undefined);
+      const cards=indices.map(i=>out[i]);
+      indices.sort((a,b)=>a-b).forEach((idx,i)=>out[idx]=cards[i]);
+    }
     return out;
   }
   local(it:Item,t:number,fallback:number){
@@ -80,7 +88,8 @@ export class Timeline {
     return {x:Math.tanh(x),y:Math.tanh(y),pulse:Math.tanh(pulse)};
   }
   camera(shot:Shot,t:number,T:number,ctx:EvalCtx={}){
-    const cam=cameraAt(shot,t,this.stage,ctx);
+    const hold=this.quiet(T);
+    const cam=cameraAt(shot,hold?Math.max(0,t+hold.start_ms-T):t,this.stage,ctx);
     if(!this.world)return cam;
     const quiet=this.quiet(T);
     const rest=quiet?.start_ms??T;
@@ -110,7 +119,7 @@ export class Timeline {
     return {pose:p,...differential(t=>{
       const a=this.absolute(id,t);
       return [a.x,a.y,a.z,a.scale_x,a.scale_y,a.rotation_deg];
-    },T)};
+    },T,T===this.roots.get(id)!.first?1:0)};
   }
   pose(it:Item,t:number,T:number,cam:CameraPose,ctx:EvalCtx):Pose{
     const {width:w,height:h}=this.stage;
@@ -185,7 +194,7 @@ export class Timeline {
     }
     return p;
   }
-  lighting(it:Item,p:Pose,T:number):FxScene|undefined{
+  lighting(it:Item,p:Pose,T:number,m:M4):FxScene|undefined{
     const e=this.roots.get(it.id)?.track;
     if(!e)return;
     const c=e.birth&&this.events.get(e.birth.cause);
@@ -193,9 +202,12 @@ export class Timeline {
     const active=age<1&&c&&T>=c.impact_ms-c.lead_ms&&!this.quiet(T);
     if(!active&&e.material==="emissive")return;
     const room=this.world?.room;
-    const at=this.landmark(it.id,"center",T,p);
+    const w=p.w??0,h=p.h??(it.type==="text"?it.size:0);
+    const at=project(m,w*.5,h*.5);
+    const foot=e.anchors?.receiving_plane;
+    const contact=foot&&typeof foot[0]==="number"?project(m,w*foot[0],h*Number(foot[1])):undefined;
     return {type:"worldLight",key:"world:"+it.id,p:{},u:{
-      origin:at,extent:[(p.w??0)*Math.abs(p.scale_x),(p.h??(it.type==="text"?it.size:0))*Math.abs(p.scale_y)],
+      origin:at,extent:[w*Math.abs(p.scale_x),h*Math.abs(p.scale_y)],contact:contact??[-1,-1],
       age:active?Math.max(-1,age):2,light:room?.light??[-.5,-.7],
       tint:parseColor(room?.temperature??"#fff3df"),reflect:[ "emissive","paper","matte","skin" ].indexOf(e.material),
       accent:parseColor(e.birth?.accent??"#00000000"),bloom:e.birth?.bloom??0,

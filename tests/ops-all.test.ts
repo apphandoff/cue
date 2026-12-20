@@ -318,6 +318,16 @@ describe("every op", () => {
     expect(project.shots.at(-1)?.items[1]).toMatchObject({id:item_id,plane:"subject",end_ms:2200});
     expect(project.splices?.at(-1)?.carry_velocity).toBe(true);
   });
+  it("declares a trajectory stack, a kinetic arrival and an unadorned span",async()=>{
+    await step([
+      {op:"cause",id:"tap",trigger:"gesture",impact_ms:520,mass:3},
+      {op:"entity",item_id:"folioBody",birth:{cause:"tap"},attention:"primary"},
+      {op:"trajectory_stack",items:["footage"],cause:"tap",from:[-.25,.4],via:[.5,.2],to:[.66,.5]},
+      {op:"quiet",start_ms:920,end_ms:1760},
+    ]);
+    expect(project.world!.tracks[0].birth?.cause).toBe("tap");
+    expect(project.world!.quiet[0].end_ms).toBe(1760);
+  });
   it("covered every registered op", () => {
     const missing = [...OPS.keys()].filter((n) => !used.has(n));
     expect(missing).toEqual([]);

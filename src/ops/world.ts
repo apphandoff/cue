@@ -11,7 +11,23 @@ defOp({
     for(const s of ctx.p.shots)ctx.modified.add(s.id);
   },
 });
-function change<T>(target:T[],v:T,match:(old:T)=>boolean){
-  const i=target.findIndex(match);
-  if(i<0)target.push(v);else target[i]=v;
+// A single binding per root and a single impulse per named event. Revisions
+// replace a declaration atomically, so retiming doesn't pile up old impulses.
+function declare<S extends z.ZodType>(name:string,doc:string,schema:S,apply:(w:z.infer<typeof worldSchema>,a:z.infer<S>)=>void){
+  defOp({name,group:"studio",doc,schema,run(ctx,a){
+    apply(ctx.p.world??=worldSchema.parse({}),a);
+    for(const s of ctx.p.shots)ctx.modified.add(s.id);
+  }});
 }
+function put<T>(list:T[],value:T,by:(old:T)=>boolean){
+  const i=list.findIndex(by);
+  if(i<0)list.push(value);else list[i]=value;
+}
+declare("cause","Time a named gesture, word, cut or impulse in global ms. Mass couples receivers to the room.",cause,
+  (w,a)=>put(w.causes,a,c=>c.id===a.id));
+declare("entity","Bind a root to the master clock, an attention role, landmark, surface, birth, path, carry or exit.",entity,
+  (w,a)=>put(w.tracks,a,e=>e.item_id===a.item_id));
+declare("quiet","Hold the camera and suppress automatic accents over live human action.",quiet,
+  (w,a)=>put(w.quiet,a,q=>q.start_ms===a.start_ms));
+declare("trajectory_stack","Route layers through a bend into a depth-ordered fan. Coordinates are fractions of the aperture.",stack,
+  (w,a)=>put(w.stacks,a,s=>s.items[0]===a.items[0]));

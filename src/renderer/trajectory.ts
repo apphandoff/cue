@@ -5,26 +5,43 @@ import { inv3, type M4 } from "./mat.js";
 
 import type { FxScene, KinState } from "./types.js";
 
-export interface CurveValue { at_ms:number; xy:[number,number]; scale:number; rotation:number; depth:number; tangent?:[number,number] }
-/** Stable cubic ease used by world tracks. The function is random-access and has zero terminal velocity. */
-export function settle(p:number){ const q=clamp(p,0,1); return q*q*(3-2*q); }
-export function curve(keys:readonly CurveValue[], t:number):CurveValue {
-  if(!keys.length) return {at_ms:t,xy:[0,0],scale:1,rotation:0,depth:0};
-  if(keys.length===1)return {...keys[0],xy:[...keys[0].xy] as [number,number]};
-  const a=[...keys].sort((x,y)=>x.at_ms-y.at_ms);
-  if(t<=a[0].at_ms)return {...a[0],xy:[...a[0].xy] as [number,number]};
-  const last=a[a.length-1]; if(t>=last.at_ms)return {...last,xy:[...last.xy] as [number,number]};
-  let i=1; while(i<a.length&&t>a[i].at_ms)i++;
-  const l=a[i-1],r=a[i],u=settle((t-l.at_ms)/Math.max(1,r.at_ms-l.at_ms));
-  return {at_ms:t,xy:[lerp(l.xy[0],r.xy[0],u),lerp(l.xy[1],r.xy[1],u)],scale:lerp(l.scale,r.scale,u),rotation:lerp(l.rotation,r.rotation,u),depth:lerp(l.depth,r.depth,u),tangent:r.tangent};
-}
-export function differential(fn:(t:number)=>number[], t:number, side=-1){
-  const dt=1, a=fn(t+side*dt), b=fn(t+(side>0?2:0)*dt);
-  const velocity=a.map((v,i)=>(v-b[i])/(side*dt)*1000);
-  return {velocity};
-}
+import type { PathKey } from "../world.js";
 
-
+// Normalize a damped response and subtract its residual end slope so it
+// actually rests. No implicit pop when a shot window closes mid-curve.
+export function settle(u:number){
+  const q=clamp(u,0,1),k=7.5;
+  return (1-(1+k*q)*Math.exp(-k*q)-k*k*Math.exp(-k)*q*q*(q-1))/(1-(1+k)*Math.exp(-k));
+}
+export function curve(keys:readonly PathKey[], t:number):PathKey {
+  const first=keys[0],last=keys[keys.length-1];
+  if(t<=first.at_ms)return first;
+  if(t>=last.at_ms)return last;
+  let j=1;
+  while(t>keys[j].at_ms)j++;
+  const a=keys[j-1],b=keys[j],dt=b.at_ms-a.at_ms,u=(t-a.at_ms)/dt;
+  // Centred derivatives use the actual sample spacing. Tangents are stage
+  // units/second, independent of output resolution and timeline frame rate.
+  const lane=(read:(key:PathKey)=>number,axis?:number)=>{
+    const velocity=(i:number)=>{
+      if(axis!==undefined&&keys[i].tangent)return keys[i].tangent![axis]/1000;
+      if(!i||i===keys.length-1)return 0;
+      const l=keys[i-1],r=keys[i+1],m=keys[i];
+      const left=(read(m)-read(l))/(m.at_ms-l.at_ms),right=(read(r)-read(m))/(r.at_ms-m.at_ms);
+      return left*right>0?2*left*right/(left+right):0;
+    };
+    return lerp(read(a),read(b),u*u*(3-2*u))+dt*u*(1-u)*((1-u)*velocity(j-1)-u*velocity(j));
+  };
+  return {at_ms:t,xy:[lane(k=>k.xy[0],0),lane(k=>k.xy[1],1)],
+    scale:Math.exp(lane(k=>Math.log(k.scale))),rotation:lane(k=>k.rotation),depth:lane(k=>k.depth)};
+}
+export function differential(fn:(t:number)=>number[], t:number,side:-1|0|1=0){
+  const h=.25,b=fn(t),a=fn(t+(side||-1)*h),c=fn(t+(side?2*side:1)*h);
+  const left=side?[]:fn(t-2*h),right=side?[]:fn(t+2*h);
+  const velocity=b.map((v,i)=>(side?side*(-3*v+4*a[i]-c[i]):(4*(c[i]-a[i])+left[i]-right[i])*.5)*500/h);
+  const acceleration=b.map((v,i)=>(side?v-2*a[i]+c[i]:a[i]-2*v+c[i])*1e6/(h*h));
+  return {velocity,acceleration};
+}
 
 export interface KineticLike {
   type?: string; fade?: boolean; blur_from?: number; blur_to?: number; slide_x?: number; slide_y?: number;

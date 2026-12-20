@@ -306,9 +306,10 @@ class ShotBuilder {
 
   /** screen-space corners of an item's local plane at time ts (for motion blur) */
   screenOf(it: Item, ts: number, withCam: boolean): Array<[number, number]> | null {
-    if (ts < it.start_ms || ts >= it.end_ms) return null;
+
     const cam=withCam?(this.sc.world?.camera(this.ref.shot,ts,this.tg+(ts-this.tc),this.ectx) ?? cameraAt(this.ref.shot,ts,{width:this.W,height:this.H,fps:this.fps},this.ectx)):this.cam;
     const lt=this.sc.world?.local(it,this.tg + (ts-this.tc),ts) ?? ts;
+    if (lt < it.start_ms || lt >= it.end_ms) return null;
     const pose = this.sc.world?.pose(it,lt,this.tg+(ts-this.tc),cam,this.ectx) ?? animatePose(poseAt(it, lt, this.ectx),it,lt,cam,this.ectx,this.W,this.H);
     const kin = this.itemKin(it, lt, 100, false);
     const lm = this.localMatrix(pose, pose.w ?? 0, pose.h ?? 0, kin);
@@ -394,7 +395,7 @@ class ShotBuilder {
     const step=boil?boil.hold_frames*1000/this.fps:1;
     const held=Math.floor((t-it.start_ms)/step+1e-6);
     if(boil)t=it.start_ms+held*step;
-    const pose = animatePose(poseAt(it, t, this.ectx),it,t,this.cam,this.ectx,this.W,this.H);
+    const pose = this.sc.world?.pose(it,t,this.tg,this.cam,this.ectx) ?? animatePose(poseAt(it, t, this.ectx),it,t,this.cam,this.ectx,this.W,this.H);
     if(boil){pose.x+=boil.jitter_px*(2*hash(held+boil.seed)-1);pose.y+=boil.jitter_px*(2*hash(held*13+boil.seed+7)-1);}
     const a = it as unknown as Record<string, unknown>;
     const size = typeof a.size === "number" ? (a.size as number) : Math.min(pose.w ?? 200, pose.h ?? 200);
@@ -445,7 +446,7 @@ class ShotBuilder {
       case "comp": this.compItem(it, pose, t, vis, rt); break;
     }
     if (it.type !== "box" && it.type !== "group" && it.type !== "adjustment") this.spectrum(it, pose, t, vis);
-    rt.gpu = this.gpuOf(it, t, rt);
+    rt.gpu = this.gpuOf(it, t, rt, pose);
     if (this.matteSources.has(it.id)) rt.matteSource = true;
     if (this.maskSources.has(it.id)) rt.maskSource = true;
     return rt;
@@ -1369,13 +1370,12 @@ class ShotBuilder {
   }
 
   // ─────────── GPU classification ───────────
-  gpuOf(it: Item, t: number, rt: RT): PlateFx | null {
+  gpuOf(it: Item, t: number, rt: RT, pose:Pose): PlateFx | null {
     const lf = it.layer_fx ?? {};
     const fx: FxScene[] = this.effects(it, it.effects, t, (p) => this.lane(it, p, t));
     fx.push(...studioFx(it,t-it.start_ms,this.ref.shot.id));
     if (this.sc.world) {
-      const worldPose = this.sc.world.pose(it, t, this.tg, this.cam, this.ectx);
-      const light = this.sc.world.lighting(it, worldPose, this.tg);
+      const light = this.sc.world.lighting(it, pose, this.tg,rt.pinned?rt.m:M.mul(this.camM,rt.m));
       if (light) fx.push(light);
     }
     if(!this.sc.layoutOnly&&(it.type==="video"||it.type==="image")&&it.cutout){
@@ -1417,7 +1417,8 @@ class ShotBuilder {
     if (it.type === "adjustment") pf.adjust = true;
     if (lf.trails) {
       const tl = lf.trails;
-      const p0 = poseAt(it, t, this.ectx), p1 = poseAt(it, Math.max(0, t - 1000 / this.fps), this.ectx);
+      const a=this.screenOf(it,this.tc,true),prev=this.screenOf(it,Math.max(0,this.tc-1000/this.fps),true);
+      const p0={x:a?.[0][0]??0,y:a?.[0][1]??0},p1={x:prev?.[0][0]??p0.x,y:prev?.[0][1]??p0.y};
       pf.trails = { mode: tl.mode, decay: tl.decay ?? 0.85, samples: tl.samples ?? 8, length: g("trails_length"), dx: p0.x - p1.x, dy: p0.y - p1.y };
     }
     for (const f of fx) if (!f.u && EFFECTS[f.type]) f.u = fxUniforms(f.type, f.p, this.sc.project.custom_effects);
@@ -1562,12 +1563,13 @@ class PlateAsm {
         if (cur) {
           let start=b.tc-0.5*shutter*frame, end=b.tc+0.5*shutter*frame;
           if(mb.cut_aware_shutter) {
-            start=Math.max(start,root.it.start_ms,0);
-            end=Math.min(end,root.it.end_ms-.001,b.ref.shot.duration_ms-.001);
+            const delta=b.tc-root.t;
+            start=Math.max(start,root.it.start_ms+delta,0);
+            end=Math.min(end,root.it.end_ms+delta-.001,b.ref.shot.duration_ms-.001);
             const clip=(v:number)=>{if(v<=b.tc)start=Math.max(start,v);else end=Math.min(end,v-.001);};
             for(const cut of b.ref.shot.camera.cuts)clip(editEdge(cut.at_ms));
             if(root.it.type==="video"&&root.it.pieces.length>1)
-              for(const l of pieceLayout(root.it))if(!l.piece.ramp)clip(editEdge(root.it.start_ms+l.start));
+              for(const l of pieceLayout(root.it))if(!l.piece.ramp)clip(editEdge(root.it.start_ms+l.start)+delta);
           }
           if(end<=start)return;
           let samples=n;
@@ -1679,7 +1681,7 @@ function buildShot(sc: SceneCtx, fonts: Fonts, shot: Shot, t: number, tg: number
     jitter.x+=boil.jitter_px*(2*hash(k+boil.seed)-1);
     jitter.y+=boil.jitter_px*(2*hash(k*3.3+boil.seed+7)-1);
   }
-  const b = new ShotBuilder(sc, fonts, { shot, comp: null }, t, tc, tg, shotStart, p.stage);
+  const b = tmp; b.tc=tc;
   b.setupCamera(jitter);
   const post = b.effects(shot, shot.effects, tc, (prop) => shotLaneAt(shot, prop, tc, b.ectx)).filter((e) => e.type !== "stopMotion");
   for(const f of studioFx(shot,tc,shot.id)){
@@ -1689,6 +1691,7 @@ function buildShot(sc: SceneCtx, fonts: Fonts, shot: Shot, t: number, tg: number
   const dof = post.find((e) => e.type === "depthOfField");
   const mb = post.find((e) => e.type === "motionBlur");
   if (dof) b.fxDof = dof.p;
+  if (sc.world) b.fxMb={camera:true,shutter_angle:162,adaptive_samples:true,cut_aware_shutter:true};
   if (mb) b.fxMb = { shutter_angle: 180, samples: 12, camera: true, ...mb.p };
   const shutter=shot.camera.optics?.camera_motion_blur;
   if(shutter && shutter.shutter_angle>0)b.fxMb={camera:true,...shutter};
@@ -1712,8 +1715,14 @@ function buildShot(sc: SceneCtx, fonts: Fonts, shot: Shot, t: number, tg: number
   // deliberately authored shot backgrounds, including procedural grounds.
   const { bg, post: bgPost } = buildBg(b, sc.alpha && !shot.background ? {...shot,background:{mode:"clear"}} : shot, p, sc.media);
   const cam = b.cam;
+  const room=sc.world?.world?.room;
+  const cyclorama=room?.cyclorama;
+  const light=room&&cyclorama?{kind:"room" as const,u:{
+    center:parseColor(cyclorama[0]),corner:parseColor(cyclorama[1]),floor:room.floor,
+    light:room.light,falloff:room.falloff,pulse:sc.world!.impulse(tg).pulse,cam:[cam.x/b.W,cam.y/b.H,cam.zoom],
+  }}:undefined;
   return {
-    key: shot.id, t, tc, tg, bg, dither:findSurface(shot,"anti_banding_dither")?.strength, ...(bgPost ? { bgPost } : {}),
+    key: shot.id, t, tc, tg, bg:light??bg, dither:findSurface(shot,"anti_banding_dither")?.strength, ...(bgPost ? { bgPost } : {}),
     persp: cam.perspective, camCss: b.camCss,
     cam: { x: cam.x, y: cam.y, zoom: cam.zoom, roll: cam.roll_deg, distance: cam.distance, persp: cam.perspective, whoosh: cam.whoosh, fov: cam.fov_deg },
     plates: asm.plates, post: post.filter((e) => e.type !== "depthOfField" && e.type !== "motionBlur"),

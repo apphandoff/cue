@@ -1,7 +1,8 @@
 import { spliceTypes, walkItems, type Item, type Project, type Splice, type Shot, type Easing } from "../schema.js";
-import { type ActiveShot, firstFrameAt, shotOffsets, cameraAt, clamp, ease, poseAt } from "../math.js";
+import { type ActiveShot, firstFrameAt, shotOffsets, clamp, ease } from "../math.js";
 import { parseColor } from "../color.js";
-import { animatePose } from "./trajectory.js";
+import { timeline } from "./world.js";
+import { differential } from "./trajectory.js";
 import { viewMatrix } from "../optics.js";
 import { project } from "./mat.js";
 import type { SpliceScene } from "./types.js";
@@ -38,18 +39,24 @@ export function splicePoints(p:Project) {
   });
 }
 
-// Track a subject/layer center as well as the camera. All derivatives are
-// expressed in output pixels/frame and sampled strictly on one side of a cut.
-function position(p:Project,s:Shot,t:number,track:Splice["target_track"]) {
-  const {width:w,height:h}=p.stage;
-  const ctx={presets:p.easing_presets};
-  const cam=cameraAt(s,t,p.stage,ctx);
-  const it=s.items.find(it=>!it.hidden&&it.start_ms<=t&&it.end_ms>t&&(it.type==="video"||it.type==="image")&&
-    (track==="all"||(track==="foreground")===["subject","front","hud"].includes(it.plane??"bg")));
-  const pose=it&&animatePose(poseAt(it,t,ctx),it,t,cam,ctx,w,h);
-  const x=pose?pose.x+(pose.w??w)*.5:w*.5,y=pose?pose.y+(pose.h??h)*.5:h*.5;
-  if(it?.pinned||it?.layer_depth_z===0)return [x,y];
-  return project(viewMatrix(cam,w,h),x,y,pose?.z??0);
+// Sample an authored subject first, then the requested media plane. A
+// one-sided derivative never crosses the edit or borrows another shot's time.
+function screenVelocity(p:Project,shot:Shot,offset:number,t:number,track:Splice["target_track"],side:-1|1) {
+  const {width:w,height:h,fps}=p.stage,world=timeline(p);
+  const T=t+offset,ctx={presets:p.easing_presets};
+  const active=world.window(shot,T).filter(it=>{
+    const local=world.local(it,T,t);
+    return !it.hidden&&it.start_ms<=local&&it.end_ms>local&&(it.type==="video"||it.type==="image")&&
+      (track==="all"||(track==="foreground")===["subject","front","hud"].includes(it.plane??"bg"));
+  });
+  const it=active.find(i=>i.plane==="subject")??active[0];
+  return differential(time=>{
+    const cam=world.camera(shot,time-offset,time,ctx);
+    const pose=it&&world.pose(it,world.local(it,time,time-offset),time,cam,ctx);
+    const [x,y]=it&&pose?world.landmark(it.id,"center",time,pose):[w*.5,h*.5];
+    if(it?.pinned||it?.layer_depth_z===0)return [x,y];
+    return project(viewMatrix(cam,w,h),x,y,pose?.z??0);
+  },T,side).velocity.map(v=>v/fps);
 }
 
 export function activeSplice(p:Project,T:number):{layers:ActiveShot[];splice:SpliceScene}|undefined{
@@ -78,13 +85,11 @@ export function activeSplice(p:Project,T:number):{layers:ActiveShot[];splice:Spl
     let energy=after?1-q(inCurve,k,post):q(outCurve,k+pre,pre);
     if(kind==="whip_throw"){
       const length=.44*(Math.abs(dir[0])*w+Math.abs(dir[1])*h);
-      const p0=position(p,layers[0].shot,Math.max(0,edge-offsets[a].start_ms-2*dt),s.target_track);
-      const p1=position(p,layers[0].shot,Math.max(0,edge-offsets[a].start_ms-dt),s.target_track);
-      const p2=position(p,layers[1].shot,edge-offsets[b].start_ms,s.target_track);
-      const p3=position(p,layers[1].shot,edge-offsets[b].start_ms+dt,s.target_track);
+      const out=screenVelocity(p,layers[0].shot,offsets[a].start_ms,Math.max(0,edge-offsets[a].start_ms-.001),s.target_track,-1);
+      const inc=screenVelocity(p,layers[1].shot,offsets[b].start_ms,edge-offsets[b].start_ms,s.target_track,1);
       const approach=(j:number)=>q(outCurve,pre+j,pre);
       const release=(j:number)=>1-q(inCurve,j,post);
-      const carry=dir.map((v,i)=>v*length*(approach(-1)-approach(-2))+(p1[i]-p0[i])-(p3[i]-p2[i]));
+      const carry=dir.map((v,i)=>v*length*(approach(-1)-approach(-2))+out[i]-inc[i]);
       const initial=dir.map((v,i)=>s.carry_velocity&&pre>=2&&post&&Math.abs(1-release(1))>1e-6?carry[i]/(1-release(1)):v*length);
       const translate=(j:number)=>dir.map((v,i)=>j<0?v*length*approach(j):-initial[i]*release(j));
       shift=translate(k);

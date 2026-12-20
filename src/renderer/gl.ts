@@ -752,7 +752,9 @@ export class Compositor {
   // ─────────── shots ───────────
   private background(acc: Tex, s: ShotScene, bgEl: HTMLElement | null, alpha: boolean): void {
     const b = s.bg;
-    if(b.kind==="studio"){this.clear(acc);this.paintGround(b.u,acc);}
+    if(b.kind==="room")this.run("cyclorama",STUDIO_FS.cyclorama,acc,
+      Object.fromEntries(Object.entries(b.u).map(([k,v])=>["u_"+k,v])),{});
+    else if(b.kind==="studio"){this.clear(acc);this.paintGround(b.u,acc);}
     else if (b.kind === "color") this.clear(acc,[s2l(b.color[0])*b.color[3],s2l(b.color[1])*b.color[3],s2l(b.color[2])*b.color[3],b.color[3]]);
     else if (b.kind === "clear") this.clear(acc, alpha ? [0, 0, 0, 0] : [0, 0, 0, 1]);
     else if (b.kind === "noise") this.run("core.noise", CORE.noise, acc, { u_color: [s2l(b.color[0]), s2l(b.color[1]), s2l(b.color[2]), b.color[3]], u_intensity: b.intensity, u_seed: b.seed, u_time: b.time }, {});
@@ -903,8 +905,7 @@ export class Compositor {
       const one=scene.shots.length===1;
       const a=one&&after?null:renderPart(0,track);
       const b=one&&!after?null:renderPart(1,kind==="silhouette_flash"?"subject":track);
-      if(kind==="rack_focus_cut")frame=this.blur((a??b)!,Number(u.energy)*Number(u.blur)*12);
-      else {
+      {
         const light=kind==="silhouette_flash"&&b?this.blur(b,Number(u.glow)*.5):null;
         frame=this.tex();
         this.run("studio.splice",SPLICE,frame,Object.fromEntries(Object.entries(u).map(([k,v])=>["u_"+k,v])),
@@ -924,7 +925,9 @@ export class Compositor {
       let sa = this.renderShot(s, els, bgEls.get(s.key) ?? null, scene.alpha, frameMs, bounds);
       if (!s.tr && scene.shots.length === 1) { frame = sa; break; }
       const tr = s.tr ?? { opacity: 1, tx: 0, ty: 0, scale: 1, blur: 0 };
-      if (tr.blur > 0.3) { const b = this.blur(sa, tr.blur); this.rel(sa); sa = b; }
+      if (tr.blur > 0.3) { const b=this.tex();
+        this.run("studioRadial",STUDIO_FS.studioRadial,b,{u_center:[.5,.5],u_spin:0,u_radius:tr.blur},{u_src:sa});
+        this.rel(sa);sa=b; }
       if (tr.dirBlur && tr.dirBlur > 0.5) { const o = this.tex(); this.run("core.dirblur", CORE.dirblur, o, { u_dir: [1, 0], u_len: tr.dirBlur * 2, u_n: 48 }, { u_src: sa }); this.rel(sa); sa = o; }
       const placed = this.tex();
       this.run("core.shotout", CORE.shotout, placed, { u_tr: [tr.tx, tr.ty, tr.scale, tr.opacity], u_clip: tr.clip ? [tr.clip[0], tr.clip[1], tr.clip[2], tr.clip[3]] : [0, 0, this.W, this.H], u_hasclip: tr.clip ? 1 : 0 }, { u_src: sa });
