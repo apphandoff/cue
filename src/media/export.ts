@@ -137,10 +137,10 @@ async function encodePipe(st:Stage,url:string,count:number,spec:CodecSpec,qualit
   }
 }
 
-export interface VerifyResult { integrity?:Awaited<ReturnType<typeof colorTagAndPtsCheck>>; ok: boolean; width: number; height: number; fps: number; duration_ms: number; frames: number; video_codec: string; pix_fmt: string; audio_codec: string | null; audio_sample_rate: number | null; audio_channels: number | null; loudness?: { lufs: number; true_peak_db: number; lra: number }; errors: string[] }
+export interface VerifyResult { decoded_frames:number; integrity?:Awaited<ReturnType<typeof colorTagAndPtsCheck>>; ok: boolean; width: number; height: number; fps: number; duration_ms: number; frames: number; video_codec: string; pix_fmt: string; audio_codec: string | null; audio_sample_rate: number | null; audio_channels: number | null; loudness?: { lufs: number; true_peak_db: number; lra: number }; errors: string[] }
 
 export async function verifyVideo(file: string, expect: { width: number; height: number; fps: number; duration_ms: number; needs_audio: boolean; vcodec?: string; acodec?: string; pix?: string; lufs?: number;peak?:number }): Promise<VerifyResult> {
-  const j=await packetReport(file);
+  const [j,meter]=await Promise.all([packetReport(file,true),expect.needs_audio&&expect.lufs!==undefined?measureLoudness(file):undefined]);
   const v = j.streams.find((s) => s.codec_type === "video");
   const a = j.streams.find((s) => s.codec_type === "audio");
   const errors: string[] = [];
@@ -148,9 +148,10 @@ export async function verifyVideo(file: string, expect: { width: number; height:
   const [n, d] = String(v?.r_frame_rate ?? "0/1").split("/").map(Number);
   const fps = d ? n / d : 0;
   const frames = j.packets.filter(p=>p.stream_index===v?.index).length;
+  if (v&&Number(v.nb_read_frames)!==frames) errors.push("decoded "+v.nb_read_frames+" frames for "+frames+" access units");
   const vdur = frames && fps ? (frames / fps) * 1000 : Number(v?.duration ?? j.format.duration ?? 0) * 1000;
   const res = {
-    width: Number(v?.width ?? 0), height: Number(v?.height ?? 0), fps, frames, duration_ms: Math.round(vdur), pix_fmt: String(v?.pix_fmt ?? ""),
+    decoded_frames:Number(v?.nb_read_frames??0),width: Number(v?.width ?? 0), height: Number(v?.height ?? 0), fps, frames, duration_ms: Math.round(vdur), pix_fmt: String(v?.pix_fmt ?? ""),
     video_codec: String(v?.codec_name ?? ""), audio_codec: a ? String(a.codec_name) : null,
     audio_sample_rate: a ? Number(a.sample_rate) : null, audio_channels: a ? Number(a.channels) : null,
   };
@@ -170,7 +171,7 @@ export async function verifyVideo(file: string, expect: { width: number; height:
   }
   let loudness: VerifyResult["loudness"];
   if (a && expect.lufs !== undefined) {
-    loudness = await measureLoudness(file);
+    loudness = meter??await measureLoudness(file);
     if (!Number.isFinite(loudness.lufs)||Math.abs(loudness.lufs - expect.lufs) > 1) errors.push(`integrated loudness ${loudness.lufs} LUFS not within ±1 of ${expect.lufs}`);
     if (!Number.isFinite(loudness.true_peak_db)||loudness.true_peak_db > (expect.peak??-1)) errors.push(`true peak ${loudness.true_peak_db} dBTP above ${expect.peak??-1}`);
   }

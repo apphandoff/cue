@@ -193,10 +193,10 @@ export class Stage {
     await this.page.evaluate((a) => (window as unknown as { __cuePush: (k: number) => void }).__cuePush(a ? 64 : 48), alpha);
     return got;
   }
-  // A segment contains at most two seconds of compressed access units.
-  // Write only after the encoder and transport agree on the whole segment.
-  private encFile = "";
-  private encStream: fs.WriteStream | null = null;
+  // The socket callback consumes one complete encoded access unit. A local
+  // file descriptor imposes backpressure without an unbounded write queue.
+  private descriptor?: number;
+  private sinkError?:Error;
   private encReceived = 0;
   private encWait: (() => void) | null = null;
   private encWant = -1;
@@ -204,13 +204,19 @@ export class Stage {
   async encStart(cfg: EncoderSettings, file: string): Promise<boolean> {
     const ok = await this.page.evaluate((c) => (window as unknown as { __cueEncStart: (x: unknown) => Promise<boolean> }).__cueEncStart(c), cfg);
     if(ok){
-      this.encFile=file;
+      this.sinkError=undefined;
       this.encReceived=0;
       this.encWant=-1;
-      this.encStream=fs.createWriteStream(file);
+      this.descriptor=fs.openSync(file,"w");
       this.onSink=b=>{
         this.encReceived++;
-        this.encStream?.write(b);
+        if(!this.sinkError)try{
+          for(let n=0;n<b.length;){
+            const count=fs.writeSync(this.descriptor!,b,n,b.length-n);
+            if(!count)throw Error("short encoder file write");
+            n+=count;
+          }
+        }catch(e){this.sinkError=e as Error;}
         if(this.encReceived===this.encWant)this.encWait?.();
       };
     }
@@ -228,15 +234,14 @@ export class Stage {
         this.encWait=()=>{clearTimeout(timeout);resolve();};
       });
       if(this.encReceived!==n)throw new Error("unexpected number of encoder output packets");
-      const stream=this.encStream;
-      this.encStream=null;
-      if(stream)await new Promise<void>((resolve,reject)=>{stream.once("error",reject);stream.end(()=>resolve());});
+      if(this.sinkError)throw this.sinkError;
       return n;
     }finally{
       this.encReceived=0;
       this.onSink=this.rawSink;
       this.encWait=null;
-      this.encStream=null;
+      if(this.descriptor!==undefined)fs.closeSync(this.descriptor);
+      this.descriptor=undefined;
     }
   }
   async prepare(effects:string[],out:{width:number;height:number},encoder?:EncoderSettings){

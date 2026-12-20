@@ -1,3 +1,4 @@
+import { hevcSets } from "./hevc.js";
 import fs from "node:fs";
 import {run} from "./ffprobe.js";
 import {packetFields,visualEntry,readAt,type PacketReport,type Packet} from "./iso.js";
@@ -93,8 +94,9 @@ function bitstreamSps(fd:number,avcc:Buffer,packets:Packet[]){
   }
   return out;
 }
-export async function packetReport(file:string):Promise<PacketReport>{
-  const result=await run("ffprobe",["-v","error","-show_packets","-show_streams","-show_format","-show_entries",packetFields+":stream:format","-of","json",file]);
+export async function packetReport(file:string,decode=false):Promise<PacketReport>{
+  const result=await run("ffprobe",["-v","error",...(decode?["-err_detect","explode","-count_frames"]:[]),"-show_packets","-show_streams","-show_format","-show_entries",packetFields+":stream:format","-of","json",file]);
+  if(decode&&result.stderr.trim())throw Error("stream decode failed: "+result.stderr.slice(-400));
   return JSON.parse(result.stdout.toString());
 }
 const is709=(c:ColorTag)=>c.primaries===1&&c.transfer===1&&c.matrix===1&&!c.full_range;
@@ -111,6 +113,18 @@ export async function colorTagAndPtsCheck(file:string,report?:PacketReport){
   if(v&&!["h264","hevc"].includes(v.codec_name))errors.push("expected an H.264 or HEVC MP4");
   if(v&&(v.color_primaries!=="bt709"||v.color_transfer!=="bt709"||v.color_space!=="bt709"||v.color_range!=="tv"))errors.push("ffprobe does not report limited-range BT.709");
   const video=packets.filter(p=>p.stream_index===v?.index);
+  let maxDrift=0;
+  if(v){
+    const [num,den]=String(v.time_base).split("/").map(Number);
+    const [rate,div]=String(v.r_frame_rate).split("/").map(Number);
+    const ticks=den*div/(num*rate);
+    if(!Number.isFinite(ticks)||ticks<=0)errors.push("invalid video clock");
+    else for(const [i,p] of video.entries()){
+      maxDrift=Math.max(maxDrift,Math.abs(p.pts-i*ticks),Math.abs(p.dts-i*ticks));
+      if(i&&p.duration!==undefined&&Math.abs(p.duration-ticks)>1)errors.push("video duration drift at "+i);
+    }
+    if(maxDrift>.500001)errors.push("video timestamp drift of "+maxDrift+" ticks");
+  }
   let container:ColorTag|undefined,kind:string|undefined,vui:ColorTag[]=[];
   const fd=fs.openSync(file,"r");
   try{
@@ -119,22 +133,18 @@ export async function colorTagAndPtsCheck(file:string,report?:PacketReport){
       vui=bitstreamSps(fd,description,video);
       if(vui.some(c=>!is709(c)))errors.push("H.264 SPS VUI is not limited-range BT.709");
     }else if(v?.codec_name==="hevc"){
-      // FFmpeg exposes the decoded HEVC SPS VUI fields on the stream. Keep
-      // them in the same report shape as the independently parsed AVC path so
-      // container nclx and bitstream colour policy are checked identically.
-      const parsed={primaries:Number(v.color_primaries=== "bt709" ? 1 : 0),transfer:Number(v.color_transfer=== "bt709" ? 1 : 0),matrix:Number(v.color_space=== "bt709" ? 1 : 0),full_range:String(v.color_range)!=="tv"};
-      vui=[parsed];
-      if(!is709(parsed))errors.push("HEVC SPS VUI is not limited-range BT.709");
+      vui=hevcSets(fd,description,video);
+      if(vui.some(c=>!is709(c)))errors.push("HEVC SPS VUI is not limited-range BT.709");
     }
     kind=colr?.toString("ascii",0,4);
     if(!colr||kind!=="nclx"||colr.length<11)errors.push("missing colr/nclx in video sample entry");
     else{
       container={primaries:colr.readUInt16BE(4),transfer:colr.readUInt16BE(6),matrix:colr.readUInt16BE(8),full_range:!!(colr[10]&128)};
       if(!is709(container))errors.push("container colr/nclx is not limited-range BT.709");
-      if(vui.some(c=>JSON.stringify(c)!==JSON.stringify(container)))errors.push("container vs H.264 VUI mismatch");
+      if(vui.some(c=>JSON.stringify(c)!==JSON.stringify(container)))errors.push(v?.codec_name==="hevc"?"container vs HEVC VUI mismatch":"container vs H.264 VUI mismatch");
     }
   }catch(e){errors.push((e as Error).message);}
   finally{fs.closeSync(fd);}
   return {ok:!errors.length,codec:v?.codec_name,kind,container,vui:vui[0],sps_count:vui.length,
-    keyframes:video.filter(p=>p.flags.includes("K")).length,order,errors};
+    max_drift_ticks:maxDrift,keyframes:video.filter(p=>p.flags.includes("K")).length,order,errors};
 }
