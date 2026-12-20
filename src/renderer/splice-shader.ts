@@ -5,13 +5,12 @@ uniform float u_energy,u_progress,u_blur,u_after,u_glow,u_seed,u_span;
 uniform int u_kind,u_window,u_dip,u_perceptual;
 uniform vec4 u_flash;
 uniform vec2 u_dir,u_offset,u_velocity;
-vec2 mirrorCoord(vec2 uv){return 1.-abs(mod(uv,2.)-1.);}
 vec4 side(vec2 uv){return u_after>.5?texture(u_inc,uv):S(uv);}
 vec4 push(vec2 uv,float progress){
   vec2 offset=u_dir*progress/max(abs(u_dir.x),abs(u_dir.y));
   vec2 a=uv-offset,b=uv-offset+u_dir/max(abs(u_dir.x),abs(u_dir.y));
   float inA=step(0.,min(a.x,a.y))*step(max(a.x,a.y),1.);
-  return mix(texture(u_inc,mirrorCoord(b)),S(a),inA);
+  return mix(texture(u_inc,clamp(b,vec2(0.),vec2(1.))),S(a),inA);
 }
 vec4 dissolve(vec4 a,vec4 b,float p){
   vec4 result=mix(a,b,p);
@@ -32,7 +31,7 @@ void main(){
     for(int i=0;i<12;i++){
       if(i>=n)break;
       vec2 trail=u_velocity*((float(i)+.5)/float(n)-.5)*u_blur*.65/u_res;
-      sum+=side(mirrorCoord(uv+trail));
+      sum+=side(clamp(uv+trail,vec2(0.),vec2(1.)));
     }
     o=sum/float(n);
   }else if(u_kind==2){

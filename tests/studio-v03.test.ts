@@ -5,7 +5,7 @@ import {ProjectSchema,SpliceSchema,StudioMotionSchema,RevealSchema,spliceTypes,w
 import {activeAt, cameraAt, ease, videoSourceAt, monotoneCubic} from "../src/math.js";
 import {cutFrames} from "../src/renderer/review.js";
 import {viewMatrix,moves,revealShapes} from "../src/optics.js";
-import {motion,revealFx,motionFx,pathProgress} from "../src/renderer/moves.js";
+import {motion,revealFx,motionFx,pathProgress} from "../src/renderer/trajectory.js";
 import {activeSplice,spliceFrames} from "../src/renderer/splice.js";
 import {ident,inv3} from "../src/renderer/mat.js";
 import {mediaClock} from "../src/renderer/isolate.js";

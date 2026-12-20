@@ -129,9 +129,14 @@ export class LocalPortrait implements MatteBackend {
     const { model, Tensor } = await (this.loaded ??= loadPortraitModel());
     // Give thin limbs enough support along the short axis. Return to the original
     // aspect ratio before edge refinement, temporal filtering and pixel-space choke.
-    const short = Math.round(Math.max(w, h) * 0.75 / 32) * 32;
+    // Preserve the source aspect ratio. The previous square resize stretched
+    // portrait subjects before segmentation, which was visible as shoulder
+    // halos and drifting hands after the matte was composited back.
     const rw=region?.width??w,rh=region?.height??h;
-    const width=region?(rw>=rh?512:352):Math.max(short,w),height=region?(rw>=rh?352:512):Math.max(short,h);
+    const limit=region?768:1024;
+    const scale=Math.min(1,limit/Math.max(rw,rh));
+    const rounded=(v:number)=>Math.max(32,Math.round(v*scale/32)*32);
+    const width=rounded(rw),height=rounded(rh);
     const image=sharp(rgb,{raw:{width:w,height:h,channels:3}});
     if(region)image.extract(region);
     const input = !region&&width===w&&height===h?rgb:await image.resize(width,height,{fit:"fill"}).raw().toBuffer();
@@ -343,7 +348,7 @@ function spansFor(opts: MatteOptions, duration: number, item?: VideoItem): { spa
 }
 
 function workingSize(width: number, height: number) {
-  const scale = Math.min(1, 512 / Math.max(width, height));
+  const scale = Math.min(1, 1024 / Math.max(width, height));
   const round32 = (x: number) => 32 * Math.max(1, Math.round(x * scale / 32));
   return { w: round32(width), h: round32(height), scale };
 }

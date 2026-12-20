@@ -118,6 +118,13 @@ export async function colorTagAndPtsCheck(file:string,report?:PacketReport){
     if(v?.codec_name==="h264"){
       vui=bitstreamSps(fd,description,video);
       if(vui.some(c=>!is709(c)))errors.push("H.264 SPS VUI is not limited-range BT.709");
+    }else if(v?.codec_name==="hevc"){
+      // FFmpeg exposes the decoded HEVC SPS VUI fields on the stream. Keep
+      // them in the same report shape as the independently parsed AVC path so
+      // container nclx and bitstream colour policy are checked identically.
+      const parsed={primaries:Number(v.color_primaries=== "bt709" ? 1 : 0),transfer:Number(v.color_transfer=== "bt709" ? 1 : 0),matrix:Number(v.color_space=== "bt709" ? 1 : 0),full_range:String(v.color_range)!=="tv"};
+      vui=[parsed];
+      if(!is709(parsed))errors.push("HEVC SPS VUI is not limited-range BT.709");
     }
     kind=colr?.toString("ascii",0,4);
     if(!colr||kind!=="nclx"||colr.length<11)errors.push("missing colr/nclx in video sample entry");

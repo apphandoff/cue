@@ -291,6 +291,7 @@ describe("every op", () => {
       { op:"add_shot",id:"folioShot",duration_ms:2000 },
       { op:"apply_macro",name:"folio",dials:{copy:"Chapter"} },
       { op:"set_anchor",target_id:"folioBody",anchor:{start:"folioShot.start + 3f",end:"folioShot.end - 3f"} },
+      { op:"world",causes:[{id:"intro",trigger:"time",impact_ms:300,lead_ms:80,settle_ms:210,tail_ms:240,mass:1,direction:[0,1],origin:[.5,.5]}],tracks:[{item_id:"folioBody",attention:"primary",path:[{at_ms:0,xy:[.5,.5],scale:1,rotation:0,depth:0}]}] },
     ]);
     expect(project.shots.at(-1)!.items[0]).toMatchObject({start_ms:100,end_ms:1900,color:"$ink"});
   });

@@ -866,11 +866,13 @@ export const SpliceSchema=z.strictObject({
   blend_space:z.enum(["oklab","linear"]).default("oklab"),
 });
 export type Splice=z.infer<typeof SpliceSchema>;
+import { worldSchema } from "./world.js";
 export const ProjectSchema = z.strictObject({
   version: z.enum(["0.2", "0.3"]),
   tokens: tokenSchema.default(() => ({ ...defaults })),
   macros: z.array(macroSchema).optional(),
   anchors: z.array(linkSchema).optional(),
+  world:worldSchema.optional(),
   splices:z.array(SpliceSchema).optional(),
   space: spaceSchema.optional(),
   stage: StageSchema,

@@ -196,7 +196,8 @@ export class Stage {
   // A segment contains at most two seconds of compressed access units.
   // Write only after the encoder and transport agree on the whole segment.
   private encFile = "";
-  private units: Buffer[] = [];
+  private encStream: fs.WriteStream | null = null;
+  private encReceived = 0;
   private encWait: (() => void) | null = null;
   private encWant = -1;
   /** start in-page WebCodecs encoding to an Annex-B elementary stream file; false if the GPU encoder is unavailable */
@@ -204,10 +205,13 @@ export class Stage {
     const ok = await this.page.evaluate((c) => (window as unknown as { __cueEncStart: (x: unknown) => Promise<boolean> }).__cueEncStart(c), cfg);
     if(ok){
       this.encFile=file;
+      this.encReceived=0;
       this.encWant=-1;
+      this.encStream=fs.createWriteStream(file);
       this.onSink=b=>{
-        this.units.push(b);
-        if(this.units.length===this.encWant)this.encWait?.();
+        this.encReceived++;
+        this.encStream?.write(b);
+        if(this.encReceived===this.encWant)this.encWait?.();
       };
     }
     return ok;
@@ -218,18 +222,21 @@ export class Stage {
   async encEnd(): Promise<number> {
     try{
       const n = await this.page.evaluate(() => (window as unknown as { __cueEncEnd: () => Promise<number> }).__cueEncEnd());
-      if(this.units.length<n)await new Promise<void>((resolve,reject)=>{
-        const timeout=setTimeout(()=>reject(new Error(`encoder transport stalled at ${this.units.length}/${n}`)),15000);
+      if(this.encReceived<n)await new Promise<void>((resolve,reject)=>{
+        const timeout=setTimeout(()=>reject(new Error(`encoder transport stalled at ${this.encReceived}/${n}`)),15000);
         this.encWant=n;
         this.encWait=()=>{clearTimeout(timeout);resolve();};
       });
-      if(this.units.length!==n)throw new Error("unexpected number of encoder output packets");
-      await fs.promises.writeFile(this.encFile,this.units);
+      if(this.encReceived!==n)throw new Error("unexpected number of encoder output packets");
+      const stream=this.encStream;
+      this.encStream=null;
+      if(stream)await new Promise<void>((resolve,reject)=>{stream.once("error",reject);stream.end(()=>resolve());});
       return n;
     }finally{
-      this.units=[];
+      this.encReceived=0;
       this.onSink=this.rawSink;
       this.encWait=null;
+      this.encStream=null;
     }
   }
   async prepare(effects:string[],out:{width:number;height:number},encoder?:EncoderSettings){

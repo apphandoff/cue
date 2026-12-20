@@ -21,6 +21,7 @@ import "./ops/type.js";
 import "./ops/materials.js";
 import "./ops/graphics.js";
 import "./ops/sound.js";
+import "./ops/world.js";
 import { bindAnchor, rippleAnchors } from "./anchors.js";
 import { anchorFields } from "./recipe.js";
 import { palette, parseStyled } from "./tokens.js";

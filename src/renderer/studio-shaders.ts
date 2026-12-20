@@ -3,6 +3,26 @@ import { GROUND } from "./material-shaders.js";
 
 export const STUDIO_FS:Record<string,string>={
   studioGround:GROUND,
+  worldLight:HEAD+`
+uniform vec2 u_origin,u_extent,u_light;
+uniform vec4 u_tint,u_accent;
+uniform float u_age,u_reflect,u_bloom;
+void main(){
+  vec4 s=S(v_uv);
+  if(s.a<=.0001){o=s;return;}
+  vec2 p=(v_uv*u_res-u_origin)/max(u_extent,vec2(1.));
+  float inside=1.-smoothstep(.42,1.05,length(p-.5));
+  vec2 n=normalize(p-.5+vec2(.0001));
+  float directional=.5+.5*dot(n,normalize(u_light+vec2(.0001)));
+  float pulse=clamp(1.-abs(u_age),0.,1.);
+  vec3 base=unpm(s);
+  vec3 tint=srgb2lin(u_tint.rgb);
+  vec3 accent=srgb2lin(u_accent.rgb);
+  float lift=inside*(.035+.075*directional)*u_reflect;
+  base*=1.+tint*lift;
+  base+=accent*(pulse*u_bloom*.12*inside*directional);
+  o=vec4(base*s.a,s.a);
+}`,
   studioHalftone:HEAD+`
 uniform float u_pitch,u_angle,u_strength,u_line;
 void main(){

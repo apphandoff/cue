@@ -1,9 +1,9 @@
 import {createHash,randomUUID} from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type {Project,VideoItem} from "../schema.js";
+import { walkItems, type Project, type VideoItem } from "../schema.js";
 import {assetPath,cueDir,ensureDir} from "../store.js";
-import {activeAt,totalDuration} from "../math.js";
+import {activeAt,shotOffsets,totalDuration} from "../math.js";
 import {baseMedia,signalBus,type Renderer} from "../renderer/browser.js";
 import {sceneAtGlobal} from "../renderer/scene.js";
 import type {FrameScene} from "../renderer/types.js";
@@ -11,7 +11,7 @@ import {contentHash} from "./frames.js";
 import {mixAudio,type AudioInput,type Span} from "./audio.js";
 
 export const digest=(x:unknown)=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
-const revision="cue-v03-linear-6";
+const revision="cue-v03-world-7";
 
 /** Cache the digest, never use a filename or an mtime in place of one. Include
  * change time and file ID so a rename preserving size and mtime invalidates. */
@@ -78,6 +78,29 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
   };
   const sc={project:p,direct:true,media:{...base,url,videoFrame},signals,alpha};
   const fps=p.stage.fps,period=2*fps;
+  // The graph key is independent of frame payload construction. A cache hit
+  // therefore avoids rebuilding and serializing every FrameScene merely to
+  // discover that the chunk is reusable. Source bytes remain part of the
+  // identity, so a same-path replacement invalidates the graph.
+  const sourceDigests = new Map<string,string>();
+  const addSource = (src?: string) => {
+    if (!src || /^https?:\/\//.test(src)) return;
+    const file = assetPath(root, src);
+    if (fs.existsSync(file)) sourceDigests.set(src, hash.of(file));
+  };
+  for (const shot of p.shots) walkItems(shot.items, it => {
+    if (it.type === "video" || it.type === "image") addSource(it.src);
+    for (const fill of it.fills ?? []) if (fill.type === "image" && fill.image) addSource(fill.image.src);
+  });
+  const offsets=shotOffsets(p);
+  const sliceKey=(a:number,b:number)=>{
+    const from=a*1000/fps,to=b*1000/fps;
+    const relevant=p.shots.map((shot,i)=>({shot,offset:offsets[i]})).filter(({offset})=>offset.end_ms>from&&offset.start_ms<to);
+    const serialized=JSON.stringify(relevant);
+    const tokenNames=[...new Set([...serialized.matchAll(/\$([A-Za-z0-9_]+)/g)].map(m=>m[1]))].sort();
+    const usedSources=[...sourceDigests].filter(([src])=>serialized.includes(src)).sort();
+    return digest([p.stage,settings,relevant.map(x=>x.shot.id),serialized,tokenNames.map(k=>[k,(p.tokens as Record<string,unknown>)[k]]),usedSources,p.world]);
+  };
   const build=(i:number)=>{
     const t=i*1000/fps;
     return sceneAtGlobal(sc,t,activeAt(p,t));
@@ -89,13 +112,11 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
     const first=build(a);
     const longest=Math.max(0,...first.shots.flatMap(s=>s.plates.map(pl=>pl.trails?.length??0)));
     const pre=Math.min(a,Math.ceil(longest*fps/1000));
-    const h=createHash("sha256").update(JSON.stringify([revision,settings,fps,a,b,pre]));
-    let remote=false;
-    for(let i=a-pre;i<b;i++){
-      const scene=i===a?first:build(i);
-      // A remote font has no trustworthy local identity. Bypass persistent
-      // hits for this segment rather than pinning stale content.
-      if(scene.fonts.some(f=>/^https?:/.test(f.url)))remote=true;
+    const key=digest([revision,fps,a,b,pre,alpha,ext,sliceKey(a,b)]);
+    const file=path.join(dir,key+ext);
+    const hit=!refresh&&cacheHit(file);
+    const inspect=(scene:FrameScene)=>{
+      if(scene.fonts.some(f=>/^https?:/.test(f.url))) return;
       if(scene.splice)effects.add("splice");
       for(const shot of scene.shots){
         if(shot.bg.kind==="studio")effects.add("studioGround");
@@ -108,13 +129,9 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
           for(const f of pl.fx)effects.add(f.type);
         }
       }
-      const s=JSON.stringify(scene);
-      h.update(s);
-      frames.push(s);
-    }
-    if(remote)h.update(randomUUID());
-    const key=h.digest("hex"),file=path.join(dir,key+ext);
-    const hit=!refresh&&cacheHit(file);
+    };
+    inspect(first);
+    if (!hit) for(let i=a-pre;i<b;i++) frames.push(JSON.stringify(i===a?first:build(i)));
     segments.push({key,path:file,start:a,count:b-a,pre,hit,frames:hit?[]:frames});
   }
   return {segments,assets,sources,effects:[...effects]};

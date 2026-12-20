@@ -5,7 +5,7 @@ import {DecodeBatch} from "./decoder.js";
 import {prepareDirect} from "./direct.js";
 import type {DecodeJob,EncoderSettings} from "./types.js";
 import { Compositor } from "./gl.js";
-import { kinCss } from "./kinetic.js";
+import { kinCss } from "./trajectory.js";
 import { oklabToSrgb, srgbToOklab } from "../color.js";
 import type { FrameScene, MeasuredNode, NodeScene, PlateScene } from "./types.js";
 

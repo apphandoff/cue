@@ -1,7 +1,7 @@
 import { spliceTypes, walkItems, type Item, type Project, type Splice, type Shot, type Easing } from "../schema.js";
 import { type ActiveShot, firstFrameAt, shotOffsets, cameraAt, clamp, ease, poseAt } from "../math.js";
 import { parseColor } from "../color.js";
-import { animatePose } from "./moves.js";
+import { animatePose } from "./trajectory.js";
 import { viewMatrix } from "../optics.js";
 import { project } from "./mat.js";
 import type { SpliceScene } from "./types.js";

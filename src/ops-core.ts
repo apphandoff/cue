@@ -264,8 +264,9 @@ export function assetRefs(it: Item): string[] {
   return out;
 }
 
+import { worldErrors } from './world.js';
 export function validateProject(project: Project, root?: string): string[] {
-  const errs: string[] = [];
+  const errs = worldErrors(project);
   const seen = new Map<string, string>();
   const claim = (id: string, what: string) => { if (seen.has(id)) errs.push(`duplicate id "${id}" (${seen.get(id)} and ${what})`); else seen.set(id, what); };
   const exists = (src: string) => !root || /^https?:\/\//.test(src) || src.startsWith("data:") || fs.existsSync(assetPath(root, src));

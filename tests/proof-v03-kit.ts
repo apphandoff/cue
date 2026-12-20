@@ -56,11 +56,8 @@ export class Film {
     const shot_id=id;
     if(options.ground)this.ground(options.ground);
     if(options.grade)this.add("color_grade_and_looks",{shot_id,...options.grade});
-    this.add("effects_and_surfaces",{shot_id,effects:[...options.effects??[],
-      {type:"film_grain",intensity:"$grain_intensity",stock:"kodak-5207",size:1.28,seed:this.length},
-      {type:"anti_banding_dither",strength:.95}]});
-    this.add("camera_and_motion",{shot_id,zoom:1.038,continuous_drift:{speed:10,direction:14},
-      camera_motion_blur:shutter,overscan_clamp:true,...options.camera});
+    if(options.effects?.length)this.add("effects_and_surfaces",{shot_id,effects:options.effects});
+    if(options.camera)this.add("camera_and_motion",{shot_id,...options.camera});
     return this;
   }
   ground(ground:Fields){this.add("backgrounds_and_scrims",{shot_id:this.shot,ground});}
@@ -83,7 +80,7 @@ export class Film {
   }
   type(content:string,y:number,font_size:number,opts:Fields={},id=this.shot+"_t"+this.serial++){
     this.on("text_and_captions",{id,content,x:64,y,font_size,font_family:"$font_body",font_weight:680,
-      alignment:"center",max_width:this.w-128,color:"$ink",letter_spacing:"-0.035em",
+      max_width:this.w-128,color:"$ink",letter_spacing:"-0.035em",
       fixed_slot_layout:true,ink_bounds_align:true,auto_clear_stack:{group:this.shot,min_gap_px:12},...opts});
     return id;
   }
@@ -102,8 +99,7 @@ export class Film {
     return id;
   }
   enter(item_id:string,move="slide",opts:Fields={}){
-    this.add("in_out_animations",{item_id,move,duration_ms:218,speed_curve:"settle",direction:"up",
-      ...(move==="slide"?{distance:65}:{}),...opts});
+    this.add("in_out_animations",{item_id,move,...opts});
     return item_id;
   }
   mask(item_id:string,shape:string,geometry_dials:Fields={},opts:Fields={}){
@@ -112,7 +108,7 @@ export class Film {
   color(item_id:string,options:Fields){this.add("color_grade_and_looks",{item_id,...options});}
   fx(item_id:string,...effects:Fields[]){this.add("effects_and_surfaces",{item_id,effects});}
   splice(type:string,opts:Fields={}){
-    this.add("transitions",{to_shot_id:this.shot,type,duration_ms:233,carry_velocity:true,...opts});
+    this.add("transitions",{to_shot_id:this.shot,type,...opts});
   }
   macro(name:string,dials:Fields){this.add("apply_macro",{name,dials:{shot_id:this.shot,...dials}});}
   hit(sfx:string,local=0,volume_db=-13,extra:Fields={}){

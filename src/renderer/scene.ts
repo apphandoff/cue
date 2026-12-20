@@ -7,9 +7,10 @@ import { createRequire } from "node:module";
 import { evaluateProject } from "../tokens.js";
 import { studioFx, groundUniforms, findSurface } from "./materials.js";
 import { activeSplice } from "./splice.js";
+import { timeline, type Timeline } from "./world.js";
 import { diagram } from "./graphics.js";
 import { isolate,mediaClock } from "./isolate.js";
-import { animatePose, motion, motionFx, perUnit, pathProgress, revealFx } from "./moves.js";
+import { animatePose, motion, motionFx, perUnit, pathProgress, revealFx } from "./trajectory.js";
 import { editEdge, pieceLayout } from "../math.js";
 import { planes } from "../schema.js";
 
@@ -36,7 +37,7 @@ import {
 } from "../schema.js";
 import type { z } from "zod";
 import * as M from "./mat.js";
-import { IDENTITY_KIN, combineKin, kinCss, kinState, kineticDials } from "./kinetic.js";
+import { IDENTITY_KIN, combineKin, kinCss, kinState, kineticDials } from "./trajectory.js";
 import type { TypePhrase, BgScene, FontScene, FrameScene, FxScene, KinState, NodeScene, PlateScene, ShotScene } from "./types.js";
 
 // ───────────────────────────── context ─────────────────────────────
@@ -66,6 +67,7 @@ export interface SceneCtx {
   /** Layout requests have no pixel consumer. Keep positioned boxes and fonts,
    * but do not seek video or create matte paint nodes for them. */
   layoutOnly?:boolean;
+  world?: Timeline;
 }
 
 // ───────────────────────────── small helpers ─────────────────────────────
@@ -272,7 +274,7 @@ class ShotBuilder {
   // ─────────── camera ───────────
   setupCamera(stopJitter: { x: number; y: number; r: number }): void {
     const shot = this.ref.shot;
-    const cam = cameraAt(shot, this.tc, { width: this.W, height: this.H, fps: this.fps }, this.ectx);
+    const cam = this.sc.world?.camera(shot, this.tc, this.tg, this.ectx) ?? cameraAt(shot, this.tc, { width: this.W, height: this.H, fps: this.fps }, this.ectx);
     cam.whoosh = speedCutWhoosh(shot, this.t);
     cam.x += stopJitter.x; cam.y += stopJitter.y; cam.roll_deg += stopJitter.r;
     this.cam = cam;
@@ -296,7 +298,7 @@ class ShotBuilder {
   }
   camAt(t: number): M.M4 {
     const shot = this.ref.shot;
-    const cam = cameraAt(shot, t, { width: this.W, height: this.H, fps: this.fps }, this.ectx);
+    const cam = this.sc.world?.camera(shot,t,this.tg+(t-this.tc),this.ectx) ?? cameraAt(shot, t, { width: this.W, height: this.H, fps: this.fps }, this.ectx);
     const P = cam.perspective, D = cam.distance;
     const c = M.translate(this.W / 2, this.H / 2), ci = M.translate(-this.W / 2, -this.H / 2);
     return M.chain(c, M.persp(P), ci, c, M.scale(cam.zoom, cam.zoom), M.rotZ(-cam.roll_deg), M.translate(0, 0, P), M.rotX(-cam.tilt_deg), M.rotY(cam.pan_deg), M.translate(0, 0, -P), M.translate(0, 0, P - D), M.rotX(cam.orbit_y_deg), M.rotY(-cam.orbit_x_deg), M.translate(-cam.x, -cam.y), ci);
@@ -305,9 +307,10 @@ class ShotBuilder {
   /** screen-space corners of an item's local plane at time ts (for motion blur) */
   screenOf(it: Item, ts: number, withCam: boolean): Array<[number, number]> | null {
     if (ts < it.start_ms || ts >= it.end_ms) return null;
-    const cam=withCam?cameraAt(this.ref.shot,ts,{width:this.W,height:this.H,fps:this.fps},this.ectx):this.cam;
-    const pose = animatePose(poseAt(it, ts, this.ectx),it,ts,cam,this.ectx,this.W,this.H);
-    const kin = this.itemKin(it, ts, 100, false);
+    const cam=withCam?(this.sc.world?.camera(this.ref.shot,ts,this.tg+(ts-this.tc),this.ectx) ?? cameraAt(this.ref.shot,ts,{width:this.W,height:this.H,fps:this.fps},this.ectx)):this.cam;
+    const lt=this.sc.world?.local(it,this.tg + (ts-this.tc),ts) ?? ts;
+    const pose = this.sc.world?.pose(it,lt,this.tg+(ts-this.tc),cam,this.ectx) ?? animatePose(poseAt(it, lt, this.ectx),it,lt,cam,this.ectx,this.W,this.H);
+    const kin = this.itemKin(it, lt, 100, false);
     const lm = this.localMatrix(pose, pose.w ?? 0, pose.h ?? 0, kin);
     const cm = withCam ? this.camAt(ts) : this.camM;
     const full = it.pinned||it.layer_depth_z===0 ? lm : M.mul(cm, lm);
@@ -1370,6 +1373,11 @@ class ShotBuilder {
     const lf = it.layer_fx ?? {};
     const fx: FxScene[] = this.effects(it, it.effects, t, (p) => this.lane(it, p, t));
     fx.push(...studioFx(it,t-it.start_ms,this.ref.shot.id));
+    if (this.sc.world) {
+      const worldPose = this.sc.world.pose(it, t, this.tg, this.cam, this.ectx);
+      const light = this.sc.world.lighting(it, worldPose, this.tg);
+      if (light) fx.push(light);
+    }
     if(!this.sc.layoutOnly&&(it.type==="video"||it.type==="image")&&it.cutout){
       const mask=isolate(it,t,this.fps,this.sc.media,this.ectx,rt.pinned?rt.m:M.mul(this.camM,rt.m),rt.vis,
         this.ref.shot.id+":aux:"+rt.key,this.W,this.H);
@@ -1685,8 +1693,9 @@ function buildShot(sc: SceneCtx, fonts: Fonts, shot: Shot, t: number, tg: number
   const shutter=shot.camera.optics?.camera_motion_blur;
   if(shutter && shutter.shutter_angle>0)b.fxMb={camera:true,...shutter};
   const asm = new PlateAsm(b, shot.id);
-  for (const it of ordered(shot.items)) {
-    const rt = b.resolve(it, tc, M.ident(), 0, "", 0);
+  for (const it of ordered(sc.world?.window(shot,tg) ?? shot.items)) {
+    const lt=sc.world?.local(it,tg,tc) ?? tc;
+    const rt = b.resolve(it, lt, M.ident(), 0, "", 0);
     if (!rt) continue;
     const track=["subject","front","hud"].includes(it.plane??(it.type==="text"||it.type==="captions"?"front":"bg"))?"foreground":"background";
     if(asm.cur&&asm.cur.track!==track)asm.cur=null;
@@ -1780,6 +1789,7 @@ function finish(sc: SceneCtx, fonts: Fonts, shots: ShotScene[], label: string, o
 export function sceneAtGlobal(sc: SceneCtx, T: number, frame?: GlobalFrame): FrameScene {
   svgSeq=0;
   const p = evaluateProject(sc.project);
+  if(!sc.world && p.world) sc={...sc,world:timeline(p)};
   if (p !== sc.project) { sc = { ...sc, project: p }; frame = undefined; }
   const f = frame ?? activeAtShots(p.shots, T);
   const fonts = new Fonts(sc.media, p.brand);
@@ -1796,6 +1806,7 @@ export function sceneAtGlobal(sc: SceneCtx, T: number, frame?: GlobalFrame): Fra
 export function sceneAtShot(sc: SceneCtx, shot: Shot, local: number): FrameScene {
   svgSeq=0;
   const p = evaluateProject(sc.project);
+  if(!sc.world && p.world) sc={...sc,world:timeline(p)};
   if (p !== sc.project) {
     sc = { ...sc, project: p };
     shot = p.shots.find(s => s.id === shot.id) ?? p.comps.flatMap(c => c.shots).find(s => s.id === shot.id) ?? shot;
