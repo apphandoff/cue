@@ -1,3 +1,4 @@
+import {parseColor} from "../color.js";
 // cue v0.2 — the WebGL2 Float16 compositor (runs in the page). DOM plates are captured with HTML-in-Canvas
 // (texElementSubImage2D), lifted to linear premultiplied RGBA16F, and pushed through per-plate effects, mattes,
 // blend modes, backdrops/liquid glass, DoF, motion blur, trails, per-shot post (34 effects incl. a node colour grade),
@@ -79,7 +80,7 @@ export class Compositor {
   private vao: WebGLVertexArrayObject;
   private curvesTex = new Map<string, WebGLTexture>();
   private luts = new Map<string, { t: WebGLTexture; size: number }>();
-  private trailHist = new Map<string, Tex>();
+  private trailHist = new Map<string, {frame:number;tex:Tex}[]>();
   private imgTex = new Map<string, WebGLTexture>();
   private customs: Record<string, CustomScene> = {};
   /** last rendered frame (linear float) for readback */
@@ -285,10 +286,10 @@ export class Compositor {
   private grounds=new Map<string,Tex>();
   direct?:Direct;
   resetTemporal(){
-    for(const t of this.trailHist.values())this.rel(t);
+    for(const lane of this.trailHist.values())for(const t of lane)this.rel(t.tex);
     this.trailHist.clear();
   }
-  private elements=new Map<string,HTMLElement>();
+
   private upload(d:Pick<Draw,"pixels"|"stamp">,key:string){
     const gl=this.gl;
     if(!d.pixels)return undefined;
@@ -297,6 +298,7 @@ export class Compositor {
       this.surfaces.delete(id);this.surfaces.set(id,s);
       return s.texture;
     }
+    if(d.stamp)key=d.stamp;
     let cached=this.surfaces.get(key);
     if(cached){
       this.surfaces.delete(key);this.surfaces.set(key,cached);
@@ -339,10 +341,6 @@ export class Compositor {
     }
     const [x,y,w,h]=d.bounds;
     if(x>=this.W||y>=this.H||x+w<=0||y+h<=0||d.opacity<=0)return;
-    if(d.domKey){
-      this.capture(this.elements.get(d.domKey)!,1,target);
-      return;
-    }
     const pixels=this.upload(d,slot);
     const mask=d.mask?this.upload({pixels:d.mask.image,stamp:d.mask.url},slot+"/mask"):undefined;
     const paint=(dest:Tex)=>this.run("direct",PLANE,dest,{
@@ -388,7 +386,8 @@ export class Compositor {
     else for(const [i,d] of this.direct!.draws.get(p.key)!.entries())this.drawPlane(d,p.key+"/"+i,target);
   }
   private source(p:PlateScene,el?:HTMLElement){
-    if(!this.direct?.draws.has(p.key))return this.capture(el!);
+    if(!this.direct)return this.capture(el!);
+    if(!this.direct.draws.has(p.key))throw Error("missing compiled draw "+p.key);
     const layer=this.tex();this.clear(layer);
     this.paintDraws(p,layer);
     return layer;
@@ -752,7 +751,15 @@ export class Compositor {
   // ─────────── shots ───────────
   private background(acc: Tex, s: ShotScene, bgEl: HTMLElement | null, alpha: boolean): void {
     const b = s.bg;
-    if(b.kind==="room")this.run("cyclorama",STUDIO_FS.cyclorama,acc,
+    if(b.kind==="ramp"){
+      const g=b.gradient;
+      const stops=g.stops??g.mesh!.nodes.map((n,i)=>({...n,position:i/Math.max(1,g.mesh!.nodes.length-1)}));
+      const colors=stops.flatMap(s=>{const c=parseColor(s.color);c[3]*=s.opacity??1;return c;});
+      const angle=(g.angle??180)*Math.PI/180;
+      this.run("world.ramp",STUDIO_FS.ramp,acc,{u_n:stops.length,u_stops:stops.map(s=>s.position),u_colors:colors,
+        u_dir:[Math.sin(angle),-Math.cos(angle)],u_kind:["linear","radial","angular","diamond","mesh"].indexOf(g.type),
+        u_sites:g.mesh?.nodes.flatMap(n=>[n.x,n.y,n.size??.5,n.stretch??1])??[0,0,1,1]}, {});
+    }else if(b.kind==="room")this.run("cyclorama",STUDIO_FS.cyclorama,acc,
       Object.fromEntries(Object.entries(b.u).map(([k,v])=>["u_"+k,v])),{});
     else if(b.kind==="studio"){this.clear(acc);this.paintGround(b.u,acc);}
     else if (b.kind === "color") this.clear(acc,[s2l(b.color[0])*b.color[3],s2l(b.color[1])*b.color[3],s2l(b.color[2])*b.color[3],b.color[3]]);
@@ -832,14 +839,28 @@ export class Compositor {
         this.rel(L); L = o;
       }
       if (p.trails) {
-        const prev = this.trailHist.get(p.key);
-        const o = this.tex();
-        const per = Math.max(1, p.trails.length / Math.max(1, p.trails.samples));
-        const decay = Math.pow(p.trails.decay, frameMs / per);
-        this.run("core.trails", CORE.trails, o, { u_mode: ["motion", "exposure", "streaks"].indexOf(p.trails.mode), u_decay: prev ? decay : 0, u_shift: [p.trails.dx, p.trails.dy] }, { u_src: L, u_prev: prev });
-        this.rel(L); L = o;
-        if (prev) this.rel(prev);
-        const keep = this.copyOf(L); this.trailHist.set(p.key, keep);
+        // Finite, globally phased exposure samples. Store the incoming plate,
+        // never the composite, so the declared pre-roll is exact even on seeks.
+        const key=p.owner??p.key,frame=Math.round(s.tg/frameMs);
+        const lane=this.trailHist.get(key)??[];
+        const {length,samples,decay,dx,dy,mode}=p.trails;
+        const span=Math.ceil(length/frameMs),step=Math.max(1,Math.ceil(span/samples));
+        while(lane.length&&lane[0].frame<frame-span)this.rel(lane.shift()!.tex);
+        if(frame%step===0&&lane.at(-1)?.frame!==frame){
+          lane.push({frame,tex:this.copyOf(L)});
+          this.trailHist.set(key,lane);
+        }
+        for(let i=lane.length-1;i>=0;i--){
+          const age=frame-lane[i].frame;
+          if(age<=0)continue;
+          const o=this.tex();
+          this.run("core.trails",CORE.trails,o,{
+            u_mode:["motion","exposure","streaks"].indexOf(mode),
+            u_decay:Math.pow(decay,age*frameMs*samples/length),
+            u_shift:[age*dx,age*dy],
+          },{u_src:L,u_prev:lane[i].tex});
+          this.rel(L);L=o;
+        }
       }
       for (const f of p.fx) { if(f.type==="studioCut"||(ground&&f.type==="studioGround"))continue; const n = this.fx(L, f, { time: T, named, acc,bounds: b }); this.rel(L); L = n; }
       if (p.amask) {
@@ -886,7 +907,7 @@ export class Compositor {
 
   /** Render a full frame to the canvas (and keep the float result in `last`). */
   render(scene: FrameScene, els: Map<string, HTMLElement>, bgEls: Map<string, HTMLElement>, bounds: Map<string, [number, number, number, number]>): void {
-    this.elements=els;
+
     this.customs = scene.customs;
     const frameMs = 1000 / (scene.fps??30);
     let frame: Tex | null = null;
@@ -947,7 +968,13 @@ export class Compositor {
     if (this.last) this.rel(this.last);
     this.last = frame;
     // drop trail history of plates that are gone
-    for (const k of [...this.trailHist.keys()]) if (!els.has(k)&&!this.direct?.draws.has(k)) { this.rel(this.trailHist.get(k)); this.trailHist.delete(k); }
+    if(this.trailHist.size){
+      const live=new Set(scene.shots.flatMap(s=>s.plates.filter(p=>p.trails).map(p=>p.owner??p.key)));
+      for(const [key,lane] of this.trailHist)if(!live.has(key)){
+        for(const {tex} of lane)this.rel(tex);
+        this.trailHist.delete(key);
+      }
+    }
     if (this.live.size > 48) console.warn(`[cue gl] ${this.live.size} live textures (leak?)`);
   }
 

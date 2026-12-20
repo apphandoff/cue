@@ -149,6 +149,35 @@ function studioTool(name:string) {
       return {...r,result:r.results?.[0]};
     }});
 }
+// Import compatibility for existing v0.2 projects. Discovery has one reuse
+// hierarchy (spaces and macros) on both transports.
+const legacyReuse:ToolDef[]=[
+  def({
+    name: "list_blueprints",
+    description: "List saved motion blueprints (project blueprints/ and ~/.cue/blueprints/) with their typed slots.",
+    input: z.strictObject({ project: projectArg }),
+    async run(a) {
+      const root = projectRoot(a.project);
+      return listBlueprintSlugs(root).map((slug) => {
+        const bp = readBlueprintFile(root, slug) as { name?: string; description?: string; slots?: Array<{ name: string; type: string; default?: unknown }>; shot?: { duration_ms?: number } };
+        return { slug, name: bp.name, description: bp.description, duration_ms: bp.shot?.duration_ms, slots: (bp.slots ?? []).map((s) => ({ name: s.name, type: s.type, default: s.default })) };
+      });
+    },
+  }),
+
+  def({
+    name: "save_blueprint",
+    description: "Save a shot (with its anchored sounds, custom effects, components, easing presets and brand) as a reusable typed blueprint at blueprints/<slug>.json (scope: project) or ~/.cue/blueprints (scope: user). slots: [{ name, type: footage|text|brand|duration_ms|color|number|image|font, default?, doc?, bind: [{ item_id, field }] }] — omitted (or auto_slots) ⇒ every text/video layer, the duration and the brand become slots.",
+    input: z.strictObject({ shot_id: z.string(), slug: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/), name: z.string().optional(), description: z.string().optional(), slots: z.array(z.strictObject({ name: z.string().regex(/^[a-z][a-z0-9_]*$/), type: z.enum(SLOT_TYPES), default: z.unknown().optional(), doc: z.string().optional(), bind: z.array(z.strictObject({ item_id: z.string(), field: z.string() })).optional() })).max(64).optional(), auto_slots: z.boolean().optional(), scope: z.enum(["project", "user"]).optional(), overwrite: z.boolean().optional(), project: projectArg }),
+    async run(a) {
+      const root = projectRoot(a.project);
+      return saveBlueprint(root, readProject(root), a);
+    },
+  }),
+
+  opTool("apply_blueprint"),
+
+];
 export const TOOLS: ToolDef[] = [
   ...studioFamilies.map(studioTool),
   def({name:"get_tool_schema",description:"Fetch the full JSON Schema for a tool or edit operation.",
@@ -475,33 +504,8 @@ export const TOOLS: ToolDef[] = [
   }),
 
   def({
-    name: "list_blueprints",
-    description: "List saved motion blueprints (project blueprints/ and ~/.cue/blueprints/) with their typed slots.",
-    input: z.strictObject({ project: projectArg }),
-    async run(a) {
-      const root = projectRoot(a.project);
-      return listBlueprintSlugs(root).map((slug) => {
-        const bp = readBlueprintFile(root, slug) as { name?: string; description?: string; slots?: Array<{ name: string; type: string; default?: unknown }>; shot?: { duration_ms?: number } };
-        return { slug, name: bp.name, description: bp.description, duration_ms: bp.shot?.duration_ms, slots: (bp.slots ?? []).map((s) => ({ name: s.name, type: s.type, default: s.default })) };
-      });
-    },
-  }),
-
-  def({
-    name: "save_blueprint",
-    description: "Save a shot (with its anchored sounds, custom effects, components, easing presets and brand) as a reusable typed blueprint at blueprints/<slug>.json (scope: project) or ~/.cue/blueprints (scope: user). slots: [{ name, type: footage|text|brand|duration_ms|color|number|image|font, default?, doc?, bind: [{ item_id, field }] }] — omitted (or auto_slots) ⇒ every text/video layer, the duration and the brand become slots.",
-    input: z.strictObject({ shot_id: z.string(), slug: z.string().regex(/^[a-z0-9][a-z0-9-_]*$/), name: z.string().optional(), description: z.string().optional(), slots: z.array(z.strictObject({ name: z.string().regex(/^[a-z][a-z0-9_]*$/), type: z.enum(SLOT_TYPES), default: z.unknown().optional(), doc: z.string().optional(), bind: z.array(z.strictObject({ item_id: z.string(), field: z.string() })).optional() })).max(64).optional(), auto_slots: z.boolean().optional(), scope: z.enum(["project", "user"]).optional(), overwrite: z.boolean().optional(), project: projectArg }),
-    async run(a) {
-      const root = projectRoot(a.project);
-      return saveBlueprint(root, readProject(root), a);
-    },
-  }),
-
-  opTool("apply_blueprint"),
-
-  def({
     name: "reverse_motion",
-    description: "Inverse-analyse a reference video: scene cuts + beats/BPM/words + sampled luma/saturation/motion energy + per-shot palettes → { pacing, shots[{ start_ms, duration_ms, cut_on_beat, motion_class, palette }], palette, suggested: { apply_edits ops skeleton, blueprint_slots } } ready to drive apply_edits or apply_blueprint.",
+    description: "Inverse-analyse a reference video: scene cuts + beats/BPM/words + sampled luma/saturation/motion energy + per-shot palettes → { pacing, shots[{ start_ms, duration_ms, cut_on_beat, motion_class, palette }], palette, suggested: { apply_edits ops skeleton, blueprint_slots } } ready to drive apply_edits.",
     input: z.strictObject({ file: z.string(), threshold: z.number().gt(0).lt(1).optional(), sample_fps: z.number().min(1).max(12).optional(), palette_k: z.number().int().min(2).max(10).optional(), project: projectArg }),
     long_running: true,
     async run(a) { return reverseMotion(projectRoot(a.project), a.file, a); },
@@ -595,7 +599,7 @@ export function compactTool(t:ToolDef) {
 }
 
 export function findTool(name: string): ToolDef | undefined {
-  return TOOLS.find((t) => t.name === name || t.aliases?.includes(name));
+  return TOOLS.find((t) => t.name === name || t.aliases?.includes(name))??legacyReuse.find(t=>t.name===name);
 }
 
 export async function callTool(name: string, args: unknown): Promise<unknown> {

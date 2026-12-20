@@ -14,7 +14,7 @@ import type {EncoderSettings} from "../renderer/types.js";
 import {collectAudio,measureLoudness} from "./audio.js";
 import {decodeJobs,type SourceJob} from "./decode.js";
 import {sampleClock} from "./sampling.js";
-import {audioCache,Fingerprints,planSegments,publish,resolveFrames,type Plan,type Segment} from "./chunks.js";
+import {audioCache,Fingerprints,planSegments,publish,type Plan,type Segment} from "./chunks.js";
 import {prepareRanges} from "./range-stream.js";
 import {colorTagAndPtsCheck,packetReport,set709,tag709,vui709} from "./integrity.js";
 import { run } from "./ffprobe.js";
@@ -58,14 +58,14 @@ type Size={width:number;height:number};
 async function encodeSegment(r:Renderer,st:Stage,plan:Plan,segment:Segment,inputs:SourceJob[],spec:CodecSpec,quality:Quality,
   size:Size,fps:number,out:string,opts:ExportArgs,hardware?:EncoderSettings){
   const started=performance.now();
-  const frames=resolveFrames(segment,plan.assets);
+  const tape=r.files.serve("/tape/"+segment.state,segment.tape!,"application/octet-stream");
   const jobs=inputs.map(({range,...job})=>({...job,raw:r.files.mediaStream(range)}));
   const raw=spec.deep?(spec.alpha?64:48):8;
-  const url=r.files.serve("/batch/"+crypto.randomUUID(),JSON.stringify({frames,jobs,pre:segment.pre,raw,size}),"application/json");
+  const url=r.files.serve("/batch/"+crypto.randomUUID(),JSON.stringify({tape,jobs,pre:segment.pre,raw,size,assets:Object.fromEntries(plan.assets)}),"application/json");
   const staged=performance.now();
   try{
     const hevc=spec.vcodec==="hevc";
-    const es=out.endsWith(".h264")?out:out+"."+spec.vcodec;
+    const es=hevc?out+".hevc":out;
     if(hardware&&await st.encStart(hardware,es)){
       const opened=performance.now();
       let stats;
@@ -83,7 +83,7 @@ async function encodeSegment(r:Renderer,st:Stage,plan:Plan,segment:Segment,input
     const stats=await encodePipe(st,url,segment.count,spec,quality,size,fps,out,opts);
     return {encoder:opts.hardware_accel?"nvenc":"ffmpeg",stats};
   }finally{
-    r.files.release(url);
+    r.files.release(url);r.files.release(tape);
     for(const j of jobs)r.files.release(j.raw);
   }
 }
@@ -180,38 +180,20 @@ export async function verifyVideo(file: string, expect: { width: number; height:
   return { ok: errors.length === 0, ...res, integrity, ...(loudness ? { loudness } : {}), errors };
 }
 
-/** Turn only new Annex B GOPs into independently playable cache entries.
- * Each starts with IDR + SPS/PPS. Split on frame counts, including the short
- * leading and trailing chunks of an arbitrary draft. No video re-encode. */
-async function cacheAvc(work:string,segments:Segment[],fps:number){
-  const list=path.join(work,"new.txt");
-  fs.writeFileSync(list,segments.map(s=>s.key+".h264").join("\n"));
-  let n=0;
-  const boundaries=segments.slice(0,-1).map(s=>n+=s.count);
-  const output=boundaries.length?
-    ["-f","segment","-segment_frames",boundaries.join(","),"-reset_timestamps","1",
-      "-segment_format_options","movflags=+write_colr","chunk-%d.mp4"]:
-    ["-movflags","+write_colr","chunk-0.mp4"];
-  await run("ffmpeg",["-v","error","-y","-fflags","+genpts","-r",String(fps),"-f","h264",
-    "-i","concatf:"+list,"-c:v","copy",...vui709("h264"),...tag709,"-an",...output],{cwd:work});
-  for(const [i,c] of segments.entries())publish(path.join(work,`chunk-${i}.mp4`),c.path);
-}
-
 /** Build decode plans only for misses. The CPU and GPU stages share the
  * exact sample selection, including holds, reversed trims and echo offsets. */
 async function indexActive(r:Renderer,plan:Plan,segments:Segment[],maxDim:number){
-  const unique=new Set<string>();
-  for(const s of segments)for(const frame of s.frames)
-    for(const m of frame.matchAll(/cue-frame:\/\/([0-9a-f]{64})/g))unique.add(plan.sources.get(m[1])!);
-  const queue=[...unique];
+  const unique=new Map<string,string>();
+  for(const s of segments)for(const frame of s.samples)
+    for(const sample of frame)unique.set(plan.sources.get(sample.url.slice(12,76))!,sample.url.slice(12,76));
+  const queue=[...unique.keys()];
   await Promise.all(Array.from({length:Math.min(3,queue.length)},async()=>{
-    for(let file=queue.shift();file;file=queue.shift())await sampleClock(file);
+    for(let file=queue.shift();file;file=queue.shift())await sampleClock(file,{dir:path.resolve(segments[0].path,"../../indexes"),digest:unique.get(file)!});
   }));
   const jobs=new Map<Segment,SourceJob[]>();
   const software=[];
   for(const c of segments){
-    const frames=resolveFrames(c,plan.assets);
-    const inputs=await decodeJobs(r.files,frames,plan.sources,maxDim,path.resolve(c.path,"../../decoded"));
+    const inputs=await decodeJobs(r.files,c.samples,plan.sources,maxDim,path.resolve(c.path,"../../decoded"));
     jobs.set(c,inputs);
     for(const j of inputs)if(!j.config)software.push(j.range);
   }
@@ -257,7 +239,7 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
   const elementary=hw&&spec.vcodec==="h264";
   const hardware:EncoderSettings|undefined=hw?{...size,codec:elementary?"avc1.640034":"hvc1.1.6.L153.B0",
     fps,q:args.crf??(quality==="final"?17:26),kind:elementary?"avc":"hevc",gop:fps*2}:undefined;
-  const chunkExt=elementary?".h264":spec.ext;
+  const chunkExt=spec.ext;
   const plan=await planSegments(r,root,project,fingerprints,startFrame,endFrame,spec.alpha,spec.ext,
     {quality,codec,size,crf:args.crf,hw,accel:args.hardware_accel,software_decode:!!process.env.CUE_NO_HWDEC},args.refresh_cache);
   const buildMs=Date.now()-tb;
@@ -273,7 +255,9 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
   const tmp=`${out}.${crypto.randomUUID()}.part${spec.ext}`;
   try{
     const setupStart=performance.now();
-    const indexed=indexActive(r,plan,misses,Math.max(project.stage.width,project.stage.height));
+    let indexMs=0;
+    const indexed=indexActive(r,plan,misses,Math.max(project.stage.width,project.stage.height))
+      .finally(()=>{indexMs=performance.now()-setupStart;});
     indexed.catch(()=>{});
     if(W)await r.withStages(W,project.stage.width,project.stage.height,async stages=>{
       const [{jobs}]=await Promise.all([indexed,...stages.map(async st=>devices.add(await st.prepare(plan.effects,hw?size:project.stage,hardware)))]);
@@ -289,16 +273,17 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
             ...Object.fromEntries(Object.entries(stats).map(([k,v])=>[k,Math.round(v)]))}));
           encoders.add(encoder);
           for(const [k,v] of Object.entries(stats))timings[k]=(timings[k]??0)+v;
-          if(!elementary)publish(file,c.path);
+          publish(file,c.path);
           done+=c.count;args.progress?.(done,nFrames);
         }
       }));
       renderMs=performance.now()-tr;
       for(const w of workers)if(w.status==="rejected")throw w.reason;
     });
-  if(elementary&&misses.length)await cacheAvc(work,misses,fps);
+
   // 4. concat + mux
   const mix = await mixP;
+  const muxStart=performance.now();
   const list = path.join(work, "list.txt");
   const paths=chunks.map(c=>c.replace(/\\/g,"/"));
   fs.writeFileSync(list,paths.map(c=>`file '${c.replace(/'/g,"'\\''")}'`).join("\n"));
@@ -310,10 +295,21 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
     ...(spec.ext === ".mp4" || spec.ext === ".mov" ? ["-movflags", args.faststart===false?"+write_colr":"+faststart+write_colr"] : []), tmp]);
 
   // 5. mandatory verification
+  const verifyStart=performance.now();
   const verify = await verifyVideo(tmp, { width: size.width, height: size.height, fps, duration_ms: total, needs_audio: audioInputs.length > 0, vcodec: spec.vcodec, pix: spec.probe_pix ?? spec.pix, acodec: spec.audio === "pcm" ? "pcm" : spec.audio, ...(loud && audioInputs.length ? {lufs:project.loudness_master?.target_lufs??-14,peak:project.loudness_master?.true_peak_dbtp??-1} : {}) });
   if (!verify.ok) throw new Error(`export verification FAILED for ${out}: ${verify.errors.join("; ")}`);
   fs.renameSync(tmp,out);
   const totalS = (Date.now() - t0) / 1000;
+  const end=performance.now();
+  const stage_ms={
+    compile:Math.round(tb-t0+buildMs-plan.matteMs+(timings.layout??0)),
+    decode:Math.round(indexMs+(timings.decode_open??0)),
+    matte:Math.round(plan.matteMs),
+    gpu:Math.round(renderMs),
+    encode:Math.round((timings.encoder_open_ms??0)+(timings.submit??0)+(timings.drain_ms??0)),
+    mux:Math.round(verifyStart-muxStart),
+    verify:Math.round(end-verifyStart)
+  };
   return {
     path: out, codec, width: verify.width, height: verify.height, fps: verify.fps, duration_ms: verify.duration_ms,
     has_audio:verify.audio_codec!==null,size_bytes:fs.statSync(out).size,frames:verify.frames,quality,workers:W,
@@ -322,8 +318,11 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
     render_fps:rendered?+(rendered*1000/renderMs).toFixed(1):0,render_ms:Math.round(renderMs),
     end_to_end_fps:+(nFrames/totalS).toFixed(1),scene_build_ms:buildMs,renderer_setup_ms:Math.round(setupMs),
     software_ranges:(await indexed).ranges,
+    graph_cache:{hit:plan.graph_hit,state_hits:misses.filter(s=>s.state_hit).length},
     chunk_render_cache:{hits:chunks.length-misses.length,misses:misses.length,rendered_frames:rendered,
       audio_hit:mix?.hit??false,segments:plan.segments.map(({key,start,count,hit})=>({key,start,count,hit}))},
+    stage_ms,stage_scope:"overlapping ms, GPU is worker wall including decoder waits and encoder drain, decode and encode sum worker times",
+    gpu_fps:rendered?rendered*1000/renderMs:null,
     ...(process.env.CUE_PROF?{timings}:{}),verify,
   };
   }finally{

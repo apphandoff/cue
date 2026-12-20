@@ -6,32 +6,22 @@ import {sampleClock,sampleSelection} from "./sampling.js";
 import {probe} from "./ffprobe.js";
 import {sourceRange,type SourceRange} from "./range-stream.js";
 import type {FileServer} from "../renderer/browser.js";
-import type {DecodeJob,FrameScene,NodeScene} from "../renderer/types.js";
+import type {DecodeJob} from "../renderer/types.js";
 
-function requests(frames:FrameScene[]){
+export type Samples={url:string;size:number}[][];
+function requests(frames:Samples){
   const refs=new Map<string,Map<string,number[]>>();
   const sizes=new Map<string,number>();
   for(const [i,scene] of frames.entries()){
-    function visit(n:NodeScene,projection?:number[]){
-      const m=n.projection??projection;
-      const url=n.at?.src;
-      if(url?.startsWith("cue-frame://")){
-        const key=url.slice(12,76)+"/"+url.split("/").at(-1);
-        // Inset footage and alpha overlays need only projected detail. Keep
-        // native detail for any perspective projection or unknown CSS.
-        const size=m&&Math.abs(m[2])+Math.abs(m[5])<1e-9?
-          Math.max(parseFloat(n.st?.width??"")*Math.hypot(m[0],m[1]),
-            parseFloat(n.st?.height??"")*Math.hypot(m[3],m[4]))/Math.abs(m[8]):Infinity;
-        sizes.set(key.slice(0,64),Math.max(sizes.get(key.slice(0,64))??0,size||Infinity));
-        let entry=refs.get(key);
-        if(!entry)refs.set(key,entry=new Map());
-        let times=entry.get(url);
-        if(!times)entry.set(url,times=[]);
-        if(times.at(-1)!==i)times.push(i);
-      }
-      n.ch?.forEach(c=>visit(c,m));
+    for(const {url,size} of scene){
+      const key=url.slice(12,76)+"/"+url.split("/").at(-1);
+      sizes.set(key.slice(0,64),Math.max(sizes.get(key.slice(0,64))??0,size||Infinity));
+      let entry=refs.get(key);
+      if(!entry)refs.set(key,entry=new Map());
+      let times=entry.get(url);
+      if(!times)entry.set(url,times=[]);
+      if(times.at(-1)!==i)times.push(i);
     }
-    for(const s of scene.shots)for(const p of s.plates)p.nodes.forEach(n=>visit(n));
   }
   // Intercut snippets, stacked duplicates and short echoes frequently ask
   // for the same GOP. Share their decode lane unless both clocks are far
@@ -51,7 +41,7 @@ function requests(frames:FrameScene[]){
   return lanes.map(l=>({...l,maxSize:sizes.get(l.key)!}));
 }
 export type SourceJob=Omit<DecodeJob,"raw">&{range:SourceRange};
-export async function decodeJobs(files:FileServer,frames:FrameScene[],sources:Map<string,string>,maxDim:number,cacheDir:string){
+export async function decodeJobs(files:FileServer,frames:Samples,sources:Map<string,string>,maxDim:number,cacheDir:string){
   const result:SourceJob[]=[];
   for(const {key,entry,maxSize} of requests(frames)){
     const file=sources.get(key);

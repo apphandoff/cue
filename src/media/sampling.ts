@@ -1,5 +1,8 @@
 // Display order differs from decode order. Stills, matte inference and GPU
 // export must all choose the same sample, including on VFR phone footage.
+import fs from "node:fs";
+import path from "node:path";
+import {createHash,randomUUID} from "node:crypto";
 import {fileStamp} from "../file-identity.js";
 import {packetFields,type PacketReport} from "./iso.js";
 import {run} from "./ffprobe.js";
@@ -22,10 +25,31 @@ export function sampleSelection(indices:number[],base=0){
   return "select='"+(terms[0]??"0")+"'";
 }
 
-async function load(file:string){
+async function probeSamples(file:string){
   const r=await run("ffprobe",["-v","error","-select_streams","v:0","-show_packets","-show_entries",
     packetFields+":stream=codec_name,width,height,start_pts,time_base,pix_fmt,avg_frame_rate,color_space,color_primaries:stream_side_data=rotation","-of","json",file]);
-  const {packets,streams}=JSON.parse(r.stdout.toString()) as PacketReport;
+  return r.stdout;
+}
+
+type IndexStore={dir:string;digest:string};
+async function load(file:string,store?:IndexStore){
+  const dest=store&&path.join(store.dir,"display-v1-"+store.digest);
+  const sha=(b:Buffer)=>createHash("sha256").update(b).digest();
+  let data:Buffer|undefined;
+  if(dest)try{
+    const blob=fs.readFileSync(dest),payload=blob.subarray(32);
+    if(sha(payload).equals(blob.subarray(0,32)))data=payload;
+  }catch{ /* First use or incomplete index. */ }
+  if(!data){
+    data=await probeSamples(file);
+    if(dest){
+      fs.mkdirSync(path.dirname(dest),{recursive:true});
+      const tmp=dest+"."+randomUUID();
+      fs.writeFileSync(tmp,Buffer.concat([sha(data),data]));
+      fs.renameSync(tmp,dest);
+    }
+  }
+  const {packets,streams}=JSON.parse(data.toString()) as PacketReport;
   const s=streams[0];
   if(!s||!packets?.length)throw new Error("empty video "+file);
   const [num,den]=s.time_base.split("/").map(Number);
@@ -46,11 +70,11 @@ async function load(file:string){
   return {packets,s,order,nearest,seek};
 }
 const indexes=new Map<string,ReturnType<typeof load>>();
-export function sampleClock(file:string){
+export function sampleClock(file:string,store?:IndexStore){
   const key=file+":"+fileStamp(file);
   let reading=indexes.get(key);
   if(!reading){
-    reading=load(file);
+    reading=load(file,store);
     if(indexes.size>=64)indexes.delete(indexes.keys().next().value!);
     indexes.set(key,reading);
     reading.catch(()=>indexes.delete(key));

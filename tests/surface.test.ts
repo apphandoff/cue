@@ -9,7 +9,7 @@ import WebSocket from "ws";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "../src/mcp.js";
-import { TOOLS, callTool, shutdown } from "../src/tools.js";
+import { TOOLS, callTool, findTool, shutdown } from "../src/tools.js";
 import { startPreview } from "../src/preview/server.js";
 import { REPO, TALK, CAFE, linkAsset } from "./proof-project.js";
 
@@ -18,7 +18,7 @@ const exec = promisify(execFile);
 const PLAN_TOOLS = [
   "project_init", "project_read", "media_hear", "extract_matte", "media_scenes", "apply_edits", "get_op_reference", "edit_undo", "cut_silences",
   "measure_frame", "explain_pose", "get_shot_details", "check_sync", "render_stills", "render_ab", "render_filmstrip", "render_waveform",
-  "preview_serve", "export_video", "get_brand", "update_brand", "extract_brand", "save_blueprint", "list_blueprints", "apply_blueprint",
+  "preview_serve", "export_video", "get_brand", "update_brand", "extract_brand", "save_space", "clone_space", "bind_slots",
   "reverse_motion", "run_script", "code_to_layers", "bind_signal", "unbind_signal", "create_custom_effect", "update_custom_effect",
   "search_sounds", "search_icons",
 ];
@@ -35,6 +35,12 @@ beforeAll(async () => {
 afterAll(async () => { await shutdown(); try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch { /* Windows may still hold a handle; temp dir */ } });
 
 describe("tool surface", () => {
+  it("keeps v0.2 reuse calls compatible without advertising a parallel hierarchy",()=>{
+    for(const name of ["save_blueprint","list_blueprints","apply_blueprint"]){
+      expect(TOOL_NAMES).not.toContain(name);
+      expect(findTool(name)?.name).toBe(name);
+    }
+  });
   it("defines every plan tool exactly once", () => {
     for (const n of PLAN_TOOLS) expect(TOOL_NAMES).toContain(n);
     expect(new Set(TOOL_NAMES).size).toBe(TOOL_NAMES.length);

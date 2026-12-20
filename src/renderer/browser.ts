@@ -1,5 +1,6 @@
 // cue v0.2 — persistent headless Chromium with HTML-in-Canvas + WebGL2, a token-gated localhost file server, the
 // esbuild-bundled page runtime, CDP frame capture, and the media context (asset URLs, probed dims, exact video frames).
+import {AvcGop} from "../media/gop.js";
 import {serveRange,type SourceRange} from "../media/range-stream.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -196,6 +197,7 @@ export class Stage {
   // The socket callback consumes one complete encoded access unit. A local
   // file descriptor imposes backpressure without an unbounded write queue.
   private descriptor?: number;
+  private avc?:AvcGop;
   private sinkError?:Error;
   private encReceived = 0;
   private encWait: (() => void) | null = null;
@@ -208,10 +210,12 @@ export class Stage {
       this.encReceived=0;
       this.encWant=-1;
       this.descriptor=fs.openSync(file,"w");
+      this.avc=cfg.kind==="avc"?new AvcGop(this.descriptor,cfg.width,cfg.height,cfg.fps):undefined;
       this.onSink=b=>{
         this.encReceived++;
         if(!this.sinkError)try{
-          for(let n=0;n<b.length;){
+          if(this.avc)this.avc.push(b);
+          else for(let n=0;n<b.length;){
             const count=fs.writeSync(this.descriptor!,b,n,b.length-n);
             if(!count)throw Error("short encoder file write");
             n+=count;
@@ -235,6 +239,7 @@ export class Stage {
       });
       if(this.encReceived!==n)throw new Error("unexpected number of encoder output packets");
       if(this.sinkError)throw this.sinkError;
+      this.avc?.finish();
       return n;
     }finally{
       this.encReceived=0;
@@ -242,6 +247,7 @@ export class Stage {
       this.encWait=null;
       if(this.descriptor!==undefined)fs.closeSync(this.descriptor);
       this.descriptor=undefined;
+      this.avc=undefined;
     }
   }
   async prepare(effects:string[],out:{width:number;height:number},encoder?:EncoderSettings){
@@ -427,7 +433,7 @@ export async function stillScene(r: Renderer, root: string, project: Project, bu
   const base = await baseMedia(r, root, project);
   if (extra.signals === undefined) extra = { ...extra, signals: await signalBus(r, root, project) };
   const reqs: Array<{ item: VideoItem; src_ms: number; piece: number }> = [];
-  build({ project, media: { ...base, videoFrame: (item, src_ms, piece) => { reqs.push({ item, src_ms: Math.round(src_ms), piece }); return "about:blank"; } }, ...extra });
+  build({ project, direct:true, media: { ...base, videoFrame: (item, src_ms, piece) => { reqs.push({ item, src_ms: Math.round(src_ms), piece }); return "about:blank"; } }, ...extra });
   const frames = new Map<string, string>();
   const maxDim = Math.max(project.stage.width, project.stage.height);
   for (const q of reqs) {
@@ -436,7 +442,7 @@ export async function stillScene(r: Renderer, root: string, project: Project, bu
     frames.set(`${q.item.src}@${q.src_ms}`, r.files.url(await extractStill(root, f, q.src_ms, maxDim)));
   }
   const media: MediaCtx = { ...base, videoFrame: (item, src_ms) => frames.get(`${item.src}@${Math.round(src_ms)}`) ?? "about:blank" };
-  return build({ project, media, ...extra });
+  return {...build({ project, media, direct:true, ...extra }), compiled:extra.direct!==false};
 }
 
 /** The project's signal bus (bind_signal + spectrum layers), loaded for rendering; null when nothing is bound. */

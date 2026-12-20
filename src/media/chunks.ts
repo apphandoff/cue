@@ -3,10 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { walkItems, type Project, type VideoItem } from "../schema.js";
 import {assetPath,cueDir,ensureDir} from "../store.js";
-import {activeAt,shotOffsets,totalDuration} from "../math.js";
+import {totalDuration} from "../math.js";
 import {baseMedia,signalBus,type Renderer} from "../renderer/browser.js";
 import {sceneAtGlobal} from "../renderer/scene.js";
-import type {FrameScene} from "../renderer/types.js";
+import {compileGraph} from "./graph.js";
+import {compileCommand} from "../renderer/direct.js";
+import {pack} from "../renderer/pack.js";
+import type {Samples} from "./decode.js";
 import {contentHash} from "./frames.js";
 import {mixAudio,type AudioInput,type Span} from "./audio.js";
 
@@ -42,7 +45,10 @@ export interface Segment {
   start:number;
   count:number;
   pre:number;
-  frames:string[];
+  samples:Samples;
+  tape?:Buffer;
+  state:string;
+  state_hit:boolean;
 }
 export function cacheHit(file:string){
   const meta=file+".sha256";
@@ -56,90 +62,106 @@ export function publish(tmp:string,file:string){
   fs.writeFileSync(file+".sha256",hash);
 }
 
-/** Resolve active lanes, token values, font files, signals and source times
- * before decoding anything. URLs include content digests but no ephemeral port.
- * Split by the global 2s grid so an aligned draft window can reuse chunks. */
+interface Index {
+  sources:[string,string][];
+  assets:[string,string][];
+  samples:Samples;
+  effects:string[];
+  checksum:string;
+}
 export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerprints,start:number,end:number,
   alpha:boolean,ext:string,settings:unknown,refresh=false){
   const dir=ensureDir(cueDir(root,"cache","chunks"));
-  const base=await baseMedia(r,root,p);
-  const signals=await signalBus(r,root,p);
-  const assets=new Map<string,string>(),sources=new Map<string,string>();
-  const url=(file:string)=>{
-    const key=hash.of(file);
-    if(!assets.has(key))assets.set(key,r.files.url(file)+"?sha="+key);
-    return "cue-file://"+key;
-  };
-  const videoFrame=(item:VideoItem,time:number)=>{
-    const file=assetPath(root,item.src);
-    const key=hash.of(file);
-    sources.set(key,file);
-    return `cue-frame://${key}/${Math.round(time)}/${encodeURIComponent(item.id)}`;
-  };
-  const sc={project:p,direct:true,media:{...base,url,videoFrame},signals,alpha};
-  const fps=p.stage.fps,period=2*fps;
-  // The graph key is independent of frame payload construction. A cache hit
-  // therefore avoids rebuilding and serializing every FrameScene merely to
-  // discover that the chunk is reusable. Source bytes remain part of the
-  // identity, so a same-path replacement invalidates the graph.
-  const sourceDigests = new Map<string,string>();
-  const addSource = (src?: string) => {
-    if (!src || /^https?:\/\//.test(src)) return;
-    const file = assetPath(root, src);
-    if (fs.existsSync(file)) sourceDigests.set(src, hash.of(file));
-  };
-  for (const shot of p.shots) walkItems(shot.items, it => {
-    if (it.type === "video" || it.type === "image") addSource(it.src);
-    for (const fill of it.fills ?? []) if (fill.type === "image" && fill.image) addSource(fill.image.src);
-  });
-  const offsets=shotOffsets(p);
-  const sliceKey=(a:number,b:number)=>{
-    const from=a*1000/fps,to=b*1000/fps;
-    const relevant=p.shots.map((shot,i)=>({shot,offset:offsets[i]})).filter(({offset})=>offset.end_ms>from&&offset.start_ms<to);
-    const serialized=JSON.stringify(relevant);
-    const tokenNames=[...new Set([...serialized.matchAll(/\$([A-Za-z0-9_]+)/g)].map(m=>m[1]))].sort();
-    const usedSources=[...sourceDigests].filter(([src])=>serialized.includes(src)).sort();
-    return digest([p.stage,settings,relevant.map(x=>x.shot.id),serialized,tokenNames.map(k=>[k,(p.tokens as Record<string,unknown>)[k]]),usedSources,p.world]);
-  };
-  const build=(i:number)=>{
-    const t=i*1000/fps;
-    return sceneAtGlobal(sc,t,activeAt(p,t));
-  };
-  const segments:Segment[]=[],effects=new Set<string>();
-  for(let a=start,b;a<end;a=b){
-    b=Math.min(end,(1+Math.floor(a/period))*period);
-    const frames:string[]=[];
-    const first=build(a);
-    const longest=Math.max(0,...first.shots.flatMap(s=>s.plates.map(pl=>pl.trails?.length??0)));
-    const pre=Math.min(a,Math.ceil(longest*fps/1000));
-    const key=digest([revision,fps,a,b,pre,alpha,ext,sliceKey(a,b)]);
+  const stateDir=ensureDir(cueDir(root,"cache","states"));
+  const graph=compileGraph(root,p,hash,start,end,alpha);
+  const sources=new Map(graph.sources),assets=new Map<string,string>(),effects=new Set<string>();
+  const segments:Segment[]=graph.windows.map(({state,start,count,pre})=>{
+    const key=digest([state,settings,ext,"limited-bt709-no-b"]);
     const file=path.join(dir,key+ext);
-    const hit=!refresh&&cacheHit(file);
-    const inspect=(scene:FrameScene)=>{
-      if(scene.fonts.some(f=>/^https?:/.test(f.url))) return;
-      if(scene.splice)effects.add("splice");
-      for(const shot of scene.shots){
-        if(shot.bg.kind==="studio")effects.add("studioGround");
-        for(const f of shot.post)effects.add(f.type);
-        for(const pl of shot.plates){
-          if(pl.mb)effects.add("core.mb");
-          if(pl.dof)effects.add("core.dof");
-          if(pl.trails)effects.add("core.trails");
-          if(pl.matte||pl.amask)effects.add("core.matte");
-          for(const f of pl.fx)effects.add(f.type);
-        }
-      }
-    };
-    inspect(first);
-    if (!hit) for(let i=a-pre;i<b;i++) frames.push(JSON.stringify(i===a?first:build(i)));
-    segments.push({key,path:file,start:a,count:b-a,pre,hit,frames:hit?[]:frames});
+    return {key,path:file,hit:!refresh&&cacheHit(file),start,count,pre,samples:[],state,state_hit:false};
+  });
+  function register(index:Index){
+    for(const [id,file] of index.sources)sources.set(id,file);
+    for(const [id,file] of index.assets)assets.set(id,r.files.url(file)+"?sha="+id);
+    for(const e of index.effects)effects.add(e);
   }
-  return {segments,assets,sources,effects:[...effects]};
+  const build=new Set<Segment>(),active=new Set<string>();
+  for(const [i,s] of segments.entries()){
+    if(s.hit)continue;
+    const file=path.join(stateDir,s.state);
+    try{
+      const index:Index=JSON.parse(fs.readFileSync(file+".json","utf8"));
+      if(index.checksum!==contentHash(file)||index.sources.concat(index.assets).some(([key,f])=>hash.of(f)!==key))throw Error("stale tape");
+      register(index);
+      s.tape=fs.readFileSync(file);s.samples=index.samples;s.state_hit=true;
+    }catch{
+      build.add(s);
+      for(const id of graph.windows[i].items)active.add(id);
+    }
+  }
+  let matteMs=0;
+  if(build.size){
+    const base=await baseMedia(r,root,p,true);
+    const signals=await signalBus(r,root,p);
+    const matteStart=performance.now();
+    const items:VideoItem[]=[];
+    for(const shot of [...p.shots,...p.comps.flatMap(c=>c.shots)])for(const it of shot.items){
+      if(!active.has(it.id)&&p.shots.includes(shot))continue;
+      walkItems([it],v=>{if(v.type==="video"&&["person","object"].includes(v.cutout?.mode??"")&&!v.hidden)items.push(v);});
+    }
+    if(items.length){
+      const {prepareMatte}=await import("./matte.js");
+      for(const item of items){
+        const result=await prepareMatte(root,item,p.stage.fps,assetPath(root,item.src));
+        base.masks!.set(item.id,result.matte_src);
+      }
+    }
+    matteMs=performance.now()-matteStart;
+    for(const segment of build){
+      const files=new Map<string,string>(),clips=new Map<string,string>(),programs=new Set<string>();
+      const url=(file:string)=>{
+        const key=hash.of(file);
+        files.set(key,file);return "cue-file://"+key;
+      };
+      const videoFrame=(item:VideoItem,time:number)=>{
+        const file=assetPath(root,item.src),key=hash.of(file);
+        clips.set(key,file);
+        return "cue-frame://"+key+"/"+Math.round(time)+"/"+encodeURIComponent(item.id);
+      };
+      const sc={project:p,direct:true,media:{...base,url,videoFrame},signals,alpha};
+      const commands=[];
+      for(let i=segment.start-segment.pre;i<segment.start+segment.count;i++){
+        const scene=sceneAtGlobal(sc,i*1000/p.stage.fps);
+        if(scene.splice)programs.add("splice");
+        for(const shot of scene.shots){
+          if(shot.bg.kind==="studio")programs.add("studioGround");
+          for(const fx of shot.post)programs.add(fx.type);
+          for(const pl of shot.plates){
+            if(pl.mb)programs.add("core.mb");
+            if(pl.dof)programs.add("core.dof");
+            if(pl.trails)programs.add("core.trails");
+            if(pl.matte||pl.amask)programs.add("core.matte");
+            for(const fx of pl.fx)programs.add(fx.type);
+          }
+        }
+        const command=compileCommand(scene);
+        segment.samples.push(command.samples);
+        command.samples=[];
+        commands.push(command);
+      }
+      segment.tape=Buffer.from(pack(commands));
+      const file=path.join(stateDir,segment.state),tmp=file+"."+randomUUID();
+      const index:Index={assets:[...files],sources:[...clips],effects:[...programs],samples:segment.samples,
+        checksum:createHash("sha256").update(segment.tape).digest("hex")};
+      fs.writeFileSync(tmp,segment.tape);
+      fs.writeFileSync(tmp+".json",JSON.stringify(index));
+      fs.renameSync(tmp,file);fs.renameSync(tmp+".json",file+".json");
+      register(index);
+    }
+  }
+  return {segments,assets,sources,effects:[...effects],graph_hit:graph.hit,matteMs};
 }
 export type Plan=Awaited<ReturnType<typeof planSegments>>;
-export function resolveFrames(segment:Segment,assets:Map<string,string>):FrameScene[]{
-  return segment.frames.map(s=>JSON.parse(s.replace(/cue-file:\/\/([0-9a-f]{64})/g,(_,key:string)=>assets.get(key)!)));
-}
 
 export async function audioCache(root:string,p:Project,hash:Fingerprints,inputs:AudioInput[],
   opts:{loudnorm:boolean;bitrate?:string;codec:"pcm"|"opus"|"aac";range?:Span}){

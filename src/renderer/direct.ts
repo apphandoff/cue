@@ -1,9 +1,9 @@
-// Turn a resolved, planar plate into texture draws. The general CSS path
-// remains authoritative for layout, arbitrary SVG masks, filters and embeds.
+// Projected draw instructions. Node-side lowering is finished before the
+// command tape goes to the player. There is no runtime CSS classification.
 import {parseColor} from "../color.js";
 import {inv3} from "./mat.js";
 import {HEAD} from "./shaders.js";
-import {renderInk,type InkElement} from "./ink.js";
+import {bakeInk,type InkElement} from "./ink.js";
 import type {DecodeBatch,Picture} from "./decoder.js";
 import type {FrameScene,InkScene,NodeScene,PlateScene} from "./types.js";
 
@@ -20,14 +20,15 @@ export interface Draw {
   shadow?:number;
   url?:string;
   rotation?:number;
-  ink?:NodeScene;
+  ink?:{scene:InkScene;projection:number[];pivot?:number[]};
+  hud?:NonNullable<NodeScene["hud"]>;
   stamp?:string;
   parent?:{inv:number[];size:number[]};
   mask?:{url:string;size:number[];image?:HTMLImageElement};
-  domKey?:string;
+
   // The backing paper, ink, shadow and picture share one opacity.
   group?:Draw[];
-  pixels?:VideoFrame|ImageBitmap|HTMLImageElement|HTMLCanvasElement;
+  pixels?:VideoFrame|ImageBitmap|HTMLImageElement|HTMLCanvasElement|OffscreenCanvas;
 }
 
 export const PLANE=HEAD+`
@@ -79,7 +80,7 @@ function bounds(m:number[],r:Rect,margin=1):Rect{
   const l=Math.floor(Math.min(...xs)-margin),t=Math.floor(Math.min(...ys)-margin);
   return [l,t,Math.ceil(Math.max(...xs)+margin)-l,Math.ceil(Math.max(...ys)+margin)-t];
 }
-function layer(n:NodeScene,rect:Rect,clip=rect,radius=0):Draw{
+function layer(n:Pick<NodeScene,"projection"|"st">,rect:Rect,clip=rect,radius=0):Draw{
   const m=n.projection!;
   return {inv:transpose(inv3(transpose(m))),rect,clip,radius,bounds:bounds(m,clip),opacity:Number(n.st?.opacity??1)};
 }
@@ -104,93 +105,110 @@ function media(n:NodeScene){
   }
   return result;
 }
-function eligible(n:NodeScene){
-  return n.projection&&n.st?.position==="absolute"&&!n.st.filter&&!n.st["clip-path"]&&(!n.st["mask-image"]||n.natural)&&!n.st.display&&n.st.visibility!=="hidden";
+function glyph(n:NodeScene,scene:InkScene):Draw{
+  return {...layer(n,[0,0,1,1]),ink:{scene,projection:n.projection!,pivot:n.pivotHeight}};
 }
-const visible=(c:NodeScene):boolean=>c.st?.visibility==="visible"||!!c.ch?.some(visible);
-/** Editable cards are nested, projected planes. Keep the stock fill, shadow,
- * media and caption in paint order and decline forms with arbitrary CSS. */
-function panels(n:NodeScene){
-  const body=n.ch?.find(c=>c.k==="body");
+function vector(html:string){
+  const svg=html.replace(/<svg(?![^>]*xmlns=)/,'<svg xmlns="http://www.w3.org/2000/svg"');
+  return "data:image/svg+xml;charset=utf-8,"+encodeURIComponent(svg);
+}
+const flat=[1,0,0,0,1,0,0,0,1];
+function lower(n:NodeScene):Draw[]{
+  const st=n.st??{},children=n.ch??[];
   const [,,w,h]=dimensions(n),rect:Rect=[0,0,w,h];
-  const radii=(body?.st?.["border-radius"]??n.st?.["border-radius"]??"0").split(" ").map(px);
-  const r=radii[0];
-  if(radii.some(v=>v!==r)||!n.ch?.some(c=>c.natural))return;
-  const fade=n.st?.opacity!==undefined?layer(n,rect):undefined;
-  if(fade)n={...n,st:{...n.st,opacity:"1"}};
-  const result:Draw[]=[];
-  for(const c of n.ch!){
-    // Blended descendants get their own plate. The hidden layout shells
-    // left behind should not force all neighbouring videos through CSS.
-    if(c.st?.visibility==="hidden"&&!visible(c))continue;
-    if(c.k==="body"&&c.st?.background&&!c.st["clip-path"]){
-      result.push({...layer(n,rect,rect,r),color:parseColor(c.st.background)});
-    }else if(c.k.startsWith("sh_")&&c.st?.["box-shadow"]&&!c.st["mix-blend-mode"]){
-      const parts=c.st["box-shadow"].split(" "),[x,y,b,spread]=parts.map(px);
-      if(!Number.isFinite(x))return;
-      const draw=layer(n,[x-spread,y-spread,w+spread*2,h+spread*2],undefined,r);
-      draw.color=parseColor(parts.slice(4).join(" "));draw.shadow=b;
-      draw.bounds=bounds(n.projection!,draw.clip,b+2);
-      result.push(draw);
-    }else if(eligible(c)&&c.natural&&c.st?.transform==="none"){
-      const [x,y,a,b]=dimensions(c);
-      if(n.st?.overflow==="clip"&&(x<0||y<0||x+a>w+.01||y+b>h+.01))return;
-      const draws=media(c);if(!draws)return;
-      if(r&&x===0&&y===0&&w===a&&h===b&&n.st?.overflow==="clip")for(const d of draws)d.radius=Math.max(d.radius,r);
-      result.push(...draws);
-    }else if(eligible(c)&&c.ch?.length===1&&c.ch[0].ink&&!n.st?.overflow){
-      result.push({...layer(c,[0,0,1,1]),ink:c});
-    }else if(eligible(c)&&c.ch?.length===1&&c.ch[0].k==="graphic"&&c.ch[0].html&&!c.ch[0].html.includes("<text")){
-      const [,,cw,ch]=dimensions(c);
-      result.push({...layer(c,[0,0,cw,ch]),url:"data:image/svg+xml;charset=utf-8,"+encodeURIComponent(c.ch[0].html)});
-    }else return;
-  }
-  return fade?[{...fade,group:result}]:result;
-}
-
-// Split an unstyled absolute stage at video boundaries. CSS text, paths
-// and arbitrary filters remain in runs with their original ancestor. A ghost
-// parent may own a visible child when a matte is pulled out of a group.
-function stage(n:NodeScene,pl:PlateScene,plates:PlateScene[]){
-  const st=n.st;
-  if(!n.projection||!n.ch||!st||st.position!=="absolute"||st.filter||st.display||st.opacity||
-    st["mask-image"]||st["clip-path"]||st["transform-style"]==="preserve-3d"||
-    st["border-radius"]?.split(" ").some(r=>px(r)!==0)||
-    n.ch.some(c=>!c.projection||c.st?.position!=="absolute"))return;
-  const [,,w,h]=dimensions(n);
-  const parent=st.overflow==="clip"?{inv:layer(n,[0,0,w,h]).inv,size:[w,h]}:undefined;
-  const draws:Draw[]=[],runs:PlateScene[]=[];
-  let css:NodeScene[]=[];
-  function flush(){
-    if(!css.length)return;
-    const key=pl.key+"/run/"+runs.length;
-    runs.push({...pl,key,nodes:[{...n,ch:css}]});
-    draws.push({...layer(n,[0,0,w,h]),domKey:key});
-    css=[];
-  }
-  for(const c of n.ch){
-    if((c.st?.visibility??st.visibility)==="hidden"&&!visible(c))continue;
-    const part=eligible(c)?c.natural?media(c):c.at?.["data-type"]==="box"?panels(c):undefined:undefined;
-    if(!part){css.push(c);continue;}
-    flush();
-    for(const d of part){
-      for(const surface of d.group??[d])surface.parent=parent;
-      draws.push(d);
+  const draws:Draw[]=[];
+  const parent={...n,st:{...st,opacity:"1"}};
+  const base=layer(parent,rect);
+  const radius=px(st["border-radius"]);
+  for(const c of children){
+    if(c.projection){
+      const sub=lower(c);
+      if(st.overflow==="clip")for(const d of sub)for(const part of d.group??[d]){
+        part.parent={inv:base.inv,size:[w,h]};
+        if(radius&&px(c.st?.width)===w&&px(c.st?.height)===h)part.radius=Math.max(part.radius,radius);
+      }
+      draws.push(...sub);continue;
     }
+    if(st.visibility==="hidden"||c.st?.visibility==="hidden"||c.k==="soft-fit")continue;
+    if(c.k==="media"){
+      const img=c.ch?.[0];
+      if(!img)continue;
+      const plane=media({...parent,ch:[{...c,ch:[{...img,st:{...img.st,filter:undefined} as unknown as Record<string,string>}]},...children.filter(x=>x.k==="soft-fit")]});
+      if(!plane)throw Error("unsupported media mask on "+n.k);
+      draws.push(...plane);
+    }else if(c.ink)draws.push(glyph(parent,c.ink));
+    else if(c.hud)draws.push({...base,hud:c.hud});
+    else if(c.html?.startsWith("<svg")){
+      draws.push({...base,url:vector(c.html)});
+    }else if(c.st?.["box-shadow"]){
+      const fields=c.st["box-shadow"].split(" ");
+      const [x,y,b,spread]=fields.map(px);
+      if(Number.isFinite(x)){
+        const draw=layer(parent,[x-spread,y-spread,w+spread*2,h+spread*2],undefined,radius);
+        draw.shadow=b;draw.color=parseColor(fields.slice(4).join(" "));
+        draw.bounds=bounds(n.projection!,draw.clip,b+2);draws.push(draw);
+      }
+    }else if(c.st?.background){
+      draws.push({...base,radius:px(c.st["border-radius"])||radius,color:parseColor(c.st.background),opacity:Number(c.st.opacity??1)});
+    }else if(c.ch?.length){
+      draws.push(...lower({...c,projection:n.projection,st:{...st,...c.st}}));
+    }else if(c.html)throw Error("uncompiled embed "+n.k+" / "+c.k);
   }
-  if(!draws.length){
-    // No layout dependencies between absolutely positioned children here.
-    // Drop hidden siblings from this CSS run, retaining visible descendants.
-    if(css.length<n.ch.length)pl.nodes=[{...n,ch:css}];
-    return;
-  }
-  flush();
-  plates.push(...runs);
+  const opacity=Number(st.opacity??1);
+  if(opacity!==1&&draws.length>1)return [{...base,opacity,group:draws}];
+  if(draws.length===1)draws[0].opacity*=opacity;
   return draws;
 }
 
-function drawHud(cv:InkElement,n:NodeScene,hud:NonNullable<NodeScene["hud"]>){
-  const [,,w,h]=dimensions(n),s=Math.min(w,h),sw=hud.width;
+export interface Command {
+  scene:FrameScene;
+  draws:Record<string,Draw[]>;
+  ground:string[];
+  samples:{url:string;size:number}[];
+}
+export function walkDraws(draws:Draw[],visit:(draw:Draw)=>void){
+  for(const d of draws)if(d.group)walkDraws(d.group,visit);else visit(d);
+}
+export function compileCommand(scene:FrameScene):Command{
+  const command:Command={scene,draws:{},ground:[],samples:[]};
+  for(const shot of scene.shots){
+    if(shot.bg.kind==="dom"){
+      const nodes=shot.bg.nodes;
+      shot.bg={kind:"color",color:shot.bg.base};
+      const img=nodes.find(n=>n.tag==="img");
+      if(!img?.at?.src)throw Error("unsupported arbitrary backdrop");
+      const key=shot.key+"/background";
+      const rect=dimensions(img);
+      const dim=nodes.find(n=>n.k==="bgd")?.st?.background;
+      const blur=Number(img.st?.filter?.match(/[\d.]+/)?.[0]??0);
+      command.draws[key]=[{...layer({projection:flat},rect),url:img.at.src,soft:{brightness:1-(dim?parseColor(dim)[3]:0),saturation:1,amount:blur}}];
+      shot.plates.unshift({key,nodes:[],composite:true,kind:"dom",blend:"normal",opacity:1,fx:[],z:-1});
+    }
+    for(const pl of shot.plates){
+      if(command.draws[pl.key])continue;
+      const n=pl.nodes[0];
+      if(n?.isGround&&pl.fx[0]?.type==="studioGround"&&pl.nocam&&!n.st?.opacity&&
+         n.st?.transform==="none"&&dimensions(n).every((v,i)=>v===[0,0,scene.w,scene.h][i])){
+        command.ground.push(pl.key);command.draws[pl.key]=[];
+      }else{
+        const draws=command.draws[pl.key]=pl.nodes.flatMap(lower);
+        walkDraws(draws,d=>{
+          if(!d.url?.startsWith("cue-frame://"))return;
+          const size=Math.max(d.rect[2]/Math.max(.0001,Math.hypot(d.inv[0],d.inv[1])),
+            d.rect[3]/Math.max(.0001,Math.hypot(d.inv[3],d.inv[4])));
+          command.samples.push({url:d.url,size});
+        });
+      }
+      pl.nodes=[];
+    }
+    shot.camCss="";
+  }
+  scene.label="";
+  return command;
+}
+
+function drawHud(cv:InkElement,rect:Rect,hud:NonNullable<NodeScene["hud"]>){
+  const [,,w,h]=rect,s=Math.min(w,h),sw=hud.width;
   const stamp=JSON.stringify([hud,w,h]);
   if(cv.__inkKey===stamp)return;
   cv.__inkKey=stamp;
@@ -234,86 +252,57 @@ async function still(url:string){
 export interface Direct {
   draws:Map<string,Draw[]>;
   ground:Set<string>;
-  dom:FrameScene;
   bounds:Map<string,Rect>;
 }
-export async function prepareDirect(scene:FrameScene,decoder:DecodeBatch){
-  const entries=new Map<InkElement,InkScene>(),groups=new Map<InkElement,string>();
-  const plans=new Map<string,Draw[]>(),ground=new Set<string>();
-  const boxes=new Map<string,Rect>();
-  const glyphs:{pl:PlateScene;n:NodeScene;cv:InkElement;draw:Draw}[]=[];
-  const dom:FrameScene={...scene,shots:[]};
-  for(const shot of scene.shots){
-    const plates:PlateScene[]=[];
-    for(const pl of shot.plates){
-      const n=pl.nodes[0],child=n?.ch?.[0];
-      let draws:Draw[]|undefined;
-      if(pl.nodes.length===1&&eligible(n)){
-        const [,,w,h]=dimensions(n);
-        if(n.natural)draws=media(n);
-        else if(n.at?.["data-type"]==="box"){
-          // Keep a fading card together. Applying opacity to its individual
-          // draws would leak the backing paper through the moving image.
-          if(n.st?.opacity&&pl.kind==="dom"&&!pl.fx.length){
-            const {opacity,...st}=n.st;
-            draws=panels({...n,st});
-            if(draws)pl.opacity*=Number(opacity);
-          }else draws=panels(n);
-        }
-        else if(n.ch?.length===1&&child?.ink){
-          draws=[{...layer(n,[0,0,1,1]),ink:n}];
-        }else if(n.ch?.length===1&&child?.hud){
-          const cv=canvasFor(shot.key+"/"+pl.key+"/"+n.k);
-          drawHud(cv,n,child.hud);
-          draws=[{...layer(n,[0,0,w,h]),pixels:cv,stamp:cv.__inkKey}];
-        }else if(n.isGround&&pl.fx[0]?.type==="studioGround"&&n.st?.transform==="none"&&
-          pl.nocam&&!n.st.opacity&&w===scene.w&&h===scene.h&&px(n.st.left)===0&&px(n.st.top)===0){
-          ground.add(pl.key);
-          draws=[];
-        }
+export function bindAssets(commands:Command[],assets:Record<string,string>){
+  const asset=(url:string)=>url.replace(/cue-file:\/\/([a-f0-9]{64})/g,(_,k)=>assets[k]);
+  for(const {scene,draws} of commands){
+    for(const f of scene.fonts)f.url=asset(f.url);
+    for(const [k,url] of Object.entries(scene.luts))scene.luts[k]=asset(url);
+    for(const shot of scene.shots)for(const fx of [...shot.post,...shot.plates.flatMap(p=>p.fx)])
+      if(typeof fx.p.image==="string")fx.p.image=asset(fx.p.image);
+    for(const d of Object.values(draws))walkDraws(d,item=>{if(item.url)item.url=asset(item.url);});
+  }
+}
+export function prepareTape(commands:Command[]){
+  return commands.map(({scene,draws,ground})=>{
+    const direct:Direct={draws:new Map(Object.entries(draws)),ground:new Set(ground),bounds:new Map()};
+    const requests:{url:string;apply:(pic:Picture)=>void}[]=[],stills:(()=>Promise<void>)[]=[];
+    const stack=new Map<string,import("./types.js").Rect[]>();
+    const glyphs:{d:Draw;p:PlateScene;shot:string}[]=[];
+    for(const shot of scene.shots)for(const p of shot.plates){
+      const list=draws[p.key];
+      if(list.length)direct.bounds.set(p.key,list[0].bounds);
+      walkDraws(list,d=>{
+        const {url,mask}=d;
+        if(d.ink)glyphs.push({d,p,shot:shot.key});
+        if(d.hud)stills.push(async()=>{
+          const cv=canvasFor(p.key);
+          drawHud(cv,d.rect,d.hud!);d.pixels=cv;d.stamp=cv.__inkKey;
+        });
+        if(mask)stills.push(async()=>{mask.image=await still(mask.url);});
+        if(!url)return;
+        if(url.startsWith("cue-frame://"))requests.push({url,apply:pic=>{d.pixels=pic.image;d.rotation=pic.rotation;}});
+        else stills.push(async()=>{d.pixels=await still(url);d.stamp=url;});
+      });
+    }
+    glyphs.sort((a,b)=>a.d.ink!.scene.phrase.y-b.d.ink!.scene.phrase.y);
+    for(const {d,p,shot} of glyphs){
+      const {scene:run,pivot}=d.ink!;
+      const m=d.ink!.projection.slice(),opacity=d.opacity;
+      const ink=bakeInk(run,stack,shot);
+      if(pivot)for(let i=0;i<3;i++)m[i+6]+=ink.height*pivot[i];
+      Object.assign(d,layer({projection:m},ink.rect),{opacity,pixels:ink.pixels,stamp:ink.key});
+      if(draws[p.key].length===1)direct.bounds.set(p.key,d.bounds);
+      const light=p.fx.find(f=>f.type==="worldLight");
+      if(light?.u){
+        const [x,y,w,h]=ink.box;
+        const [l,t,a,b]=bounds(m,[x,y,w,h],0);
+        light.u.origin=[l+.5*a,t+.5*b];light.u.extent=[a,b];
       }
-      if(!draws&&pl.nodes.length===1&&n.at?.["data-type"]==="box")draws=stage(n,pl,plates);
-      if(draws){
-        plans.set(pl.key,draws);
-        for(const d of draws)for(const draw of d.group??[d])if(draw.ink){
-          const ink=draw.ink,cv=canvasFor(shot.key+"/"+pl.key+"/"+ink.k);
-          entries.set(cv,ink.ch![0].ink!);groups.set(cv,shot.key);
-          glyphs.push({pl,n:ink,cv,draw});
-        }
-        if(draws.length)boxes.set(pl.key,draws[0].bounds);
-      }else plates.push(pl);
     }
-    if(plates.length||shot.bg.kind==="dom")dom.shots.push({...shot,plates});
-  }
-  const requests:{url:string;apply:(pic:Picture)=>void}[]=[];
-  const assets:Promise<void>[]=[];
-  for(const draws of plans.values())for(const entry of draws)for(const d of entry.group??[entry]){
-    const url=d.url,mask=d.mask;
-    if(!url)continue;
-    if(mask)assets.push(still(mask.url).then(img=>{mask.image=img;}));
-    if(url.startsWith("cue-frame://")){
-      requests.push({url,apply:pic=>{d.pixels=pic.image;d.rotation=pic.rotation;}});
-    }else assets.push(still(url).then(img=>{d.pixels=img;d.stamp=url;}));
-  }
-  function resolve(n:NodeScene){
-    const url=n.at?.src;
-    if(url?.startsWith("cue-frame://")){
-      requests.push({url,apply:pic=>{n.tag="img";n.frame=pic;delete n.at!.src;}});
-    }
-    n.ch?.forEach(resolve);
-  }
-  for(const s of dom.shots)for(const p of s.plates)p.nodes.forEach(resolve);
-  await Promise.all([decoder.pictures(requests),renderInk(entries,groups),...assets]);
-  for(const {pl,n,cv,draw} of glyphs){
-    const rect:Rect=[px(cv.style.left),px(cv.style.top),cv.width,cv.height];
-    if(n.pivotHeight&&cv.__inkBounds){
-      const height=cv.__inkBounds.h;
-      n.projection=n.projection!.map((v,i)=>i>=6?v+height*n.pivotHeight![i-6]:v);
-    }
-    Object.assign(draw,layer(n,rect));
-    draw.pixels=cv;draw.stamp=cv.__inkKey;
-    const list=plans.get(pl.key)!;
-    if(list.length===1&&list[0]===draw)boxes.set(pl.key,draw.bounds);
-  }
-  return {draws:plans,ground,bounds:boxes,dom};
+    return {direct,scene,async load(decoder:DecodeBatch){
+      await Promise.all([decoder.pictures(requests),...stills.map(f=>f())]);
+    }};
+  });
 }

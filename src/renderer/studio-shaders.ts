@@ -3,6 +3,35 @@ import { GROUND } from "./material-shaders.js";
 
 export const STUDIO_FS:Record<string,string>={
   studioGround:GROUND,
+  ramp:HEAD+`
+uniform vec4 u_colors[32],u_sites[16];
+uniform float u_stops[32];
+uniform int u_kind,u_n;
+uniform vec2 u_dir;
+vec4 at(int i){vec4 c=u_colors[i];return vec4(srgb2lin(c.rgb)*c.a,c.a);}
+void main(){
+  vec2 p=v_uv-.5;
+  if(u_kind==4){
+    vec4 result=vec4(0.);float sum=0.;
+    for(int i=0;i<16;i++){
+      if(i>=u_n)break;
+      vec4 site=u_sites[i];
+      vec2 v=(v_uv-site.xy)/vec2(site.z*site.w,site.z);
+      float w=exp(-3.*dot(v,v));
+      result+=at(i)*w;sum+=w;
+    }
+    o=result/max(.00001,sum);return;
+  }
+  float q=.5+dot(p*u_res,u_dir)/dot(u_res,abs(u_dir));
+  if(u_kind==1)q=length(p)*1.41421356;
+  if(u_kind==2)q=fract(atan(p.y,p.x)/(2.*PI)+.5);
+  if(u_kind==3)q=abs(p.x)+abs(p.y);
+  o=at(0);
+  for(int i=1;i<32;i++){
+    if(i>=u_n)break;
+    o=mix(o,at(i),clamp((q-u_stops[i-1])/max(.00001,u_stops[i]-u_stops[i-1]),0.,1.));
+  }
+}`,
   cyclorama:HEAD+`
 uniform vec4 u_center,u_corner;
 uniform vec3 u_cam;

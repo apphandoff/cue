@@ -85,6 +85,7 @@ export interface PlateScene {
 }
 
 export type BgScene =
+  | {kind:"ramp";gradient:import("../schema.js").Gradient}
   | {kind:"room";u:Record<string,number|number[]>}
   | {kind:"studio";u:Record<string,number|number[]>}
   | { kind: "color"; color: [number, number, number, number] }
@@ -128,6 +129,7 @@ export interface DecodeJob {
   raw:string;format:"RGBA"|"I420";first:number;last:number;width:number;height:number;
 }
 export interface FrameScene {
+  compiled?:boolean;
   splice?:SpliceScene;
   fps?:number;
   w: number; h: number;

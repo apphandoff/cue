@@ -1,7 +1,7 @@
 import type { InkScene, TypePhrase, KinState, Rect } from "./types.js";
 import type { Design } from "../typography.js";
 
-type Context=CanvasRenderingContext2D;
+type Context=CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D;
 type Voice=NonNullable<Design["inline_spans"]>[number]|NonNullable<Design["two_tier_lockup"]>;
 type Word=Rect&{text:string;index:number;face:string;ls:number;baseline:number;dx:number;dy:number;sx:number;sy:number;space:number;voice?:Voice;hardBreak:boolean;shared:boolean;hero:boolean};
 type Layout={words:Word[];w:number;h:number;top:number;left:number;lines:number};
@@ -150,7 +150,8 @@ function fill(ctx:Context,g:NonNullable<Design["gradient_fill"]>,w:number,h:numb
   return grad;
 }
 
-function paint(el:InkElement,scene:InkScene,l:Layout,dy:number) {
+type Atlas=OffscreenCanvas&{__inkKey?:string;__inkBounds?:Layout};
+function paint(el:InkElement|Atlas,scene:InkScene,l:Layout,dy:number,dpi=1) {
   const {phrase:p,units,clock:t}=scene,d=p.design;
   const stamp=JSON.stringify([p,units,scene.peers,d.word_timings||d.wipe_highlight||d.light_veil_reveal||scene.cursor?t:0,dy]);
   if(stamp===el.__inkKey)return;
@@ -161,13 +162,15 @@ function paint(el:InkElement,scene:InkScene,l:Layout,dy:number) {
     b?.padding_x??0,b?.padding_y??0,...(units??[]).map(u=>Math.max(Math.abs(u.tx),Math.abs(u.ty))+2*u.b)));
   const width=Math.max(p.w,l.w+l.left);
   const W=Math.ceil(width+pad*2),H=Math.ceil(l.h+pad*2);
-  if(el.width!==W)el.width=W;
-  if(el.height!==H)el.height=H;
+  if(el.width!==W*dpi)el.width=W*dpi;
+  if(el.height!==H*dpi)el.height=H*dpi;
+  if(el instanceof HTMLCanvasElement){
   el.style.left=-pad+"px";el.style.top=(l.top+dy-pad)+"px";
   el.style.width=W+"px";el.style.height=H+"px";
   el.dataset.pad=String(pad);el.dataset.lines=String(l.lines);
-  const ctx=el.getContext("2d",{willReadFrequently:true})!;
-  ctx.clearRect(0,0,W,H);ctx.save();ctx.translate(pad,pad-l.top);
+  }
+  const ctx=el.getContext("2d")! as Context;
+  ctx.clearRect(0,0,W*dpi,H*dpi);ctx.save();ctx.scale(dpi,dpi);ctx.translate(pad,pad-l.top);
   if(b&&b.shape!=="none"){
     ctx.save();ctx.fillStyle=b.fill_color;ctx.globalAlpha=b.opacity;
     const full=b.shape==="full_bar";
@@ -226,12 +229,12 @@ function paint(el:InkElement,scene:InkScene,l:Layout,dy:number) {
         ctx.strokeText(s,0,0);
       }
       if(sh){
-        ctx.save();ctx.shadowColor=sh.color;ctx.shadowBlur=sh.blur_px;ctx.globalAlpha*=sh.opacity;
-        ctx.shadowOffsetX=sh.offset_x;ctx.shadowOffsetY=sh.offset_y;ctx.fillText(s,0,0);ctx.restore();
+        ctx.save();ctx.shadowColor=sh.color;ctx.shadowBlur=sh.blur_px*dpi;ctx.globalAlpha*=sh.opacity;
+        ctx.shadowOffsetX=sh.offset_x*dpi;ctx.shadowOffsetY=sh.offset_y*dpi;ctx.fillText(s,0,0);ctx.restore();
       }
       const glow=hot?.glow??w.voice?.glow??d.outer_glow;
       if(glow){
-        ctx.save();ctx.shadowBlur=glow.radius_px;ctx.shadowColor=glow.color;
+        ctx.save();ctx.shadowBlur=glow.radius_px*dpi;ctx.shadowColor=glow.color;
         for(let j=0;j<Math.ceil(glow.intensity);j++){ctx.globalAlpha=op*Math.min(1,glow.intensity-j)*(u?.o??1);ctx.fillText(s,0,0);}
         ctx.restore();
       }
@@ -267,10 +270,51 @@ function paint(el:InkElement,scene:InkScene,l:Layout,dy:number) {
     ctx.fillStyle=p.color;ctx.fillRect(caret[0],caret[1],Math.max(2,p.size*.045),caret[2]);
   }
   ctx.restore();
+  return [-pad,l.top+dy-pad,W,H] as [number,number,number,number];
+}
+
+type InkTile={key:string;pixels:Atlas;rect:[number,number,number,number];height:number;box:[number,number,number,number]};
+const atlas=new Map<string,InkTile>();
+let allocated=0,measureCtx:OffscreenCanvasRenderingContext2D;
+
+// Browsers do all shaping, kerning and rasterization. Paint clocks partition
+// only when visible ink changes. A camera move never invalidates a glyph.
+export function bakeInk(scene:InkScene,stacks:Map<string,Rect[]>,shot:string):InkTile{
+  const ctx=measureCtx??=new OffscreenCanvas(1,1).getContext("2d")!;
+  const p=scene.phrase,d=p.design,t=d.auto_clear_stack,clock=scene.clock;
+  const n=d.word_timings?.filter(([start])=>start<=clock).length;
+  const active=d.word_timings?.findIndex(([a,b])=>a<=clock&&clock<b);
+  const layout=arrange(ctx,!d.fixed_slot_layout&&!d.shared_word_lock&&d.reveal_words&&n?
+    {...scene,phrase:{...p,content:p.content.split(/\s+/).slice(0,n).join(" ")}}:scene);
+  let dy=0;
+  if(t){
+    const key=shot+"/"+(typeof t==="object"?t.group:"default");
+    const boxes=stacks.get(key)??[],pad=d.background_box?.padding_y??0;
+    const x=p.x+layout.left,y=p.y+layout.top-pad;
+    for(const r of boxes)if(r.x<x+layout.w&&x<r.x+r.w)dy=Math.max(dy,r.y+r.h+gutter(d)-y);
+    boxes.push({x,y:y+dy,w:layout.w,h:layout.h+pad*2});stacks.set(key,boxes);
+  }
+  const phase=d.wipe_highlight||d.light_veil_reveal||d.active_word_style?.highlight_pill?clock:
+    [n,active,scene.cursor&&Math.floor(clock/470)%2];
+  const key=JSON.stringify([p,scene.peers,scene.units,scene.character,phase,dy]);
+  const hit=atlas.get(key);
+  if(hit){atlas.delete(key);atlas.set(key,hit);return hit;}
+  const pixels=new OffscreenCanvas(1,1) as Atlas;
+  const dpi=p.w<=2048?2:1;
+  const rect=paint(pixels,scene,layout,dy,dpi)!;
+  const tile:InkTile={pixels,key,rect,height:layout.h,box:[layout.left,layout.top+dy,layout.w,layout.h]};
+  allocated+=pixels.width*pixels.height;
+  while(atlas.size&&allocated>16000000){
+    const old=atlas.values().next().value!;
+    allocated-=old.pixels.width*old.pixels.height;
+    atlas.delete(old.key);
+  }
+  atlas.set(key,tile);
+  return tile;
 }
 export async function renderInk(entries:Map<InkElement,InkScene>,direct?:Map<InkElement,string>){
   if(!entries.size)return;
-  const decoding:Promise<void>[]=[];
+
   const ctx=document.createElement("canvas").getContext("2d")!;
   const stacks=new Map<string,Rect[]>();
   for(const [el,scene] of [...entries].sort((a,b)=>a[1].phrase.y-b[1].phrase.y)){
@@ -299,24 +343,13 @@ export async function renderInk(entries:Map<InkElement,InkScene>,direct?:Map<Ink
       for(const r of earlier)if(r.x<x+l.w&&x<r.x+r.w)dy=Math.max(dy,r.y+r.h+gap-y);
       earlier.push({x,y:y+dy,w:l.w,h:l.h+2*pad});stacks.set(name,earlier);
     }
-    const old=el.__inkKey;
+
     paint(el,scene,l,dy);
     if(direct?.has(el))continue;
-    // Chromium's texElementSubImage2D samples nested canvases at the plate
-    // origin. Use a decoded image for DOM plates, reusing static glyph runs.
-    el.style.visibility="hidden";
-    let img=el.nextElementSibling as HTMLImageElement|null;
-    if(!img||img.tagName!=="IMG"){
-      img=document.createElement("img");img.dataset.ink="1";el.after(img);
-    }
-    if(old!==el.__inkKey||!img.src){
-      img.style.cssText=el.style.cssText;img.style.visibility="";
-      img.src=el.toDataURL();decoding.push(img.decode());
-    }
     const outer=el.closest<HTMLElement>(".it");
     if(outer&&!outer.dataset.fixedH){outer.style.height=l.h+"px";outer.style.width=width+"px";}
   }
-  await Promise.all(decoding);
+
 }
 
 export function inkMetrics(el:InkElement){

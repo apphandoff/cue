@@ -4,6 +4,7 @@
 import path from "node:path";
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import { TypeDesign } from "../typography.js";
 import { evaluateProject } from "../tokens.js";
 import { studioFx, groundUniforms, findSurface } from "./materials.js";
 import { activeSplice } from "./splice.js";
@@ -1005,6 +1006,20 @@ class ShotBuilder {
     const ws = this.num(it, "word_spacing", t);
     const color = String(this.lane(it, "color", t));
     const fam = this.fonts.family(it.font, it.font_url);
+    if(this.sc.direct&&!it.design){
+      const sh=this.shadowValues(it,t).find(s=>s.type==="drop");
+      const spans=it.styles?.flatMap(run=>[...it.content.matchAll(/\S+/gu)].flatMap((m,word_index)=>{
+        if(m.index>=run.end||m.index+m[0].length<=run.start)return [];
+        const {family:font,weight,italic,size,color}=run.style;
+        return [{word_index,font_family:font,weight,italic,size,color}];
+      }));
+      it={...it,design:TypeDesign.parse({letter_spacing:ls,auto_clear_stack:false,inline_spans:spans,
+        ...(sh?{drop_shadow:{offset_x:sh.x,offset_y:sh.y,color:sh.color,blur_px:sh.blur,opacity:sh.opacity}}:{}),
+        ...(it.stroke?.enabled?{outline:{color:it.stroke.color??"#000",width_px:it.stroke.width??1}}:{}),
+        ...(it.pill_bg?{background_box:{shape:"rounded_card",fill_color:it.pill_bg.color,corner_radius:it.pill_bg.radius,
+          padding_x:it.pill_bg.padding_x,padding_y:it.pill_bg.padding_y}}:{}),
+      })};
+    }
     if(it.design){
       const d=it.design;
       const phrase=(item:TextItem):TypePhrase=>{
@@ -1035,7 +1050,7 @@ class ShotBuilder {
       const m=it.motions?.find(perUnit);
       const character=m?m.unit!=="word":false;
       const n=character?Array.from(current.content.replace(/\s/g,"")).length:current.content.trim().split(/\s+/).length;
-      const units=m?Array.from({length:n},(_,i)=>this.unitKin(it,t,i,n,size,undefined,false)):undefined;
+      const units=m||it.entrance?.stagger_mode||it.exit?.stagger_mode?Array.from({length:n},(_,i)=>this.unitKin(it,t,i,n,size,undefined,false)):undefined;
       vis.push({k:"ink",tag:"canvas",cls:"pv",at:{"data-text":"ink"},st:{position:"absolute","pointer-events":"none"},
         ink:{phrase:current,peers,clock:t-it.start_ms,units,character,cursor:m?.cursor}});
       return;
@@ -1266,6 +1281,19 @@ class ShotBuilder {
     const shadow = this.shadowValues(it, t).filter((s) => s.type !== "inner").map((s) => `${px(s.x)} ${px(s.y)} ${px(s.blur)} ${cssColor(s.color, s.opacity)}`);
     if (shadow.length) st["text-shadow"] = shadow.join(", ");
     const activeScale = it.active_scale ?? 1.08;
+    if(this.sc.direct){
+      const words=pg.lines.flat();
+      const upper=(it.text_case??(style==="bold-pop"?"upper":"none"))==="upper";
+      const content=pg.lines.map(line=>line.map(w=>upper?w.text.toUpperCase():w.text).join(" ")).join("\n");
+      const design=TypeDesign.parse({auto_clear_stack:false,inline_spans:words.flatMap((w,word_index)=>{
+        const hot=w.active&&hl!=="none",spoken=style==="karaoke"&&w.spoken;
+        return hot||spoken?[{word_index,color:it.active_color,stretch:hot&&hl==="pop"?1+(activeScale-1)*ease("settle",w.since/120):1}]:[];
+      }),outline:it.stroke?{width_px:it.stroke.width,color:it.stroke.color}:undefined,
+        background_box:it.bg?{shape:"rounded_card",padding_x:it.bg.padding_x,padding_y:it.bg.padding_y,corner_radius:it.bg.radius,fill_color:it.bg.color}:undefined});
+      vis.push({k:"ink",ink:{phrase:{id:it.id,content,design,size,weight,italic:false,family:fam,color,
+        align:"center",lineHeight:1.18,x:it.x,y:it.y,w},peers:[],clock:t-it.start_ms}});
+      return;
+    }
     let html = "";
     for (const line of pg.lines) {
       const lst = it.bg ? `display:inline-block;background:${cssColor(it.bg.color)};padding:${px(it.bg.padding_y)} ${px(it.bg.padding_x)};border-radius:${px(it.bg.radius)};margin:${px(size * 0.06)} 0` : "display:inline-block";
@@ -1639,6 +1667,7 @@ function buildBg(b: ShotBuilder, shot: Shot, project: Project, media: MediaCtx):
     case "gradient": {
       const g = raw.gradient;
       const mesh = g.type === "mesh" && g.mesh ? { ...g.mesh, drift: animated("drift") ? knob("drift") : g.mesh.drift, speed: animated("speed") ? knob("speed") : g.mesh.speed } : g.mesh;
+      if(b.sc.direct)return {bg:{kind:"ramp",gradient:{...g,mesh}},post:postOrUndef};
       const css = gradientCss({ ...g, mesh } as Gradient, b.W, b.H, undefined, undefined, b.tg);
       return { bg: { kind: "dom", base: [0, 0, 0, 1], nodes: [{ k: "bg", st: { position: "absolute", inset: "0", "background-image": css } }] }, post: postOrUndef };
     }

@@ -2,7 +2,8 @@
 // plate inside an HTML-in-Canvas <canvas>, patches only what changed each frame, waits for fonts/images, lays out
 // line-mode kinetic text, then hands the plates to the WebGL2 compositor. Also measures layout for lint.
 import {DecodeBatch} from "./decoder.js";
-import {prepareDirect} from "./direct.js";
+import {bindAssets,prepareTape,compileCommand,type Command} from "./direct.js";
+import {unpack} from "./pack.js";
 import type {DecodeJob,EncoderSettings} from "./types.js";
 import { Compositor } from "./gl.js";
 import { kinCss } from "./trajectory.js";
@@ -208,35 +209,12 @@ function scopeSvg(markup: string): string {
 
 import { renderInk,inkMetrics } from "./ink.js";
 const inkQueue=new Map<HTMLCanvasElement,NonNullable<NodeScene["ink"]>>();
-// texElementSubImage2D samples a nested canvas at the origin of its
-// containing plate. When CSS must composite a video (layout, filters,
-// clipping), decode its correctly oriented pixels into an image instead.
-// Never serialize a frame to the filesystem or send it back to Node.
-const cssFrames=new WeakMap<HTMLImageElement,NonNullable<NodeScene["frame"]>>();
-async function paintMedia(el:HTMLImageElement,pic:NonNullable<NodeScene["frame"]>){
-  if(cssFrames.get(el)===pic)return;
-  const {image:img,rotation}=pic;
-  const w=img instanceof VideoFrame?img.displayWidth:img.width;
-  const h=img instanceof VideoFrame?img.displayHeight:img.height;
-  const cv=new OffscreenCanvas(rotation%180?h:w,rotation%180?w:h);
-  const g=cv.getContext("2d")!;
-  g.translate(cv.width/2,cv.height/2);
-  g.rotate(-rotation*Math.PI/180);
-  g.drawImage(img,-w/2,-h/2);
-  const url=URL.createObjectURL(await cv.convertToBlob());
-  try{
-    el.src=url;
-    await el.decode();
-    cssFrames.set(el,pic);
-  }finally{URL.revokeObjectURL(url);}
-}
 function patchNode(el: El, n: NodeScene): void {
   if(n.ink)inkQueue.set(el as HTMLCanvasElement,n.ink);
   if (n.cls !== undefined && el.className !== n.cls) el.className = n.cls;
   patchStyle(el, n.st);
   patchAttrs(el, n.at);
-  if(n.frame)pending.push(paintMedia(el as HTMLImageElement,n.frame));
-  else if(el instanceof HTMLImageElement)cssFrames.delete(el);
+
   if (n.html !== undefined) {
     if (el.__html !== n.html) {
       const html = n.html.includes("GEN{") ? resolveGen(n.html) : n.html;
@@ -306,21 +284,15 @@ async function loadLuts(scene: FrameScene): Promise<void> {
     if(f.type==="studioTexture"&&f.p.image)await comp!.loadImage(String(f.p.image));
 }
 
-const raf = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
-/** Wait until the canvas subtree has a fresh paint record (HTML-in-Canvas "paint" event; rAF fallback). */
-function painted(): Promise<void> {
-  return new Promise<void>((resolve) => {
-    let done = false;
-    const fin = () => { if (!done) { done = true; resolve(); } };
-    if ("onpaint" in canvas) {
-      canvas.addEventListener("paint", fin, { once: true });
-      (canvas as unknown as { requestPaint?: () => void }).requestPaint?.();
-    }
-    requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(fin)));
+// Only the interactive DOM inspection surface needs a compositor paint.
+function previewPaint(){
+  return new Promise<void>(resolve=>{
+    canvas.addEventListener("paint",()=>resolve(),{once:true});
+    (canvas as unknown as {requestPaint?:()=>void}).requestPaint?.();
+    requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()));
   });
 }
 
-/** Patch the DOM for a scene (no GPU work). */
 async function layout(scene: FrameScene): Promise<{ els: Map<string, HTMLElement>; bgEls: Map<string, HTMLElement>; bounds: Map<string, [number, number, number, number]> }> {
   pending = [];
   await loadFonts(scene);
@@ -443,9 +415,26 @@ async function frame(scene: FrameScene, encodeThis = false): Promise<{ ms: numbe
   const t0 = performance.now();
   if (!comp || comp.W !== scene.w || comp.H !== scene.h) { document.body.innerHTML = ""; plates.clear(); init(scene.w, scene.h); }
   await loadLuts(scene);
+  inspection=undefined;
+  if(scene.compiled){
+    await loadFonts(scene);
+    inspection=structuredClone(scene);
+    const [entry]=prepareTape([compileCommand(scene)]);
+    const decoder=new DecodeBatch([]);
+    const c=comp!;
+    try{
+      await entry.load(decoder);
+      c.direct=entry.direct;
+      c.resetTemporal();
+      c.tvRange=encodeThis&&encTv;
+      c.render(scene,new Map(),new Map(),entry.direct.bounds);
+      if(encodeThis&&enc)await encodeCanvas();
+      return {ms:performance.now()-t0,plates:entry.direct.draws.size};
+    }finally{decoder.close();c.direct=undefined;}
+  }
   const { els, bgEls, bounds } = await layout(scene);
   const t1 = performance.now();
-  await painted();
+  await previewPaint();
   const t2 = performance.now();
   comp!.direct=undefined;
   comp!.tvRange = encodeThis && encTv;
@@ -455,7 +444,9 @@ async function frame(scene: FrameScene, encodeThis = false): Promise<{ ms: numbe
   return { ms: performance.now() - t0, plates: els.size };
 }
 
+let inspection:FrameScene|undefined;
 async function layoutOnly(scene: FrameScene): Promise<void> {
+  inspection=undefined;
   if (!comp || comp.W !== scene.w || comp.H !== scene.h) { document.body.innerHTML = ""; plates.clear(); init(scene.w, scene.h); }
   await layout(scene);
 }
@@ -470,7 +461,10 @@ function b64(u8: Uint8Array): string {
 const w = window as unknown as Record<string, unknown>;
 w.__cueFrame = frame;
 w.__cueLayout = layoutOnly;
-w.__cueMeasure = measure;
+w.__cueMeasure = async()=>{
+  if(inspection)await layoutOnly(inspection);
+  return measure();
+};
 /** 16-bit RGB(A) of the last frame, base64 little-endian */
 w.__cueRead16 = (alpha: boolean, withAlpha: boolean) => {
   const px = comp!.read16(alpha);
@@ -542,7 +536,11 @@ w.__cuePrepare=async({width,height,outputWidth,outputHeight,effects,encoder}:{wi
   return String(gl.getParameter(info?.UNMASKED_RENDERER_WEBGL??gl.RENDERER));
 };
 w.__cueBatch=async(url:string,encode:boolean)=>{
-  const {frames,jobs,pre,raw,size}=await (await fetch(url)).json() as {frames:FrameScene[];jobs:DecodeJob[];pre:number;raw:number;size:{width:number;height:number}};
+  const {tape,jobs,pre,raw,size,assets}=await (await fetch(url)).json() as {
+    tape:string;jobs:DecodeJob[];pre:number;raw:number;size:{width:number;height:number};assets:Record<string,string>};
+  const commands=unpack<Command>(new Uint8Array(await (await fetch(tape)).arrayBuffer()));
+  bindAssets(commands,assets);
+  const frames=commands.map(c=>c.scene);
   const decoder=new DecodeBatch(jobs);
   const stats={decode_open:0,layout:0,paint:0,draw:0,submit:0,dom_frames:0,frames:frames.length};
   const t0=performance.now();
@@ -553,22 +551,19 @@ w.__cueBatch=async(url:string,encode:boolean)=>{
     c.resetTemporal();
     await Promise.all([decoder.open(),...frames.map(loadFonts)]);
     stats.decode_open=performance.now()-t0;
-    for(const [i,scene] of frames.entries()){
+    const compile=performance.now();
+    const sequence=prepareTape(commands);
+    stats.layout=performance.now()-compile;
+    const empty=new Map<string,HTMLElement>();
+    for(const [i,entry] of sequence.entries()){
       const a=performance.now();
+      const {scene,direct}=entry;
       await loadLuts(scene);
-      const direct=await prepareDirect(scene,decoder);
+      await entry.load(decoder);
       c.direct=direct;
-      const b=performance.now();
-      let els=new Map<string,HTMLElement>(),bgEls=new Map<string,HTMLElement>();
-      if(direct.dom.shots.length){
-        const result=await layout(direct.dom);
-        els=result.els;bgEls=result.bgEls;
-        result.bounds.forEach((v,k)=>direct.bounds.set(k,v));
-        await painted();stats.dom_frames++;
-      }
       const d=performance.now();
       c.tvRange=encode&&encTv;
-      c.render(scene,els,bgEls,direct.bounds);
+      c.render(scene,empty,empty,direct.bounds);
       const e=performance.now();
       if(i>=pre){
         if(encode)await encodeCanvas();
@@ -579,7 +574,7 @@ w.__cueBatch=async(url:string,encode:boolean)=>{
       }
       decoder.advance(i);
       c.direct=undefined;
-      stats.layout+=b-a;stats.paint+=d-b;stats.draw+=e-d;stats.submit+=performance.now()-e;
+      stats.decode_open+=d-a;stats.draw+=e-d;stats.submit+=performance.now()-e;
     }
     if(c.gl.isContextLost())throw new Error("GPU context lost during export");
     return {...stats,...decoder.stats()};
