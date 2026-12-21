@@ -3,7 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import {callTool, shutdown} from "../src/tools.js";
 import {decodeWindows,type exportVideo} from "../src/media/export.js";
-import type {Segment} from "../src/media/chunks.js";
+import {Fingerprints,type Segment} from "../src/media/chunks.js";
+import {compileGraph} from "../src/media/graph.js";
+import {ProjectSchema} from "../src/schema.js";
 import {colorTagAndPtsCheck,packetReport,tag709} from "../src/media/integrity.js";
 import {run} from "../src/media/ffprobe.js";
 import {sampleSelection} from "../src/media/sampling.js";
@@ -23,6 +25,27 @@ afterAll(async()=>{
 });
 
 describe("v0.3 public range, cache and review path",()=>{
+  it("tracks quiet release, drift time and camera tangents without flushing distant windows",()=>{
+    const fingerprints=new Fingerprints(project);
+    function states(change=0,quiet=false,drift=false){
+      const p=ProjectSchema.parse({version:"0.3",stage:{width:720,height:480,fps:30},
+        shots:[{id:"room",duration_ms:12000,items:[
+          {id:"paper",type:"shape",kind:"rectangle",x:20,y:10,w:100,h:80,fill:"#eee",start_ms:0,end_ms:12000}
+        ]}],world:{
+          camera:Array.from({length:13},(_,i)=>({at_ms:i*1000,xy:[i*.02+(i===7?change:0),0]})),
+          quiet:quiet?[{start_ms:1310,end_ms:1880}]:[],
+          tracks:[{item_id:"paper",drift:drift?[.01,.01]:undefined}],
+        }});
+      return compileGraph(project,p,fingerprints,0,360,false).windows.map(w=>w.state);
+    }
+    const base=states();
+    const changed=states(.01);
+    expect(changed.map((s,i)=>s!==base[i])).toEqual([false,false,true,true,true,false]);
+    const rest=states(0,true);
+    expect(rest[1]).not.toBe(base[1]);
+    expect(rest[5]).toBe(base[5]);
+    expect(states(0,true,true)[5]).not.toBe(states(0,false,true)[5]);
+  });
   it("never changes the decoded aperture when a neighbouring chunk hits cache",()=>{
     const segment=(start:number,left:number,size:number)=>({
       start,count:1,pre:0,samples:[[{url:"cue-frame://"+"a".repeat(64)+"/"+start*33+"/person",

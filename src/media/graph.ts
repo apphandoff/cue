@@ -4,6 +4,7 @@ import path from "node:path";
 import { shotOffsets } from "../math.js";
 import { splicePoints } from "../renderer/splice.js";
 import { timeline } from "../renderer/world.js";
+import type { PathKey } from "../world.js";
 import { bundledFontFaceCss } from "../renderer/scene.js";
 import { walkItems, type Project, type Item } from "../schema.js";
 import { assetPath, cueDir, ensureDir } from "../store.js";
@@ -22,6 +23,16 @@ function revision(){
 export const shaderRevision=revision();
 type Window={state:string;start:number;count:number;pre:number;items:string[]};
 type Graph={windows:Window[];sources:[string,string][];paths:[string,string][]};
+// A cubic segment uses both endpoint tangents. Eased segments read only
+// the two endpoints. Hash the post-quiet lens that is actually sampled.
+function lensKeys(keys:PathKey[],ranges:number[][]){
+  return keys.filter((key,i)=>ranges.some(([a,b])=>{
+    const prev=keys[i-1],next=keys[i+1];
+    const start=prev&&!prev.ease?keys[i-2]??prev:prev;
+    const end=next&&keys[i+2]&&!keys[i+2].ease?keys[i+2]:next;
+    return (!start||start.at_ms<b)&&(!end||end.at_ms>a);
+  }));
+}
 const references=new Set(["src","font_url","rendered_src","look_lut","custom_cube_lut","texture_image","clean_plate_fill"]);
 function assets(node:unknown,files:Set<string>){
   if(!node||typeof node!=="object")return;
@@ -104,10 +115,22 @@ export function compileGraph(root:string,p:Project,h:Fingerprints,start:number,e
     if(w?.aim)keep(w.aim.item_id);
     const tracks=w?.tracks.filter(t=>roots.has(t.item_id));
     const stacks=w?.stacks.filter(s=>s.items.some(id=>roots.has(id)));
-    const causes=w?.causes.filter(c=>active(c.impact_ms-c.lead_ms,c.impact_ms+c.settle_ms+c.tail_ms)||
+    // The first sample may read the preceding exposure. Hand-offs and
+    // whips also read the source derivative, even on a random seek.
+    const dt=1000/fps;
+    const ranges=[[from-dt,to],...joins.map(j=>[j.edge-dt,j.edge+dt])];
+    for(const t of tracks??[])if(t.carry){
+      const edge=clock.roots.get(t.item_id)!.first;
+      ranges.push([edge-dt,edge+dt]);
+    }
+    const samples=(s:number,e:number)=>ranges.some(([l,r])=>s<r&&e>l);
+    const causes=w?.causes.filter(c=>samples(c.impact_ms-c.lead_ms,c.impact_ms+c.settle_ms+c.tail_ms)||
       tracks?.some(t=>t.birth?.cause===c.id||t.release?.cause===c.id)||stacks?.some(s=>s.cause===c.id));
-    const quiet=w?.quiet.filter(q=>active(q.start_ms,q.end_ms)||causes?.some(c=>c.impact_ms>=q.start_ms&&c.impact_ms<q.end_ms));
-    const world=w&&{aim:w.aim,tracks,stacks,causes,quiet,camera:w.camera,room:w.room};
+    const quiet=w?.quiet.filter(q=>samples(q.start_ms,q.end_ms)||
+      tracks?.some(t=>t.drift&&q.start_ms<to&&q.end_ms>clock.roots.get(t.item_id)!.first)||
+      causes?.some(c=>c.impact_ms>=q.start_ms&&c.impact_ms<q.end_ms));
+    const camera=clock.lens&&lensKeys(clock.lens,ranges);
+    const world=w&&{aim:w.aim,tracks,stacks,causes,quiet,camera,room:w.room};
     const layers=[...roots].map(([id,item])=>[clock.roots.get(id)!.offset,item]);
     const data=[views,layers,peers,world,joins.map(j=>[j.spec,j.edge,j.cut])];
     const used=new Set(common);
