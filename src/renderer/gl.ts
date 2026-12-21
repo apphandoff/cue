@@ -344,6 +344,7 @@ export class Compositor {
     const pixels=this.upload(d,slot);
     const mask=d.mask?this.upload({pixels:d.mask.image,stamp:d.mask.url},slot+"/mask"):undefined;
     const paint=(dest:Tex)=>this.run("direct",PLANE,dest,{
+      u_crop:d.pixels&&"data" in d.pixels?d.pixels.crop:[0,0,1,1],
       u_parent:d.parent?.inv??d.inv,u_parentSize:d.parent?.size??[0,0],u_maskSize:d.mask?.size??[0,0],
       u_inv:d.inv,u_rect:d.rect,u_clip:d.clip,u_color:d.color??[0,0,0,0],u_opacity:d.opacity,
       u_shadow:d.shadow??0,u_radius:d.radius,u_rot:((d.rotation??0)+360)%360,u_solid:d.color?1:d.pixels&&"data" in d.pixels?2:0,

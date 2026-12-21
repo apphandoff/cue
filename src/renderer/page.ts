@@ -543,6 +543,9 @@ w.__cueBatch=async(url:string,encode:boolean)=>{
       const {scene,direct}=entry;
       await loadLuts(scene);
       await entry.load(decoder);
+      // Only immutable matte packets may run ahead. Canvas and video
+      // surfaces remain owned by the current frame until submission.
+      sequence[i+1]?.prefetch()?.catch(()=>{}); // joined by entry.load
       c.direct=direct;
       const d=performance.now();
       c.tvRange=encode;

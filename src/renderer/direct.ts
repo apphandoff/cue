@@ -36,7 +36,7 @@ export const PLANE=HEAD+`
 uniform mat3 u_inv,u_parent;
 uniform vec2 u_parentSize,u_maskSize;
 uniform sampler2D u_mask;
-uniform vec4 u_rect,u_clip,u_color;
+uniform vec4 u_rect,u_clip,u_color,u_crop;
 uniform float u_radius,u_opacity,u_shadow;
 uniform int u_rot,u_solid;
 uniform vec2 u_adjust;
@@ -61,8 +61,8 @@ void main(){
   if(u_rot==90)uv=vec2(1.-uv.y,uv.x);
   if(u_rot==270)uv=vec2(uv.y,1.-uv.x);
   if(u_rot==180)uv=1.-uv;
+  if(u_solid==2){o=S((uv-u_crop.xy)/u_crop.zw)*cover*step(.00001,h.z);return;}
   vec4 col=u_solid==1?u_color:S(uv);
-  if(u_solid==2){o=col*cover*step(.00001,h.z);return;}
   vec3 c=mix(vec3(luma(col.rgb)),col.rgb,u_adjust.y)*u_adjust.x;
   float alpha=col.a*cover*u_opacity*step(.00001,h.z);
   o=vec4(srgb2lin(c)*alpha,alpha);
@@ -270,6 +270,7 @@ export function prepareTape(commands:Command[]){
   return commands.map(({scene,draws,ground})=>{
     const direct:Direct={draws:new Map(Object.entries(draws)),ground:new Set(ground),bounds:new Map()};
     const requests:{url:string;apply:(pic:Picture)=>void}[]=[],stills:(()=>Promise<void>)[]=[];
+    const mattes:(()=>Promise<void>)[]=[];
     const glyphs:{d:Draw;p:PlateScene;placement:ReturnType<typeof placeInk>}[]=[];
     for(const shot of scene.shots)for(const p of shot.plates){
       const list=draws[p.key];
@@ -284,7 +285,7 @@ export function prepareTape(commands:Command[]){
         if(mask)stills.push(async()=>{mask.image=await still(mask.url);});
         if(!url)return;
         if(url.startsWith("cue-frame://"))requests.push({url,apply:pic=>{d.pixels=pic.image;d.rotation=pic.rotation;}});
-        else if(url.startsWith("packet:"))stills.push(async()=>{d.pixels=await loadMatte(url.slice(7));d.stamp=url;});
+        else if(url.startsWith("packet:"))mattes.push(async()=>{d.pixels=await loadMatte(url.slice(7));d.stamp=url;});
         else stills.push(async()=>{d.pixels=await still(url);d.stamp=url;});
       });
     }
@@ -300,8 +301,10 @@ export function prepareTape(commands:Command[]){
         light.u.origin=[l+.5*a,t+.5*b];light.u.extent=[a,b];
       }
     }
-    return {direct,scene,async load(decoder:DecodeBatch){
-      await Promise.all([decoder.pictures(requests),...stills.map(f=>f())]);
+    let pending:Promise<void[]>|undefined;
+    const prefetch=()=>mattes.length?(pending??=Promise.all(mattes.map(f=>f()))):undefined;
+    return {direct,scene,prefetch,async load(decoder:DecodeBatch){
+      await Promise.all([decoder.pictures(requests),prefetch(),...stills.map(f=>f())]);
     }};
   });
 }

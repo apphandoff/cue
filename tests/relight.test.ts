@@ -11,15 +11,27 @@ it("solves subpixel coverage and foreground colour against a known two-tone edge
   const mask=Float32Array.from({length:w*h},(_,i)=>i%w<20?1:0);
   const packet=recover(rgb,width,height,{w,h,rgb:Buffer.alloc(w*h*3),mask});
   const plain=inflateSync(packet.data);
-  const {data}=unpackMatte(plain.buffer.slice(plain.byteOffset,plain.byteOffset+plain.length) as ArrayBuffer);
-  const at=(48*width+80)*4;
+  const {data,width:stride,crop}=unpackMatte(plain.buffer.slice(plain.byteOffset,plain.byteOffset+plain.length) as ArrayBuffer);
+  expect(stride).toBeLessThan(width);
+  expect(crop).toEqual([0,0,stride/width,1]);
+  const at=(48*stride+80)*4;
   expect(data[at+3]).toBeGreaterThan(0x3500);
   expect(data[at+3]).toBeLessThan(0x3900);
   expect(data[at]&32768).toBe(32768);
   expect(data[3]).toBe(15360);
-  expect(data[width*4-1]).toBe(0);
+  expect(data[stride*4-1]).toBe(0);
   expect(packet.unknown).toBeLessThan(width*height/4);
   expect(unpack(pack([packet.contact]))).toEqual([packet.contact]);
+});
+
+it("maps an off-centre island and its transparent apron back to native coordinates",()=>{
+  const bytes=new Uint32Array([0x43554531,3840,2160,1,0,3840*1700+900,2]);
+  const {data,width,height,crop}=unpackMatte(bytes.buffer);
+  expect([width,height]).toEqual([4,3]);
+  expect(crop).toEqual([899/3840,1699/2160,4/3840,3/2160]);
+  expect([...data.filter((_,i)=>i%4===3)]).toEqual([0,0,0,0,0,15360,15360,0,0,0,0,0]);
+  bytes[6]=3840;
+  expect(()=>unpackMatte(bytes.buffer)).toThrow("invalid coverage run");
 });
 
 it("rejects stale guidance on a moving hand even when logits are close",()=>{

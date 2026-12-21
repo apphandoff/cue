@@ -15,16 +15,32 @@ export function stabilize(now:Guide,prev:Guide,strength:number){
   const out=now.mask.slice();
   for(let i=0;i<out.length;i++){
     const d=Math.abs(prev.mask[i]-out[i]);
-    const change=Math.max(...[0,1,2].map(c=>Math.abs(now.rgb[3*i+c]-prev.rgb[3*i+c])));
+    const k=3*i;
+    const change=Math.max(Math.abs(now.rgb[k]-prev.rgb[k]),Math.abs(now.rgb[k+1]-prev.rgb[k+1]),
+      Math.abs(now.rgb[k+2]-prev.rgb[k+2]));
     out[i]+=(prev.mask[i]-out[i])*.48*strength*saturate(1-d*3)*saturate(1-change/19);
   }
   return {...now,mask:out};
+}
+
+// Ridge-regularised inversion of I=aF+(1-a)B. Use the interior prior only
+// where inversion is ill-conditioned.
+function solve(v:number,B:number,F:number,a:number,confidence:number){
+  const lambda=.014*(1-a);
+  const estimate=(a*(v-(1-a)*B)+lambda*F)/(a*a+lambda);
+  return saturate(v+(estimate-v)*confidence);
 }
 
 export function recover(rgb:Uint8Array,width:number,height:number,guide:Guide){
   if(rgb.length!==3*width*height)throw Error("invalid RGB frame");
   const {w,h,mask}=guide,sx=width/w,sy=height/h;
   const regions:number[]=[],pixels:number[]=[];
+  const fg:number[]=[],bg:number[]=[];
+  function mean(seeds:number[],offset:number){
+    let a=0;
+    for(const k of seeds)a+=linear[rgb[k+offset]];
+    return a/Math.max(1,seeds.length);
+  }
   let footY=0,footX=0,weight=0,area=0;
   // Use a variable trimap. Only cells within two logits of a contour or
   // with uncertain semantic confidence need the colour line solve.
@@ -55,7 +71,7 @@ export function recover(rgb:Uint8Array,width:number,height:number,guide:Guide){
         footX+=x+.5;weight++;
       }
       if(known>=0)continue;
-      const fg:number[]=[],bg:number[]=[];
+      fg.length=bg.length=0;
       // Locate hard seeds on both sides of the edge. Saturated hair detail
       // and narrow fingers often have very little support at proposal scale.
       for(const [dx,dy] of dirs){
@@ -67,11 +83,6 @@ export function recover(rgb:Uint8Array,width:number,height:number,guide:Guide){
             break;
           }
         }
-      }
-      function mean(seeds:number[],offset:number){
-        let a=0;
-        for(const k of seeds)a+=linear[rgb[k+offset]];
-        return a/Math.max(1,seeds.length);
       }
       const fr=mean(fg,0),fgreen=mean(fg,1),fb=mean(fg,2);
       const br=mean(bg,0),bgGreen=mean(bg,1),bb=mean(bg,2);
@@ -90,14 +101,7 @@ export function recover(rgb:Uint8Array,width:number,height:number,guide:Guide){
         const confidence=support/(1+residual/(.012+.04*contrast));
         const a=saturate(prior+(project-prior)*confidence);
         if(a<.001)continue;
-        // Ridge-regularised inversion of I=aF+(1-a)B, in linear light.
-        // The interior colour is a prior only where inversion is ill-conditioned.
-        const lambda=.014*(1-a);
-        const solve=(v:number,B:number,F:number)=>{
-          const estimate=(a*(v-(1-a)*B)+lambda*F)/(a*a+lambda);
-          return saturate(v+(estimate-v)*confidence);
-        };
-        const R=solve(r,br,fr),G=solve(g,bgGreen,fgreen),B=solve(b,bb,fb);
+        const R=solve(r,br,fr,a,confidence),G=solve(g,bgGreen,fgreen,a,confidence),B=solve(b,bb,fb,a,confidence);
         pixels.push(idx&65535,idx>>>16,quant(a),quant(confidence),quant(R),quant(G),quant(B),
           Math.round((R-r)*a*32767),Math.round((G-g)*a*32767),Math.round((B-b)*a*32767));
       }

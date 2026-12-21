@@ -77,7 +77,9 @@ function refineEdges(p: Float32Array, rgb: Uint8Array, w: number, h: number) {
       p[i-w*Math.min(y,span)],p[i+w*Math.min(h-1-y,span)]);
     const hi=Math.max(p[i-Math.min(x,4)],p[i+Math.min(w-1-x,4)],
       p[i-w*Math.min(y,4)],p[i+w*Math.min(h-1-y,4)]);
-    fg[i]=Math.max(0,.72-p[i])*420+Math.max(0,.94-lo)*span*2;
+    // A limb narrower than the search span sees background on both
+    // sides. Bound that penalty by the local foreground evidence.
+    fg[i]=Math.max(0,.72-p[i])*420+Math.max(0,.94-Math.max(lo,p[i]*p[i]))*span*2;
     bg[i]=Math.max(0,p[i]-.05)*430+Math.max(0,hi-.12)*7;
   }
   const visit = (i: number, j: number) => {
@@ -129,7 +131,7 @@ function subjectWindow(p:Float32Array,w:number,h:number){
 
 export class LocalPortrait implements MatteBackend {
   readonly name = "local";
-  readonly id = `${portraitModel}@${revision}:q8:dual-scale-v3`;
+  readonly id = `${portraitModel}@${revision}:q8:dual-scale-v5`;
   private loaded?: ReturnType<typeof loadPortraitModel>;
 
   private async infer(rgb: Uint8Array, w: number, h: number,region?:{left:number;top:number;width:number;height:number}) {
@@ -172,7 +174,9 @@ export class LocalPortrait implements MatteBackend {
         // Let the full view keep a confident interior, and use the higher
         // resolution opinion to resolve ambiguous edges and appendages.
         const prior=p[i],close=detail[y*box.width+x];
-        p[i]=Math.max(prior*prior*.7,.15*prior+.85*close);
+        // Either view can supply a confident seed. Inside the uncertainty
+        // band both views vote equally, without assuming the crop is correct.
+        p[i]=Math.max(prior*prior,close*close,(prior+close)/2);
       }
     }
     return refineEdges(p,rgb,w,h);
