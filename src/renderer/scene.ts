@@ -9,9 +9,10 @@ import { evaluateProject } from "../tokens.js";
 import { studioFx, groundUniforms, findSurface } from "./materials.js";
 import { activeSplice } from "./splice.js";
 import { timeline, type Timeline } from "./world.js";
+import { viewMatrix } from "../optics.js";
 import { diagram } from "./graphics.js";
 import { isolate,mediaClock } from "./isolate.js";
-import { animatePose, motion, motionFx, perUnit, pathProgress, revealFx } from "./trajectory.js";
+import { differential, motion, motionFx, perUnit, pathProgress, revealFx } from "./trajectory.js";
 import { editEdge, pieceLayout } from "../math.js";
 import { planes } from "../schema.js";
 
@@ -66,7 +67,6 @@ export interface SceneCtx {
   /** Layout requests have no pixel consumer. Keep positioned boxes and fonts,
    * but do not seek video or create matte paint nodes for them. */
   layoutOnly?:boolean;
-  world?: Timeline;
 }
 
 // ───────────────────────────── small helpers ─────────────────────────────
@@ -237,6 +237,7 @@ interface PlateFx {
 type ShotRef = { shot: Shot; comp: Comp | null };
 
 class ShotBuilder {
+  readonly clock: Timeline;
   W: number; H: number; fps: number;
   ectx: EvalCtx;
   byId = new Map<string, Item>();
@@ -252,6 +253,7 @@ class ShotBuilder {
   seq = 0;
 
   constructor(public sc: SceneCtx, public fonts: Fonts, public ref: ShotRef, public t: number, public tc: number, public tg: number, public shotStart: number, public stage: { width: number; height: number }) {
+    this.clock=timeline(sc.project);
     this.W = stage.width; this.H = stage.height;
     this.fps = sc.project.stage.fps;
     walkItems(ref.shot.items, (it) => {
@@ -273,48 +275,31 @@ class ShotBuilder {
   // ─────────── camera ───────────
   setupCamera(stopJitter: { x: number; y: number; r: number }): void {
     const shot = this.ref.shot;
-    const cam = this.sc.world?.camera(shot, this.tc, this.tg, this.ectx) ?? cameraAt(shot, this.tc, { width: this.W, height: this.H, fps: this.fps }, this.ectx);
+    const cam = this.ref.comp?cameraAt(shot,this.tc,this.stage,this.ectx):this.clock.camera(shot,this.tc,this.tg,this.ectx);
     cam.whoosh = speedCutWhoosh(shot, this.t);
     cam.x += stopJitter.x; cam.y += stopJitter.y; cam.roll_deg += stopJitter.r;
     this.cam = cam;
-    const P = cam.perspective, D = cam.distance;
-    // world → view, composed exactly as the CSS string below (origin at stage center)
-    const parts: Array<[string, M.M4]> = [
-      [`scale(${f3(cam.zoom)})`, M.scale(cam.zoom, cam.zoom)],
-      [`rotate(${f3(-cam.roll_deg)}deg)`, M.rotZ(-cam.roll_deg)],
-      [`translateZ(${f2(P)}px)`, M.translate(0, 0, P)],
-      [`rotateX(${f3(-cam.tilt_deg)}deg)`, M.rotX(-cam.tilt_deg)],
-      [`rotateY(${f3(cam.pan_deg)}deg)`, M.rotY(cam.pan_deg)],
-      [`translateZ(${f2(-P)}px)`, M.translate(0, 0, -P)],
-      [`translateZ(${f2(P - D)}px)`, M.translate(0, 0, P - D)],
-      [`rotateX(${f3(cam.orbit_y_deg)}deg)`, M.rotX(cam.orbit_y_deg)],
-      [`rotateY(${f3(-cam.orbit_x_deg)}deg)`, M.rotY(-cam.orbit_x_deg)],
-      [`translate(${f2(-cam.x)}px, ${f2(-cam.y)}px)`, M.translate(-cam.x, -cam.y)],
-    ];
-    this.camCss = parts.map((p) => p[0]).join(" ");
-    const c = M.translate(this.W / 2, this.H / 2), ci = M.translate(-this.W / 2, -this.H / 2);
-    this.camM = M.chain(c, M.persp(P), ci, c, ...parts.map((p) => p[1]), ci);
+    this.camM=viewMatrix(cam,this.W,this.H);
+    if(!this.sc.direct||this.ref.comp){
+      const P=cam.perspective;
+      this.camCss=[
+        'scale('+f3(cam.zoom)+')','rotate('+f3(-cam.roll_deg)+'deg)','translateZ('+f2(P)+'px)',
+        'rotateX('+f3(-cam.tilt_deg)+'deg)','rotateY('+f3(cam.pan_deg)+'deg)','translateZ('+f2(-cam.distance)+'px)',
+        'rotateX('+f3(cam.orbit_y_deg)+'deg)','rotateY('+f3(-cam.orbit_x_deg)+'deg)',
+        'translate('+f2(-cam.x)+'px,'+f2(-cam.y)+'px)',
+      ].join(" ");
+    }
   }
-  camAt(t: number): M.M4 {
-    const shot = this.ref.shot;
-    const cam = this.sc.world?.camera(shot,t,this.tg+(t-this.tc),this.ectx) ?? cameraAt(shot, t, { width: this.W, height: this.H, fps: this.fps }, this.ectx);
-    const P = cam.perspective, D = cam.distance;
-    const c = M.translate(this.W / 2, this.H / 2), ci = M.translate(-this.W / 2, -this.H / 2);
-    return M.chain(c, M.persp(P), ci, c, M.scale(cam.zoom, cam.zoom), M.rotZ(-cam.roll_deg), M.translate(0, 0, P), M.rotX(-cam.tilt_deg), M.rotY(cam.pan_deg), M.translate(0, 0, -P), M.translate(0, 0, P - D), M.rotX(cam.orbit_y_deg), M.rotY(-cam.orbit_x_deg), M.translate(-cam.x, -cam.y), ci);
-  }
-
-  /** screen-space corners of an item's local plane at time ts (for motion blur) */
-  screenOf(it: Item, ts: number, withCam: boolean): Array<[number, number]> | null {
-
-    const cam=withCam?(this.sc.world?.camera(this.ref.shot,ts,this.tg+(ts-this.tc),this.ectx) ?? cameraAt(this.ref.shot,ts,{width:this.W,height:this.H,fps:this.fps},this.ectx)):this.cam;
-    const lt=this.sc.world?.local(it,this.tg + (ts-this.tc),ts) ?? ts;
-    if (lt < it.start_ms || lt >= it.end_ms) return null;
-    const pose = this.sc.world?.pose(it,lt,this.tg+(ts-this.tc),cam,this.ectx) ?? animatePose(poseAt(it, lt, this.ectx),it,lt,cam,this.ectx,this.W,this.H);
-    const kin = this.itemKin(it, lt, 100, false);
-    const lm = this.localMatrix(pose, pose.w ?? 0, pose.h ?? 0, kin);
-    const cm = withCam ? this.camAt(ts) : this.camM;
-    const full = it.pinned||it.layer_depth_z===0 ? lm : M.mul(cm, lm);
-    return [[0, 0], [100, 0], [0, 100], [100, 100]].map(([x, y]) => M.project(full, x, y)) as Array<[number, number]>;
+  /** The same projection for shutter, trail and current pose, sampled without advancing media. */
+  projection(it:Item,ts:number,withCam:boolean){
+    const T=this.tg+ts-this.tc,lt=this.clock.local(it,T,ts);
+    const cam=withCam?this.clock.camera(this.ref.shot,ts,T,this.ectx):this.cam;
+    const pose=this.clock.pose(it,lt,T,cam,this.ectx);
+    const size=it.type==="text"?it.size:Math.min(pose.w??200,pose.h??200);
+    const kin=this.itemKin(it,lt,size,it.type==="text");
+    const lm=this.localMatrix(pose,pose.w??0,pose.h??0,kin);
+    if(it.pinned||it.layer_depth_z===0)return lm;
+    return M.mul(withCam?viewMatrix(cam,this.W,this.H):this.camM,lm);
   }
 
   // ─────────── effects ───────────
@@ -394,7 +379,7 @@ class ShotBuilder {
     const step=boil?boil.hold_frames*1000/this.fps:1;
     const held=Math.floor((t-it.start_ms)/step+1e-6);
     if(boil)t=it.start_ms+held*step;
-    const pose = this.sc.world?.pose(it,t,this.tg,this.cam,this.ectx) ?? animatePose(poseAt(it, t, this.ectx),it,t,this.cam,this.ectx,this.W,this.H);
+    const pose = this.clock.pose(it,t,this.tg,this.cam,this.ectx);
     if(boil){pose.x+=boil.jitter_px*(2*hash(held+boil.seed)-1);pose.y+=boil.jitter_px*(2*hash(held*13+boil.seed+7)-1);}
     const a = it as unknown as Record<string, unknown>;
     const size = typeof a.size === "number" ? (a.size as number) : Math.min(pose.w ?? 200, pose.h ?? 200);
@@ -1376,8 +1361,8 @@ class ShotBuilder {
     const lf = it.layer_fx ?? {};
     const fx: FxScene[] = this.effects(it, it.effects, t, (p) => this.lane(it, p, t));
     fx.push(...studioFx(it,t-it.start_ms,this.ref.shot.id));
-    if (this.sc.world) {
-      const light = this.sc.world.lighting(it, pose, this.tg,rt.pinned?rt.m:M.mul(this.camM,rt.m));
+    {
+      const light = this.clock.lighting(it, pose, this.tg,rt.pinned?rt.m:M.mul(this.camM,rt.m));
       if (light) fx.push(light);
     }
     if(!this.sc.layoutOnly&&(it.type==="video"||it.type==="image")&&it.cutout){
@@ -1419,9 +1404,9 @@ class ShotBuilder {
     if (it.type === "adjustment") pf.adjust = true;
     if (lf.trails) {
       const tl = lf.trails;
-      const a=this.screenOf(it,this.tc,true),prev=this.screenOf(it,Math.max(0,this.tc-1000/this.fps),true);
-      const p0={x:a?.[0][0]??0,y:a?.[0][1]??0},p1={x:prev?.[0][0]??p0.x,y:prev?.[0][1]??p0.y};
-      pf.trails = { mode: tl.mode, decay: tl.decay ?? 0.85, samples: tl.samples ?? 8, length: g("trails_length"), dx: p0.x - p1.x, dy: p0.y - p1.y };
+      const center=(ts:number)=>M.project(this.projection(it,ts,true),(pose.w??0)/2,(pose.h??0)/2);
+      const [x,y]=center(this.tc),[px,py]=center(Math.max(0,this.tc-1000/this.fps,this.tc-t+it.start_ms));
+      pf.trails = { mode: tl.mode, decay: tl.decay ?? 0.85, samples: tl.samples ?? 8, length: g("trails_length"), dx:x-px,dy:y-py };
     }
     for (const f of fx) if (!f.u && EFFECTS[f.type]) f.u = fxUniforms(f.type, f.p, this.sc.project.custom_effects);
     const need = findSurface(it,"depth_of_field") || fx.length || pf.blend !== "normal" || pf.backdrop || pf.matte || pf.amask || pf.adjust || pf.trails;
@@ -1554,49 +1539,36 @@ class PlateAsm {
     }
     const local=root.it.motions?.find(m=>m.motion_blur!==undefined)?.motion_blur;
     const mb:Record<string,unknown>|null = local===false?null:local?{camera:true,adaptive_samples:true,cut_aware_shutter:true,...(local===true?{}:local)}:b.fxMb;
-    if (mb) {
-      const shutter = Number(mb.shutter_angle ?? 180) / 360, n = Math.max(1, Math.min(32, Number(mb.samples ?? 12)));
-      if (shutter > 0 && n > 1) {
-        const frame = 1000 / b.fps;
-        const mats: number[][] = [];
-        const sq: Array<[number, number]> = [[0, 0], [100, 0], [0, 100], [100, 100]];
-        const cur = b.screenOf(root.it, b.tc, !!mb.camera);
-        if (cur) {
-          let start=b.tc-0.5*shutter*frame, end=b.tc+0.5*shutter*frame;
-          if(mb.cut_aware_shutter) {
-            const delta=b.tc-root.t;
-            start=Math.max(start,root.it.start_ms+delta,0);
-            end=Math.min(end,root.it.end_ms+delta-.001,b.ref.shot.duration_ms-.001);
-            const clip=(v:number)=>{if(v<=b.tc)start=Math.max(start,v);else end=Math.min(end,v-.001);};
-            for(const cut of b.ref.shot.camera.cuts)clip(editEdge(cut.at_ms));
-            if(root.it.type==="video"&&root.it.pieces.length>1)
-              for(const l of pieceLayout(root.it))if(!l.piece.ramp)clip(editEdge(root.it.start_ms+l.start)+delta);
-          }
-          if(end<=start)return;
-          let samples=n;
-          if(mb.adaptive_samples){
-            const a=b.screenOf(root.it,start,!!mb.camera),z=b.screenOf(root.it,end,!!mb.camera);
-            if(a&&z){
-              const max=Math.max(...a.map(([x,y],i)=>Math.hypot(x-z[i][0],y-z[i][1])));
-              samples=Math.min(typeof mb.adaptive_samples==="number"?mb.adaptive_samples:12,1+Math.floor(max/1.4));
-              if(samples===1)return;
-            }
-          }
-          const Hc = M.homography(sq, cur);
-          let moved = false;
-          for (let s = 0; s < samples; s++) {
-            const ts = lerp(start,end,s/(samples-1));
-            const at = b.screenOf(root.it, ts, !!mb.camera);
-            if (!at) continue;
-            const Hs = M.homography(sq, at);
-            const Mx = M.mul3(Hc, M.inv3(Hs));
-            if (Math.abs(Mx[2]) > 0.05 || Math.abs(Mx[5]) > 0.05 || Math.abs(Mx[0] - 1) > 1e-4 || Math.abs(Mx[1]) > 1e-4) moved = true;
-            mats.push(Mx.map((v) => +v.toFixed(6)));
-          }
-          if (moved) p.mb = mats;
-        }
-      }
+    if(!mb)return;
+    const half=Number(mb.shutter_angle??180)*500/(360*b.fps);
+    const samples=Math.min(32,Number(typeof mb.adaptive_samples==="number"?mb.adaptive_samples:mb.samples??12));
+    if(!half||samples<2)return;
+    const t=b.tc,delta=t-root.t;
+    let start=Math.max(t-half,root.it.start_ms+delta,0);
+    let end=Math.min(t+half,root.it.end_ms+delta-.001,b.ref.shot.duration_ms-.001);
+    if(mb.cut_aware_shutter!==false){
+      const clip=(v:number)=>{if(v<=t)start=Math.max(start,v);else end=Math.min(end,v-.001);};
+      for(const cut of b.ref.shot.camera.cuts)clip(editEdge(cut.at_ms));
+      if(root.it.type==="video"&&root.it.pieces.length>1)
+        for(const l of pieceLayout(root.it))if(!l.piece.ramp)clip(editEdge(root.it.start_ms+l.start)+delta);
     }
+    if(end<=start)return;
+    // For a point x in the projected plate, dH H^-1 x is its homogeneous
+    // screen velocity. Perspective divide in the shader gives exact local
+    // directions (including zoom and spin), at constant CPU cost per plate.
+    const d=mb.cut_aware_shutter===false?half:.125;
+    const a=Math.max(start,t-d),z=Math.min(end,t+d);
+    if(z<=a)return;
+    const lo=M.plane(b.projection(root.it,a,!!mb.camera)),hi=M.plane(b.projection(root.it,z,!!mb.camera));
+    if(lo.every((v,i)=>v===hi[i]))return;
+    const m=M.plane(root.pinned?root.m:M.mul(b.camM,root.m));
+    const v=M.mul3(hi.map((x,i)=>(x-lo[i])/(z-a)),M.inv3(m));
+    const moving=(x:number,y:number)=>{
+      const dz=v[6]*x+v[7]*y+v[8];
+      return Math.hypot(v[0]*x+v[1]*y+v[2]-dz*x,v[3]*x+v[4]*y+v[5]-dz*y)*(end-start)>.45;
+    };
+    if(!moving(0,0)&&!moving(b.W,b.H)&&!moving(b.W,0)&&!moving(0,b.H))return;
+    p.mb={velocity:v,exposure:[start-t,end-t],samples,adaptive:!!mb.adaptive_samples};
   }
 }
 
@@ -1693,13 +1665,13 @@ function buildShot(sc: SceneCtx, fonts: Fonts, shot: Shot, t: number, tg: number
   const dof = post.find((e) => e.type === "depthOfField");
   const mb = post.find((e) => e.type === "motionBlur");
   if (dof) b.fxDof = dof.p;
-  if (sc.world) b.fxMb={camera:true,shutter_angle:162,adaptive_samples:true,cut_aware_shutter:true};
+  b.fxMb={camera:true,shutter_angle:162,adaptive_samples:true,cut_aware_shutter:true};
   if (mb) b.fxMb = { shutter_angle: 180, samples: 12, camera: true, ...mb.p };
   const shutter=shot.camera.optics?.camera_motion_blur;
-  if(shutter && shutter.shutter_angle>0)b.fxMb={camera:true,...shutter};
+  if(shutter)b.fxMb=shutter.shutter_angle>0?{camera:true,...shutter}:null;
   const asm = new PlateAsm(b, shot.id);
-  for (const it of ordered(sc.world?.window(shot,tg) ?? shot.items)) {
-    const lt=sc.world?.local(it,tg,tc) ?? tc;
+  for (const it of ordered(b.clock.window(shot,tg))) {
+    const lt=b.clock.local(it,tg,tc);
     const rt = b.resolve(it, lt, M.ident(), 0, "", 0);
     if (!rt) continue;
     const track=["subject","front","hud"].includes(it.plane??(it.type==="text"||it.type==="captions"?"front":"bg"))?"foreground":"background";
@@ -1717,26 +1689,25 @@ function buildShot(sc: SceneCtx, fonts: Fonts, shot: Shot, t: number, tg: number
   // deliberately authored shot backgrounds, including procedural grounds.
   const { bg, post: bgPost } = buildBg(b, sc.alpha && !shot.background ? {...shot,background:{mode:"clear"}} : shot, p, sc.media);
   const cam = b.cam;
-  const room=sc.world?.world?.room;
+  const room=b.clock.world?.room;
   const cyclorama=room?.cyclorama;
   const light=room&&cyclorama?{kind:"room" as const,u:{
     center:parseColor(cyclorama[0]),corner:parseColor(cyclorama[1]),floor:room.floor,
-    light:room.light,falloff:room.falloff,pulse:sc.world!.impulse(tg).pulse,cam:[cam.x/b.W,cam.y/b.H,cam.zoom],
+    light:room.light,falloff:room.falloff,pulse:b.clock.impulse(tg).pulse,cam:[cam.x/b.W,cam.y/b.H,cam.zoom],
   }}:undefined;
   return {
     key: shot.id, t, tc, tg, bg:light??bg, dither:findSurface(shot,"anti_banding_dither")?.strength, ...(bgPost ? { bgPost } : {}),
     persp: cam.perspective, camCss: b.camCss,
     cam: { x: cam.x, y: cam.y, zoom: cam.zoom, roll: cam.roll_deg, distance: cam.distance, persp: cam.perspective, whoosh: cam.whoosh, fov: cam.fov_deg },
     plates: asm.plates, post: post.filter((e) => e.type !== "depthOfField" && e.type !== "motionBlur"),
-    ...(b.moving.size ? {} : {}),
-  } as ShotScene & { moving?: string[] };
+  };
 }
 
 // ───────────────────────────── transitions ─────────────────────────────
 
-function applyTransition(type: string, rawP: number, W: number, H: number, out: ShotScene, inc: ShotScene): FrameScene["overlay"] {
-  const p = ease(type === "whip_pan" || type === "zoom_cut" ? "snap-in" : "ease-in-out", rawP);
-  const base = () => ({ opacity: 1, tx: 0, ty: 0, scale: 1, blur: 0 });
+function applyTransition({type,progress:rawP,duration_ms:d}:NonNullable<GlobalFrame["transition"]>, {width:W,height:H,fps}:Project["stage"],out:ShotScene,inc:ShotScene): FrameScene["overlay"] {
+  const p = ease("ease-in-out",rawP);
+  const base = () => ({ opacity: 1, tx: 0, ty: 0, scale: 1 });
   out.tr = base(); inc.tr = base();
   switch (type) {
     case "crossfade": inc.tr.opacity = p; return undefined;
@@ -1755,16 +1726,20 @@ function applyTransition(type: string, rawP: number, W: number, H: number, out: 
     case "wipe_up": inc.tr.clip = [0, (1 - p) * H, W, H]; return undefined;
     case "wipe_down": inc.tr.clip = [0, 0, W, p * H]; return undefined;
     case "whip_pan": {
-      const q = ease("ease-in-out", rawP);
-      const blur = Math.sin(Math.PI * rawP) * 90;
-      out.tr.tx = -q * W; inc.tr.tx = (1 - q) * W;
-      out.tr.dirBlur = inc.tr.dirBlur = blur;
-      return undefined;
+      const speed=-W*differential(t=>[ease("ease-in-out",t/d)],rawP*d).velocity[0]/1000;
+      out.tr.tx=-p*W;inc.tr.tx=(1-p)*W;
+      out.tr.mb=inc.tr.mb={velocity:[0,0,speed,0,0,0,0,0,0],exposure:[-225/fps,225/fps],samples:18,adaptive:true};
+      return;
     }
     case "zoom_cut": {
-      if (rawP < 0.5) { const k = ease("snap-in", rawP * 2); out.tr.scale = 1 + 0.35 * k; out.tr.blur = k * 14; inc.tr.opacity = 0; }
-      else { const k = ease("snap", (rawP - 0.5) * 2); inc.tr.scale = 1.35 - 0.35 * k; inc.tr.blur = (1 - k) * 14; out.tr.opacity = 0; }
-      return undefined;
+      const before=rawP<.5,u=before?rawP*2:(1-rawP)*2;
+      const visible=before?out.tr:inc.tr;
+      (before?inc.tr:out.tr).opacity=0;
+      visible.scale=1+.35*u**3;
+      const v=(before?1:-1)*2.1*u*u/(visible.scale*d);
+      visible.mb={velocity:[v,0,-v*W/2,0,v,-v*H/2,0,0,0],samples:16,adaptive:true,
+        exposure:[-Math.min(225/fps,d*(before?rawP:rawP-.5)),Math.min(225/fps,d*(before?.5-rawP:1-rawP))]};
+      return;
     }
   }
   return undefined;
@@ -1800,7 +1775,6 @@ function finish(sc: SceneCtx, fonts: Fonts, shots: ShotScene[], label: string, o
 export function sceneAtGlobal(sc: SceneCtx, T: number, frame?: GlobalFrame): FrameScene {
   svgSeq=0;
   const p = evaluateProject(sc.project);
-  if(!sc.world && p.world) sc={...sc,world:timeline(p)};
   if (p !== sc.project) { sc = { ...sc, project: p }; frame = undefined; }
   const f = frame ?? activeAtShots(p.shots, T);
   const fonts = new Fonts(sc.media, p.brand);
@@ -1809,7 +1783,7 @@ export function sceneAtGlobal(sc: SceneCtx, T: number, frame?: GlobalFrame): Fra
   const shots = (crossing?.layers??f.layers).map((l) => buildShot(sc, fonts, l.shot, l.local_ms, T, l.start_ms));
   let overlay: FrameScene["overlay"];
   if(crossing)return {...finish(sc,fonts,shots,`${Math.round(T)}ms`),splice:crossing.splice};
-  if (f.transition && shots.length === 2) overlay = applyTransition(f.transition.type, f.transition.progress, p.stage.width, p.stage.height, shots[0], shots[1]);
+  if (f.transition && shots.length === 2) overlay = applyTransition(f.transition,p.stage,shots[0],shots[1]);
   return finish(sc, fonts, shots, `${Math.round(T)}ms`, overlay);
 }
 
@@ -1817,7 +1791,6 @@ export function sceneAtGlobal(sc: SceneCtx, T: number, frame?: GlobalFrame): Fra
 export function sceneAtShot(sc: SceneCtx, shot: Shot, local: number): FrameScene {
   svgSeq=0;
   const p = evaluateProject(sc.project);
-  if(!sc.world && p.world) sc={...sc,world:timeline(p)};
   if (p !== sc.project) {
     sc = { ...sc, project: p };
     shot = p.shots.find(s => s.id === shot.id) ?? p.comps.flatMap(c => c.shots).find(s => s.id === shot.id) ?? shot;

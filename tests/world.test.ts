@@ -27,7 +27,8 @@ it("retains position, velocity and a word-to-eye attachment in the new view",asy
   const view=sceneAtGlobal({project,media,direct:true},1100).shots[0];
   const pl=view.plates.find(p=>p.nodes[0].k==="one")!;
   expect(pl.nodes[0].projection![6]).toBeCloseTo(w.state("one",1100).pose.x);
-  expect(pl.mb!.length).toBeGreaterThan(1);
+  expect(pl.mb!.velocity[2]).toBeGreaterThan(.1);
+  expect(pl.mb!.exposure[0]).toBeLessThan(0);
   expect(view.key).toBe("b");
 });
 it("makes the same exposure on a seek, arrests automatic camera reactions in quiet and keeps live motion",async()=>{
@@ -75,4 +76,47 @@ it("keeps the actor's eye line in frame through a lens change without pixel pan 
     expect(at(0)/at(2)).toBeCloseTo(320,3);
     expect(at(1)/at(2)).toBeCloseTo(345.6,3);
   }
+});
+
+it("keeps stage-relative placement, a moving stack destination, recoil and release in one coordinate system",async()=>{
+  const {project}=await applyOps(p,[
+    {op:"cause",id:"start",trigger:"gesture",impact_ms:100,settle_ms:150,tail_ms:90},
+    {op:"cause",id:"exit",trigger:"word",impact_ms:600,settle_ms:250,tail_ms:100},
+    {op:"entity",item_id:"one",attach:[.45,.4],anchors:{hand:[[0,.5],[1000,.8]].map(([at_ms,x])=>({at_ms,xy:[x,.6]}))}},
+    {op:"trajectory_stack",cause:"start",items:["echo"],from:[1.5,.2],via:[.2,.2],to:{item_id:"one",anchor:"hand"}},
+    {op:"entity",item_id:"echo",release:{cause:"exit",travel:[0,-1]}},
+    {op:"text_and_captions",shot_id:"a",content:"hello",id:"word",track:{attach:{item_id:"one",anchor:"hand",offset:[0,-.1]}}},
+  ]);
+  const w=timeline(project),hand=(t:number)=>w.landmark("one","hand",t,w.state("one",t).pose);
+  for(const t of [460,590]){
+    const card=w.state("echo",t).pose,word=w.state("word",t).pose;
+    expect(card.x+50).toBeCloseTo(hand(t)[0]);
+    expect(word.y).toBeCloseTo(hand(t)[1]-96);
+  }
+  expect(w.state("echo",910).pose.y).toBeLessThan(0);
+  expect(w.state("echo",960).pose.opacity).toBe(0);
+});
+it("resumes a held dolly without skipping forward and matches rigid channels at a change of subject",async()=>{
+  const {project}=await applyOps(p,[
+    {op:"world",camera:path,quiet:[{start_ms:430,end_ms:685}]},
+    {op:"entity",item_id:"one",path:path.map((k,i)=>({...k,depth:i*.12,rotation:12*i,scale:1+.3*i}))},
+    {op:"entity",item_id:"two",carry:{from:"one",release_ms:430}},
+  ]);
+  const w=timeline(project),cam=(t:number)=>w.camera(project.shots[0],t,t);
+  expect(cam(430).x).toBeCloseTo(cam(685.01).x,4);
+  expect(cam(688).x).toBeGreaterThan(cam(685).x);
+  const a=w.state("one",1000),b=w.state("two",1000);
+  for(const ch of ["z","rotation_deg","scale_x","scale_y"] as const)expect(b.pose[ch]).toBeCloseTo(a.pose[ch],5);
+  for(const i of [2,3,4,5])expect(b.velocity[i]).toBeCloseTo(a.velocity[i],2);
+  expect(w.state("two",1430).pose.rotation_deg).toBe(0);
+});
+it("projects a radial velocity about the true camera center and stops on lock",async()=>{
+  const {project}=await applyOps(p,[{op:"world",camera:[
+    {at_ms:0,xy:[0,0]},{at_ms:430,xy:[0,0],scale:2.7}]}]);
+  const shutter=(t:number)=>sceneAtGlobal({project,media,direct:true},t).shots[0].plates[0].mb;
+  const v=shutter(230)!.velocity;
+  expect(v[0]).toBeGreaterThan(0);
+  expect(v[0]*320+v[2]).toBeCloseTo(0,5);
+  expect(v[4]*480+v[5]).toBeCloseTo(0,5);
+  expect(shutter(430)).toBeUndefined();
 });

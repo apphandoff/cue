@@ -20,7 +20,8 @@ import "./ops/type.js";
 import "./ops/materials.js";
 import "./ops/graphics.js";
 import "./ops/sound.js";
-import "./ops/world.js";
+import { bindTrack } from "./ops/world.js";
+import { track } from "./world.js";
 import { bindAnchor, rippleAnchors } from "./anchors.js";
 import { anchorFields } from "./recipe.js";
 import { palette, parseStyled } from "./tokens.js";
@@ -70,6 +71,8 @@ export async function applyOps(input: Project, rawOps: unknown[], opts: ApplyOpt
           extras[k] = input[k]; delete input[k];
         }
       }
+      const binding=input.track;
+      if(binding!==undefined)delete input.track;
       const normArgs = name === "define_macro" ? input : resolveRefs(input, refs);
       const data = name === "define_macro" || name === "apply_macro" || name === "set_token"
         ? def.schema.parse(normArgs) : parseStyled(def.schema, normArgs, palette(project.tokens));
@@ -82,6 +85,10 @@ export async function applyOps(input: Project, rawOps: unknown[], opts: ApplyOpt
         },
       };
       const created = await def.run(ctx, data);
+      if(binding!==undefined){
+        if(typeof created!=="string"||!findItem(project,created))throw new Error("track requires a visual layer");
+        bindTrack(project,{item_id:created,...parseStyled(track,resolveRefs(binding,refs),palette(project.tokens))});
+      }
       if (Object.keys(extras).length) {
         const ext = z.strictObject({...anchorFields,...stackFields}).parse(resolveRefs(extras,refs));
         const {anchor, anchor_lock, pin_to_range, ...stack} = ext;

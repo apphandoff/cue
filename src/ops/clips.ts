@@ -30,6 +30,8 @@ type Clip = z.infer<typeof clipSchema>;
 const source = z.union([idArg,clipSchema]);
 const owner = {ref:refName,id:idArg.optional(),shot_id:idArg,parent_id:idArg.optional(),start_ms:msInt.optional()};
 const pos = {x:z.number().optional(),y:z.number().optional(),w:z.number().positive().optional(),h:z.number().positive().optional()};
+const dimension=z.union([z.number().positive(),z.string().regex(/^\d*\.?\d+%$/).refine(v=>parseFloat(v)>0)]);
+const pixels=(d:z.infer<typeof dimension>,extent:number)=>typeof d==="number"?d:parseFloat(d)*extent/100;
 const clips = z.discriminatedUnion("action", [
   z.strictObject({action:z.literal("add"),...owner,...pos,...clipSchema.shape}),
   z.strictObject({action:z.literal("edit"),item_id:idArg,...timing,...layout,...composition,...pos,slip_source:z.number().int().optional()}),
@@ -39,7 +41,7 @@ const clips = z.discriminatedUnion("action", [
   z.strictObject({action:z.literal("concat_clips"),...owner,clips:z.array(source).min(1),auto_normalize:z.boolean().default(true)}),
   z.strictObject({action:z.literal("split_screen"),...owner,clips:z.array(source).min(2).max(4),layout:z.enum(["top_bottom","left_right","grid_2x2","three_panel"]),
     divider_width:z.number().nonnegative().default(0),divider_color:z.string().default("$ink"),duration_ms:msInt.positive().optional(),...layout}),
-  z.strictObject({action:z.literal("pip_window"),...owner,...clipSchema.shape,x:z.number(),y:z.number(),width:z.number().positive(),height:z.number().positive(),
+  z.strictObject({action:z.literal("pip_window"),...owner,...clipSchema.shape,x:z.number().default(0),y:z.number().default(0),width:dimension,height:dimension,
     corner_radius:z.number().nonnegative().default(0),border_width:z.number().nonnegative().default(0),border_color:z.string().default("$ink"),
     shadow:z.strictObject({x:z.number(),y:z.number(),blur:z.number().nonnegative(),opacity:unit,color:z.string()}).optional(),
     inner_pan_x:z.number().min(-1).max(1).optional(),inner_pan_y:z.number().min(-1).max(1).optional()}),
@@ -242,7 +244,7 @@ defOp({
       ctx.info.ids=ids;return ids[0];
     }
     const isPip=a.action==="pip_window";
-    const w=isPip?a.width:W,h=isPip?a.height:H;
+    const w=isPip?pixels(a.width,W):W,h=isPip?pixels(a.height,H):H;
     const box:Item={id,type:"box",x:isPip?a.x:0,y:isPip?a.y:0,w,h,start_ms:start,end_ms:Math.min(shot.duration_ms,start+(a.duration_ms??shot.duration_ms)),
       children:[],clip_content:true,radius:isPip?a.corner_radius:0,fill:isPip?a.border_color:a.divider_color};
     layer(box,a);
@@ -250,6 +252,7 @@ defOp({
     insertItem(ctx,shot.id,box,parent);
     if (isPip) {
       const pad=a.border_width;
+      if(2*pad>=Math.min(w,h))throw new Error("border covers inset");
       const reframe_crop={...crop.parse(a.reframe_crop??{}),...(a.inner_pan_x!==undefined?{focus_x:(1+a.inner_pan_x)/2}:{}),...(a.inner_pan_y!==undefined?{focus_y:(1+a.inner_pan_y)/2}:{})};
       const v=await add({...a,reframe_crop,plane:undefined,opacity:undefined,blend_mode:undefined},ctx.fresh("inset"),start,{x:pad,y:pad,w:w-2*pad,h:h-2*pad},id);
       if(a.corner_radius) v.mask={shape:"rectangle",corner_radius:Math.max(0,a.corner_radius-pad)};

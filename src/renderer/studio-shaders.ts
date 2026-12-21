@@ -56,9 +56,10 @@ void main(){
   vec2 v=px-u_origin,p=v/extent;
   vec2 dir=normalize(u_light+vec2(.00001));
   float ambient=clamp(.55+dot(p,dir)*.48,0.,1.);
+  s.rgb*=u_weight;
   if(u_reflect>0.){
     float gain=u_reflect==1.?1.:u_reflect==2.?.7:.42;
-    s.rgb*=u_weight*mix(vec3(1.),srgb2lin(u_tint.rgb)*(.9+ambient*.32),.32*gain);
+    s.rgb*=mix(vec3(1.),srgb2lin(u_tint.rgb)*(.9+ambient*.32),.32*gain);
     float shadow=0.;
     if(u_contact.y>=0.){
       vec2 q=(px-u_contact)/u_res.x;

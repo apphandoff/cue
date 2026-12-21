@@ -29,8 +29,12 @@ function put<T>(list:T[],value:T,by:(old:T)=>boolean){
 }
 declare("cause","Time a named gesture, word, cut or impulse in global ms. Mass couples receivers to the room.",cause,
   (w,a)=>put(w.causes,a,c=>c.id===a.id));
-declare("entity","Bind a root to the master clock, an attention role, landmark, surface, birth, path, carry or exit.",entity,
-  (w,a)=>put(w.tracks,a,e=>e.item_id===a.item_id));
+export function bindTrack(p:import("../schema.js").Project,a:z.infer<typeof entity>){
+  put((p.world??=worldSchema.parse({})).tracks,a,e=>e.item_id===a.item_id);
+}
+defOp({name:"entity",group:"studio",schema:entity,doc:"Replace the track on an existing root. New layers take the same fields inline in track.",
+  run(ctx,a){bindTrack(ctx.p,a);for(const s of ctx.p.shots)ctx.modified.add(s.id);}
+});
 declare("quiet","Hold the camera and suppress automatic accents over live human action.",quiet,
   (w,a)=>put(w.quiet,a,q=>q.start_ms===a.start_ms));
 declare("trajectory_stack","Route layers through a bend into a depth-ordered fan. Coordinates are fractions of the aperture.",stack,

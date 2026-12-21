@@ -47,7 +47,7 @@ describe("studio contracts",()=>{
     expect(plate(p).mb).toBeUndefined();
     const off=await edit([{op:"camera_and_motion",shot_id:"one",
       camera_motion_blur:{cut_aware_shutter:false,shutter_angle:360}}],p);
-    expect(plate(off).mb?.length).toBeGreaterThan(1);
+    expect(plate(off).mb!.velocity[0]).toBeGreaterThan(.01);
   });
   it("publishes strict operations and full tool schemas for all 13 families",()=>{
     expect(studioFamilies.length).toBe(13);

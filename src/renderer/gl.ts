@@ -781,6 +781,13 @@ export class Compositor {
 
   private copyInto(src: Tex, dst: Tex): void { this.run("core.copy", CORE.copy, dst, { u_op: 1 }, { u_src: src }); }
 
+  private expose(src:Tex,mb:NonNullable<PlateScene["mb"]>){
+    const o=this.tex(),{velocity:m,exposure,samples,adaptive}=mb;
+    this.run("core.mb",CORE.mb,o,{u_velocity:[m[0],m[3],m[6],m[1],m[4],m[7],m[2],m[5],m[8]],
+      u_exposure:exposure,u_samples:samples,u_adaptive:+adaptive},{u_src:src});
+    this.rel(src);
+    return o;
+  }
   private renderShot(s: ShotScene, els: Map<string, HTMLElement>, bgEl: HTMLElement | null, alpha: boolean, frameMs: number, bounds: Map<string, [number, number, number, number]>): Tex {
     let acc = this.tex();
     this.background(acc, s, bgEl, alpha);
@@ -816,12 +823,7 @@ export class Compositor {
       }
       let L = this.source(p,el);
       if(p.fx[0]?.type==="studioCut"){const n=this.fx(L,p.fx[0],{time:T,named,acc});this.rel(L);L=n;}
-      if (p.mb && p.mb.length > 1) {
-        const o = this.tex();
-        const mats = p.mb.slice(0, 32).flatMap((m) => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]]);
-        this.run("core.mb", CORE.mb, o, { u_m: mats, u_n: Math.min(32, p.mb.length) }, { u_src: L });
-        this.rel(L); L = o;
-      }
+      if(p.mb)L=this.expose(L,p.mb);
       if (p.dof && p.dof.r > 0.3) {
         const o = this.tex();
         // Pre-filter a sample footprint for broad disks. Sparse taps otherwise leave
@@ -942,11 +944,8 @@ export class Compositor {
     for (const s of scene.splice?[]:scene.shots) {
       let sa = this.renderShot(s, els, bgEls.get(s.key) ?? null, scene.alpha, frameMs, bounds);
       if (!s.tr && scene.shots.length === 1) { frame = sa; break; }
-      const tr = s.tr ?? { opacity: 1, tx: 0, ty: 0, scale: 1, blur: 0 };
-      if (tr.blur > 0.3) { const b=this.tex();
-        this.run("studioRadial",STUDIO_FS.studioRadial,b,{u_center:[.5,.5],u_spin:0,u_radius:tr.blur},{u_src:sa});
-        this.rel(sa);sa=b; }
-      if (tr.dirBlur && tr.dirBlur > 0.5) { const o = this.tex(); this.run("core.dirblur", CORE.dirblur, o, { u_dir: [1, 0], u_len: tr.dirBlur * 2, u_n: 48 }, { u_src: sa }); this.rel(sa); sa = o; }
+      const tr=s.tr??{opacity:1,tx:0,ty:0,scale:1};
+      if(tr.mb)sa=this.expose(sa,tr.mb);
       const placed = this.tex();
       this.run("core.shotout", CORE.shotout, placed, { u_tr: [tr.tx, tr.ty, tr.scale, tr.opacity], u_clip: tr.clip ? [tr.clip[0], tr.clip[1], tr.clip[2], tr.clip[3]] : [0, 0, this.W, this.H], u_hasclip: tr.clip ? 1 : 0 }, { u_src: sa });
       this.rel(sa);

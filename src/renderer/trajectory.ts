@@ -20,6 +20,11 @@ export function curve(keys:readonly PathKey[], t:number):PathKey {
   let j=1;
   while(t>keys[j].at_ms)j++;
   const a=keys[j-1],b=keys[j],dt=b.at_ms-a.at_ms,u=(t-a.at_ms)/dt;
+  if(b.ease){
+    const q=b.ease==="settle"?settle(u):b.ease==="launch"?u**3:u*u*(3-2*u);
+    return {at_ms:t,xy:[lerp(a.xy[0],b.xy[0],q),lerp(a.xy[1],b.xy[1],q)],
+      scale:Math.exp(lerp(Math.log(a.scale),Math.log(b.scale),q)),rotation:lerp(a.rotation,b.rotation,q),depth:lerp(a.depth,b.depth,q)};
+  }
   // Centred derivatives use the actual sample spacing. Tangents are stage
   // units/second, independent of output resolution and timeline frame rate.
   const lane=(read:(key:PathKey)=>number,axis?:number)=>{

@@ -41,25 +41,8 @@ export function depthOf(m: M4, x: number, y: number): number {
   return m[2] * x + m[6] * y + m[14];
 }
 
-/** 3×3 homography (row-major) mapping 4 src points to 4 dst points. */
-export function homography(src: Array<[number, number]>, dst: Array<[number, number]>): number[] {
-  const A: number[][] = [];
-  for (let i = 0; i < 4; i++) {
-    const [x, y] = src[i], [u, v] = dst[i];
-    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y, u]);
-    A.push([0, 0, 0, x, y, 1, -v * x, -v * y, v]);
-  }
-  // gaussian elimination on 8×9
-  for (let c = 0; c < 8; c++) {
-    let p = c;
-    for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
-    [A[c], A[p]] = [A[p], A[c]];
-    const d = A[c][c] || 1e-12;
-    for (let k = c; k < 9; k++) A[c][k] /= d;
-    for (let r = 0; r < 8; r++) if (r !== c) { const f = A[r][c]; if (f) for (let k = c; k < 9; k++) A[r][k] -= f * A[c][k]; }
-  }
-  return [A[0][8], A[1][8], A[2][8], A[3][8], A[4][8], A[5][8], A[6][8], A[7][8], 1];
-}
+/** The projection of the local Z=0 plane, in row-major order. */
+export function plane(m:M4){return [m[0],m[4],m[12],m[1],m[5],m[13],m[3],m[7],m[15]];}
 export function inv3(m: number[]): number[] {
   const [a, b, c, d, e, f, g, h, i] = m;
   const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;

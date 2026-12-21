@@ -29,10 +29,22 @@ export class Timeline {
   stacks=new Map<string,{stack:World["stacks"][number],i:number}>();
   readonly stage;
   readonly world;
+  readonly lens;
+  private handoffs=new Map<string,{position:number[];velocity:number[];acceleration:number[]}>();
   constructor(readonly p:Project){
     this.stage=p.stage;
     const w=this.world=p.world;
     const tracks=new Map(w?.tracks.map(t=>[t.item_id,t]));
+    // A rest is a flat segment of the lens curve. Resume from the held value,
+    // never jump to where an invisible move would have taken the camera.
+    let lens=w?.camera;
+    if(w&&lens)for(const q of [...w.quiet].sort((a,b)=>a.start_ms-b.start_ms)){
+      const {xy,scale,rotation,depth}=curve(lens,q.start_ms);
+      const still={xy,scale,rotation,depth,tangent:[0,0] as Point};
+      lens=[...lens.filter(k=>k.at_ms<q.start_ms),{...still,at_ms:q.start_ms},
+        {...still,at_ms:q.end_ms},...lens.filter(k=>k.at_ms>q.end_ms)];
+    }
+    this.lens=lens;
     for(const c of w?.causes??[])this.events.set(c.id,c);
     for(const stack of w?.stacks??[])stack.items.forEach((key,i)=>this.stacks.set(key,{stack,i}));
     const offsets=shotOffsets(p);
@@ -51,14 +63,19 @@ export class Timeline {
   // Spliced shots can sample a different local time. Tracked layers stay on
   // the master clock and are included once in each overlapping view.
   window(shot:Shot,time:number){
-    if(!this.world)return shot.items;
-    const out=shot.items.filter(it=>!this.roots.get(it.id)?.track);
+    if(!this.world||shot.items.some(it=>!this.roots.has(it.id)))return shot.items;
     const quiet=this.quiet(time);
-    for(const r of this.roots.values()){
-      if(!r.track||Math.round(time)<r.first||Math.round(time)>=r.last)continue;
-      if(quiet&&r.first>=quiet.start_ms&&r.item.plane!=="subject"&&gain[r.track.attention]>=.8)continue;
+    const out:Item[]=[];
+    const instant=Math.round(time);
+    const include=(r:Root)=>{
+      if(r.track&&(instant<r.first||instant>=r.last))return;
+      if(quiet&&r.first>=quiet.start_ms&&gain[r.track?.attention??"primary"]>=.8&&
+        r.item.plane!=="subject"&&(r.item.type!=="video"||r.item.plane==="front"||r.item.plane==="hud"))return;
       out.push(r.item);
-    }
+    };
+    // Binding an item must not change the painter's order.
+    for(const it of shot.items)include(this.roots.get(it.id)!);
+    for(const r of this.roots.values())if(r.track&&r.shot.items!==shot.items)include(r);
     // Stable ordering within a plane follows the declared stack, even if
     // its members were added in a different order.
     const positions=new Map(out.map((it,i)=>[it.id,i]));
@@ -92,10 +109,9 @@ export class Timeline {
     const hold=this.quiet(T);
     const cam=cameraAt(shot,hold?Math.max(0,t+hold.start_ms-T):t,this.stage,ctx);
     if(!this.world)return cam;
-    const quiet=this.quiet(T);
-    const rest=quiet?.start_ms??T;
-    if(this.world.camera){
-      const a=curve(this.world.camera,rest);
+    const rest=hold?.start_ms??T;
+    if(this.lens){
+      const a=curve(this.lens,rest);
       cam.x+=a.xy[0]*this.stage.width;cam.y+=a.xy[1]*this.stage.height;
       cam.zoom*=a.scale;cam.roll_deg+=a.rotation;cam.distance-=a.depth*this.stage.width;
     }
@@ -119,11 +135,15 @@ export class Timeline {
     return cam;
   }
   landmark(id:string,which:Landmark,T:number,p:Pose){
+    const [x,y]=this.mark(id,which,T);
+    const w=p.w??0,h=p.h??0;
+    return project(localMatrix(p,w,h),x*w,y*h);
+  }
+  mark(id:string,which:Landmark,T:number){
     const v=this.roots.get(id)?.track?.anchors?.[which];
     let mark=home[which];
     if(v)mark=typeof v[0]==="number"?v as Point:curve((v as {at_ms:number,xy:Point}[]).map(k=>({...k,scale:1,depth:0,rotation:0})),T).xy;
-    const w=p.w??0,h=p.h??0;
-    return project(localMatrix(p,w,h),mark[0]*w,mark[1]*h);
+    return mark;
   }
   absolute(id:string,T:number,ctx:EvalCtx={},beforeLens=false):Pose{
     const r=this.roots.get(id)!,t=T-r.offset;
@@ -145,23 +165,34 @@ export class Timeline {
     const shift=(a:Point,b:Point)=>{p.x+=a[0]-b[0];p.y+=a[1]-b[1];};
     const own=(which:Landmark)=>this.landmark(it.id,which,T,p);
     const quiet=this.quiet(T);
+    // Positions have one source: the stage, a landmark or a flying stack.
+    // Paths then displace that source. Birth, impact, drift and release are
+    // local contributions, so a later constraint cannot erase an exit.
+    const point=(a:World["stacks"][number]["to"]):Point=>{
+      if(Array.isArray(a))return [a[0]*w,a[1]*h];
+      const to=this.landmark(a.item_id,a.anchor,T,this.absolute(a.item_id,T,ctx,beforeLens));
+      return [to[0]+w*a.offset[0],to[1]+h*a.offset[1]];
+    };
+    let destination=e?.attach&&point(e.attach);
+    const pin=e?.attach&&!Array.isArray(e.attach)?e.attach.own:"center";
+    if(stack){
+      const {stack:s,i}=stack,c=this.events.get(s.cause)!;
+      const start=c.impact_ms-c.lead_ms+(s.stagger_ms??Math.round(c.settle_ms*.64))*i;
+      if(T<start||(quiet&&start>=quiet.start_ms))p.opacity=0;
+      const q=settle((T-start)/(c.settle_ms+c.lead_ms+c.tail_ms));
+      const index=i-(s.items.length-1)/2,end=point(s.to);
+      const pos=(j:number,n:number)=>(s.from[j]*(1-q)**2+2*q*(1-q)*s.via[j]+q*q*s.fan[j]*index)*n+q*q*end[j];
+      p.rotation_deg+=s.spread_deg*(index*q-1+q);
+      p.z+=w*(i*s.depth_step-.45*(1-q));
+      destination=[pos(0,w),pos(1,h)];
+    }
+    if(e?.path){
+      const a=curve(e.path,T);
+      p.scale_x*=a.scale;p.scale_y*=a.scale;p.rotation_deg+=a.rotation;p.z+=a.depth*w;
+      destination=[(destination?.[0]??0)+a.xy[0]*w,(destination?.[1]??0)+a.xy[1]*h];
+    }
     if(e){
-      // An opaque supporting surface yields luminance, never optical density.
-      if(e.material!=="paper"||e.attention==="memory"||e.attention==="texture")p.opacity*=gain[e.attention];
-      if(e.attach){
-        const a=e.attach;
-        const to=this.landmark(a.item_id,a.anchor,T,this.absolute(a.item_id,T,ctx,beforeLens));
-        shift([to[0]+w*a.offset[0],to[1]+h*a.offset[1]],own(a.own));
-      }
-      if(e.path){
-        const a=curve(e.path,T);
-        p.scale_x*=a.scale;p.scale_y*=a.scale;p.rotation_deg+=a.rotation;p.z+=a.depth*w;
-        shift([a.xy[0]*w,a.xy[1]*h],own("center"));
-      }
-      if(e.drift){
-        const u=((quiet?.start_ms??T)-r!.first)*.001;
-        p.x+=w*e.drift[0]*Math.sin(u*1.6);p.y+=h*e.drift[1]*Math.sin(u*1.37);
-      }
+      if(e.attention==="texture"||e.attention==="memory")p.opacity*=gain[e.attention];
       if(e.birth){
         const b=e.birth,c=this.events.get(b.cause)!;
         const elapsed=T-c.impact_ms;
@@ -172,6 +203,14 @@ export class Timeline {
           const scale=elapsed<0?lerp(b.from_scale,1+b.overshoot,lead**3)-b.from_scale*b.anticipate*Math.sin(Math.PI*lead):1+b.overshoot*(1-settle(fraction));
           p.scale_x*=scale;p.scale_y*=scale;
         }
+      }
+    }
+    if(destination)shift(destination,own(pin));
+    if(e){
+      if(e.drift){
+        let elapsed=T-r!.first;
+        for(const q of this.world!.quiet)elapsed-=Math.max(0,Math.min(T,q.end_ms)-Math.max(r!.first,q.start_ms));
+        p.x+=w*e.drift[0]*Math.sin(elapsed*.0016);p.y+=h*e.drift[1]*Math.sin(elapsed*.00137);
       }
       if(e.release){
         const c=this.events.get(e.release.cause)!;
@@ -185,27 +224,29 @@ export class Timeline {
         p.rotation_deg+=f.x*3*e.receive;
       }
     }
-    if(stack){
-      const {stack:s,i}=stack,c=this.events.get(s.cause)!;
-      const delay=s.stagger_ms??Math.round(c.settle_ms*.64);
-      const dt=T-c.impact_ms+c.lead_ms-delay*i;
-      if(dt<0||(quiet&&T-dt>=quiet.start_ms))p.opacity=0;
-      const q=settle(clamp(dt/(c.settle_ms+c.lead_ms+c.tail_ms),0,1));
-      const index=i-(s.items.length-1)/2;
-      const pos=(j:number)=>s.from[j]*(1-q)**2+2*q*(1-q)*s.via[j]+q*q*(s.to[j]+s.fan[j]*index);
-      p.rotation_deg+=s.spread_deg*(index*q-1+q);
-      p.z+=w*(i*s.depth_step-.45*(1-q));
-      shift([pos(0)*w,pos(1)*h],own("center"));
-    }
     if(e?.carry){
       const a=e.carry,edge=r!.first;
       const u=a.release_ms?clamp((T-edge)/a.release_ms,0,1):0;
       if(u<1){
-        const prev=(at:number)=>this.landmark(a.from,a.anchor,at,this.absolute(a.from,at,ctx,beforeLens));
-        const at=prev(edge),vel=differential(prev,edge,-1).velocity;
+        // Match the outgoing landmark and all rigid channels, not just x/y.
+        // A quintic blend has zero first and second derivatives at both ends.
+        const key=it.id+(beforeLens?"/lens":"/stage");
+        let entry=this.handoffs.get(key);
+        if(!entry){
+          const sample=(at:number)=>{
+            const b=this.absolute(a.from,at,ctx,beforeLens);
+            return [...this.landmark(a.from,a.anchor,at,b),b.z,b.scale_x,b.scale_y,b.rotation_deg,b.rotation_x_deg,b.rotation_y_deg];
+          };
+          entry={position:sample(edge),...differential(sample,edge,-1)};
+          this.handoffs.set(key,entry);
+        }
+        const dt=(T-edge)*.001,blend=u**3*(10-15*u+6*u*u);
+        const join=(i:number,goal:number)=>lerp(entry.position[i]+dt*(entry.velocity[i]+
+          (a.release_ms ? .5*dt*entry.acceleration[i]*(1-u)**2:0)),goal,blend);
+        p.z=join(2,p.z);p.scale_x=join(3,p.scale_x);p.scale_y=join(4,p.scale_y);
+        p.rotation_deg=join(5,p.rotation_deg);p.rotation_x_deg=join(6,p.rotation_x_deg);p.rotation_y_deg=join(7,p.rotation_y_deg);
         const target=own(a.anchor);
-        const blend=u*u*(3-2*u);
-        shift([0,1].map(i=>lerp(at[i]+vel[i]*(T-edge)*.001,target[i],blend)) as Point,target);
+        shift([join(0,target[0]),join(1,target[1])],target);
       }
     }
     return p;
@@ -216,15 +257,16 @@ export class Timeline {
     const c=e.birth&&this.events.get(e.birth.cause);
     const age=c?(T-c.impact_ms)/(c.settle_ms+c.tail_ms):2;
     const active=age<1&&c&&T>=c.impact_ms-c.lead_ms&&!this.quiet(T);
-    if(!active&&e.material==="emissive")return;
+    if(!active&&e.material==="emissive"&&e.attention!=="support")return;
     const room=this.world?.room;
     const w=p.w??0,h=p.h??(it.type==="text"?it.size:0);
     const at=project(m,w*.5,h*.5);
-    const foot=e.anchors?.receiving_plane;
-    const contact=foot&&typeof foot[0]==="number"?project(m,w*foot[0],h*Number(foot[1])):undefined;
+    const foot=e.anchors?.receiving_plane&&this.mark(it.id,"receiving_plane",T);
+    const contact=foot&&project(m,w*foot[0],h*foot[1]);
+    const span=(x:number,y:number)=>{const [a,b]=project(m,x,y);return Math.hypot(a-at[0],b-at[1])*2;};
     return {type:"worldLight",key:"world:"+it.id,p:{},u:{
-      origin:at,extent:[w*Math.abs(p.scale_x),h*Math.abs(p.scale_y)],contact:contact??[-1,-1],
-      weight:e.material==="paper"&&e.attention==="support"?gain.support:1,
+      origin:at,extent:[span(w,h*.5),span(w*.5,h)],contact:contact??[-1,-1],
+      weight:e.attention==="support"?gain.support:1,
       age:active?Math.max(-1,age):2,light:room?.light??[-.5,-.7],
       tint:parseColor(room?.temperature??"#fff3df"),reflect:[ "emissive","paper","matte","skin" ].indexOf(e.material),
       accent:parseColor(e.birth?.accent??"#00000000"),bloom:e.birth?.bloom??0,

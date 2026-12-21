@@ -21,14 +21,15 @@ export const cause = z.strictObject({
 });
 const arc = z.strictObject({
   at_ms:ms,xy:point,scale:z.number().positive().default(1),rotation:z.number().default(0),
-  depth:z.number().default(0), tangent:point.optional(), // aperture units/sec
+  depth:z.number().default(0), tangent:point.optional(), ease:z.enum(["settle","launch","smooth"]).optional(), // aperture units/sec
 });
 const sampleLine = z.array(arc).min(1);
-const binding = z.strictObject({item_id:id,anchor:landmark,own:landmark.default("center"),offset:point.default([0,0])});
+const target = z.strictObject({item_id:id,anchor:landmark,offset:point.default([0,0])});
+const binding = z.union([point,target.extend({own:landmark.default("center")})]);
 export const entity = z.strictObject({
   item_id:id,start_ms:ms.optional(),end_ms:ms.optional(),attention:attention.default("primary"),
   anchors:z.partialRecord(landmark,mark).optional(),
-  attach:binding.optional(),
+  attach:binding.optional().describe("Aperture [x,y] or another layer’s landmark. Path xy is an offset when attached or stacked."),
   carry:z.strictObject({from:id,anchor:landmark.default("center"),release_ms:ms.positive().optional()}).optional(),
   path:sampleLine.optional(),drift:point.optional(),receive:amount.default(0),
   material:z.enum(["emissive","paper","matte","skin"]).default("emissive"),
@@ -36,8 +37,9 @@ export const entity = z.strictObject({
     anticipate:amount.default(.12),accent:z.string().optional(),bloom:amount.default(.35)}).optional(),
   release:z.strictObject({cause:id,travel:point,depth:z.number().default(0)}).optional(),
 });
+export const track=entity.omit({item_id:true});
 export const stack = z.strictObject({
-  cause:id,items:z.array(id).min(1),from:point,via:point,to:point,
+  cause:id,items:z.array(id).min(1),from:point,via:point,to:z.union([point,target]),
   fan:point.default([.12,.03]),spread_deg:z.number().default(18),
   depth_step:z.number().positive().default(.02),stagger_ms:ms.optional(),
 });
@@ -70,6 +72,8 @@ export function worldErrors(p:Project) {
     if(keys?.some((k,i)=>i>0&&k.at_ms<=keys[i-1].at_ms))errors.push("world keys must increase strictly");
   };
   checkTimes(w.camera);
+  const rests=[...w.quiet].sort((a,b)=>a.start_ms-b.start_ms);
+  if(rests.some((q,i)=>i>0&&rests[i-1].end_ms>q.start_ms))errors.push("quiet spans overlap");
   if(w.aim)check(w.aim.item_id);
   if(events.size!==w.causes.length||tracks.size!==w.tracks.length)errors.push("duplicate world track or cause");
   const seen=new Set<string>(),path=new Set<string>();
@@ -78,7 +82,12 @@ export function worldErrors(p:Project) {
     if(seen.has(id))return;
     check(id);path.add(id);
     const t=tracks.get(id);
-    if(t?.attach)visit(t.attach.item_id);
+    if(t?.attach&&!Array.isArray(t.attach))visit(t.attach.item_id);
+    const s=w.stacks.find(s=>s.items.includes(id));
+    if(s){
+      if(t?.attach)errors.push("stack members attach through the stack destination");
+      if(!Array.isArray(s.to))visit(s.to.item_id);
+    }
     if(t?.carry)visit(t.carry.from);
     path.delete(id);seen.add(id);
   };
@@ -94,7 +103,7 @@ export function worldErrors(p:Project) {
   for(const s of w.stacks){
     event(s.cause);
     for(const id of s.items){
-      check(id);
+      visit(id);
       if(stacked.has(id))errors.push("duplicate stack membership "+id);
       stacked.add(id);
     }

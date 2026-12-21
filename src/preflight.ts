@@ -4,7 +4,8 @@ import {createHash} from "node:crypto";
 import {MatteQueue} from "./media/matte.js";
 import {sampleKey} from "./media/coverage.js";
 import {projectFile} from "./store.js";
-import {cameraAt, poseAt,videoSourceAt} from "./math.js";
+import {cameraAt, poseAt,videoSourceAt,shotOffsets} from "./math.js";
+import {timeline} from "./renderer/world.js";
 import {viewMatrix} from "./optics.js";
 import {splicePoints} from "./renderer/splice.js";
 import * as M from "./renderer/mat.js";
@@ -130,7 +131,7 @@ type Issue={check:string;id:string;message:string};
 interface CheckIndex {digest:string;issues:Issue[];files:[string,string][]}
 // Undo, redo and checkpoint restores must be just as fast as the most recent edit.
 const checkPath=(root:string,hash:string)=>cueDir(root,"cache","preflight",hash+".json");
-const digest=(root:string)=>createHash("sha256").update("preflight-v3").update(fs.readFileSync(projectFile(root))).digest("hex");
+const digest=(root:string)=>createHash("sha256").update("preflight-world").update(fs.readFileSync(projectFile(root))).digest("hex");
 
 // Ingest computes the structural checks against immutable, token-resolved JSON.
 // Other processes can reuse them only while project bytes and dependency identities agree.
@@ -192,20 +193,25 @@ export async function indexMedia(root:string,raw:Project,hash=digest(root)){
       const d = entry(src)?.info?.duration_ms;
       if ((b!==undefined && a>=b) || (d && (a>=d || (b??0)>d))) issue("bounds_and_trim_check",id,"invalid source trim "+a+".."+(b??"end")+" of "+d+" ms");
     };
+    const clock=timeline(p),starts=new Map(shotOffsets(p).map(s=>[s.id,s.start_ms]));
     for (const {shot,comp} of allShots(p)) {
       const {width,height} = comp ?? p.stage;
       const origins = new Map<Item,{matrix:M.M4;dynamic:boolean}>();
       const ctx={presets:p.easing_presets};
-      const lens=viewMatrix(cameraAt(shot,0,{width,height,fps:p.stage.fps},ctx),width,height);
-      const moving=shot.camera.moves.length>0||shot.camera.cuts.length>0||
+      const start=starts.get(shot.id)??0;
+      const cam=comp?cameraAt(shot,0,comp,ctx):clock.camera(shot,0,start,ctx);
+      const lens=viewMatrix(cam,width,height);
+      const moving=(!comp&&((clock.lens?.length??0)>1||!!p.world?.aim))||shot.camera.moves.length>0||shot.camera.cuts.length>0||
         Object.keys(shot.camera.optics??{}).some(k=>k!=="overscan_clamp"&&k!=="log_zoom"&&k!=="camera_motion_blur");
       walkItems(shot.items,(it,parent)=>{
         if (it.type === "video") for (const pc of it.pieces) trim(it.id,it.src,pc.src_in_ms,pc.src_out_ms);
         const base = parent && origins.get(parent);
         const pinned=it.pinned||it.layer_depth_z===0;
-        const dynamic = !!(base?.dynamic || (!pinned&&moving) || it.motions?.length || it.moves?.some(m=>["x","y","position","scale","rotation_deg"].includes(m.prop)) || it.hidden || it.opacity===0 || it.entrance || it.exit);
+        const root=!comp&&!parent?clock.roots.get(it.id):undefined,track=root?.track;
+        const dynamic = !!(track?.birth||track?.release||track?.carry||track?.drift||track?.receive||
+          (track?.attach&&!Array.isArray(track.attach))||clock.stacks.has(it.id)||(track?.path?.length??0)>1||base?.dynamic || (!pinned&&moving) || it.motions?.length || it.moves?.some(m=>["x","y","position","scale","rotation_deg"].includes(m.prop)) || it.hidden || it.opacity===0 || it.entrance || it.exit);
         if(dynamic){origins.set(it,{matrix:M.ident(),dynamic});return;}
-        const pose=poseAt(it,it.start_ms,ctx);
+        const pose=root?clock.pose(it,it.start_ms,root.first,cam,ctx):poseAt(it,it.start_ms,ctx);
         const w=pose.w??0,h=pose.h??0;
         const matrix=M.mul(base?.matrix??(pinned?M.ident():lens),M.localMatrix(pose,w,h));
         origins.set(it,{matrix,dynamic});

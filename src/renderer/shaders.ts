@@ -216,15 +216,26 @@ export const CORE: Record<string, string> = {
         if (u_inv == 1) m = 1.0 - m; k *= m; }
       for (int i = 0; i < 4; i++){ if (i >= u_nmaps) break; float v = mapv(u_msrc[i], a, it); if (u_minv[i] == 1) v = 1.0 - v; k *= mix(1.0, v, u_mamt[i]); }
       o = mix(a, b, clamp(k, 0.0, 1.0)); }`),
-  /** motion blur: average the plate through N screen-space homographies */
-  mb: fs(`uniform mat3 u_m[32]; uniform int u_n; void main(){
-    vec2 p = v_uv * u_res; vec4 acc = vec4(0.0); float ws = 0.0;
-    for (int i = 0; i < 32; i++){ if (i >= u_n) break; vec3 q = u_m[i] * vec3(p, 1.0); vec2 uv = q.xy / q.z / u_res;
-      // The shutter can move a full-bleed plate outside the captured viewport.
-      // Normalize only over available samples to avoid transparency bands at the frame edge.
-      if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) continue;
-      acc += texture(u_src, uv); ws += 1.0; }
-    o = ws > 0.0 ? acc / ws : S(v_uv); }`),
+  /** Integrate the projected tangent only over the shutter interval on this side of the cut. */
+  mb: fs(`uniform mat3 u_velocity; uniform vec2 u_exposure; uniform int u_samples,u_adaptive;
+    void main(){
+      vec2 p=v_uv*u_res;
+      vec3 dp=u_velocity*vec3(p,1.);
+      vec2 velocity=dp.xy-dp.z*p;
+      float distance=length(velocity)*(u_exposure.y-u_exposure.x);
+      if(distance<.45){o=S(v_uv);return;}
+      int n=u_adaptive==1?min(u_samples,1+int(ceil(distance*.7))):u_samples;
+      vec2 stepUV=velocity/u_res;
+      vec4 acc=vec4(0.);float weight=0.;
+      for(int i=0;i<32;i++){
+        if(i>=n)break;
+        float dt=mix(u_exposure.x,u_exposure.y,(float(i)+.5)/float(n));
+        vec2 uv=v_uv-dt*stepUV;
+        if(any(lessThan(uv,vec2(0)))||any(greaterThan(uv,vec2(1))))continue;
+        acc+=S(uv);weight++;
+      }
+      o=weight>0.?acc/weight:S(v_uv);
+    }`),
   /** depth of field bokeh: golden-angle disk with 4 kernel shapes + highlight boost */
   dof: fs(`uniform float u_r; uniform int u_shape; uniform float u_cat; uniform float u_ana; uniform float u_boost; uniform int u_n; uniform vec3 u_portrait;
     void main(){

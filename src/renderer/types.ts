@@ -77,8 +77,8 @@ export interface PlateScene {
   z: number;
   /** depth-of-field blur radius (px) and bokeh */
   dof?: { r: number; bokeh: string; cat_eye: number; anamorphic: number; boost: number; samples: number; portrait?: [number, number, number] };
-  /** motion blur: screen→screen homographies (row-major 3×3) for each shutter sample */
-  mb?: number[][];
+  /** Screen-space velocity per ms (row-major) and clipped exposure interval. */
+  mb?: {velocity:number[];exposure:[number,number];samples:number;adaptive:boolean};
   trails?: { mode: "motion" | "exposure" | "streaks"; decay: number; samples: number; length: number; dx: number; dy: number };
   /** item id whose on-screen box gives layer-FX bounds (warp, fabric, screen, agent glow) */
   owner?: string;
@@ -107,7 +107,7 @@ export interface ShotScene {
   plates: PlateScene[];
   post: FxScene[];
   /** transition styling for this shot (applied in GL) */
-  tr?: { opacity: number; tx: number; ty: number; scale: number; blur: number; clip?: [number, number, number, number]; dirBlur?: number };
+  tr?: { opacity: number; tx: number; ty: number; scale: number; clip?: [number, number, number, number]; mb?:PlateScene["mb"] };
 }
 
 export interface CustomScene { src: string; controls: Array<{ name: string; type: string }>; maps: string[] }

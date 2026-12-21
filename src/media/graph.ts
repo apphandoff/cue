@@ -82,7 +82,9 @@ export function compileGraph(root:string,p:Project,h:Fingerprints,start:number,e
         if(it.mask?.from_asset_id)keep(it.mask.from_asset_id);
       });
       if(r.track?.carry)keep(r.track.carry.from);
-      if(r.track?.attach)keep(r.track.attach.item_id);
+      if(r.track?.attach&&!Array.isArray(r.track.attach))keep(r.track.attach.item_id);
+      const to=clock.stacks.get(id)?.stack.to;
+      if(to&&!Array.isArray(to))keep(to.item_id);
     };
     const views=p.shots.flatMap((shot,i)=>{
       const edge=offsets[i],join=joins.some(j=>i===j.a||i===j.b);

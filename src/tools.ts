@@ -4,6 +4,7 @@ import path from "node:path";
 import sharp from "sharp";
 import { z } from "zod";
 import { safeName, anchorFields } from "./recipe.js";
+import { track } from "./world.js";
 import { stackFields } from "./schema.js";
 import { macros } from "./macros.js";
 import { spaceInput, saveSpace, cloneSpace, bindSlots, bindings } from "./spaces.js";
@@ -165,6 +166,7 @@ export const TOOLS: ToolDef[] = [
     } }),
   def({name:"list_macros",description:"List starter and project recipes with their typed dials.",
     input:z.strictObject({project:projectArg}),async run(a) {return {macros:macros(readProject(projectRoot(a.project)))};} }),
+  opTool("world","Stage global camera, room, causes, quiet, stacks and persistent tracks. Layers also take inline track."),
   ...["set_token","swap_theme","define_macro","apply_macro","set_anchor"].map(n=>opTool(n)),
   def({name:"save_checkpoint",description:"Pin a named version of project.json without copying media.",
     input:z.strictObject({project:projectArg,name:safeName}),async run(a) {return saveCheckpoint(projectRoot(a.project),a.name);} }),
@@ -487,6 +489,12 @@ export function describeTool(name:string,kind?:"tool"|"op") {
   if (tool && studioFamilies.includes(name)) {
     for (const node of (input_schema.oneOf ?? input_schema.anyOf ?? [input_schema]) as {properties:Record<string,unknown>}[])
       Object.assign(node.properties,{project:{type:"string"},dry_run:{type:"boolean"}});
+  }
+  if(["cut_clips","text_and_captions","cards_shapes_and_graphics"].includes(name)||/^add_(video|text|frame|image|path|item|shape)$/.test(name)){
+    input_schema.$defs={...input_schema.$defs as object,track:jsonInput(track)};
+    for(const node of (input_schema.oneOf??input_schema.anyOf??[input_schema]) as {properties:Record<string,unknown>}[]){
+      if(node.properties?.shot_id||node.properties?.item_id)node.properties.track={$ref:"#/$defs/track"};
+    }
   }
   if(tool&&name==="project_and_export"){
     return {name,kind:"tool",description:tool.description,input_schema:{oneOf:[input_schema,...projectActions.map(action=>{
