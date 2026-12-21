@@ -4,7 +4,7 @@ import path from "node:path";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { run } from "../src/media/ffprobe.js";
-import { extractSequence, extractStill } from "../src/media/frames.js";
+import { extractStill } from "../src/media/frames.js";
 import { extractMatte, MatteFilter, type MatteBackend } from "../src/media/matte.js";
 import { angleArgs } from "../src/renderer/browser.js";
 import type { VideoItem } from "../src/schema.js";
@@ -30,21 +30,16 @@ describe("portrait matte", () => {
       { item_id: "i", temporal_smooth: 1 }, { item_id: "i", erode_px: 4.1 }, { file: "f", feather_px: -0.1 }]) {
       await expect(callTool("extract_matte", { project, ...a })).rejects.toThrow();
     }
-    await expect(callTool("extract_matte", { project, backend: "api", file: "f" })).rejects.toThrow(/No API/);
+    await expect(callTool("extract_matte", { project, backend: "api", file: "f" })).rejects.toThrow(/backend/);
   });
 
-  it("smooths confidence noise, rejects a fast disocclusion, and does not repeatedly erode the EMA", () => {
-    const f = new MatteFilter(3, 1, 1, { ...raw, temporal_smooth: 0.5 });
-    f.apply(Float32Array.of(0, 0.45, 1));
-    expect([...f.apply(Float32Array.of(1, 0.55, 0))]).toEqual([255, 128, 0]);
-    // Fully opaque and fully transparent pixels cannot inherit a faint prior outline.
-    f.apply(Float32Array.of(0.75, 0.3, 0.22));
-    expect([...f.apply(Float32Array.of(1, 0, 0))]).toEqual([255, 0, 0]);
+  it("filters the native alpha without accumulating erosion between repeated samples", () => {
+    const values=(buf:Buffer)=>Array.from(new Uint16Array(buf.buffer,buf.byteOffset,buf.length/2));
     const edge = Float32Array.of(0, 1, 1, 1, 0);
-    const choke = new MatteFilter(5, 1, 1, { ...raw, temporal_smooth: 0.9, erode_px: 0.5 });
-    expect([...choke.apply(edge)]).toEqual([0, 128, 255, 128, 0]);
-    expect([...choke.apply(edge)]).toEqual([0, 128, 255, 128, 0]);
-    const soft = new MatteFilter(5, 1, 1, { ...raw, feather_px: 1 }).apply(edge);
+    const choke = new MatteFilter(5, 1, { ...raw, erode_px: 0.5 });
+    expect(values(choke.apply(edge))).toEqual([0, 32768, 65535, 32768, 0]);
+    expect(values(choke.apply(edge))).toEqual([0, 32768, 65535, 32768, 0]);
+    const soft = values(new MatteFilter(5, 1, { ...raw, feather_px: 1 }).apply(edge));
     expect(soft[0]).toBeGreaterThan(0);
     expect(soft[0]).toBeLessThan(soft[1]);
     expect(soft[1]).toBeLessThan(soft[2]);
@@ -65,17 +60,15 @@ describe("portrait matte", () => {
       const opts = { ...raw, fps: 30, start_ms: 53, end_ms: 453 };
       const m = await extractMatte(root, src, opts, undefined, backend);
       expect(m).toMatchObject({ width: 128, height: 64, fps: 30, frames: 12, duration_ms: 400, cached: false, backend: "grey" });
-      expect(m.matte_src).toMatch(/^\.cue\/cache\/mattes\/[0-9a-f]{40}\.mp4$/);
+      expect(m.matte_src).toMatch(/^\.cue\/cache\/mattes\/[0-9a-f]{64}\.mkv$/);
       const file = path.join(root, m.matte_src);
       const levels = async (f: string) => (await run("ffmpeg", ["-v", "error", "-i", f, "-vf", "scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo", "-"])).stdout;
       const pixels = await levels(file);
       expect(pixels).toHaveLength(12);
-      const seq = await extractSequence(root, "seq", src, opts.start_ms, 400, 30);
       const luma = async (image: string) => (await sharp(image).greyscale().raw().toBuffer())[0];
       for (let i = 0; i < pixels.length; i++) {
         const t = Math.round(i * 1000 / 30);
         const still = await luma(await extractStill(root, src, opts.start_ms + t));
-        expect(Math.abs(still - await luma(seq.frameAt(t)))).toBeLessThan(3);
         expect(Math.abs(still - pixels[i])).toBeLessThan(4);
       }
       const item = { id: "clip", type: "video", src, x: 0, y: 0, start_ms: 700, end_ms: 1100,

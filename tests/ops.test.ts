@@ -108,11 +108,11 @@ describe("ripple semantics", () => {
     return r;
   };
 
-  it("remove_silences cuts pauses, ripples the shot, anchored SFX, later sounds and markers", async () => {
+  it("cut_source_ranges cuts pauses, ripples the shot, anchored SFX, later sounds and markers", async () => {
     const base = await talk();
     const { v, hit, out, t } = base.refs;
     const before = base.project;
-    const r = await applyOps(before, [{ op: "remove_silences", item_id: v, sensitivity: 0.5, min_pause_ms: 450, padding_ms: 100 }], { oracle });
+    const r = await applyOps(before, [{ op: "cut_source_ranges", item_id: v, ranges: [[4400,6000],[11600,13100]] }], { oracle });
     const p = r.project;
     // fake pauses: 4300–6100 and 11500–13200 → minus 100 ms padding each side = 1600 + 1500 = 3100 ms removed
     const shot = p.shots.find((s) => s.id === t)!;

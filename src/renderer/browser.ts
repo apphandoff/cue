@@ -1,7 +1,7 @@
 // cue v0.2 — persistent headless Chromium with HTML-in-Canvas + WebGL2, a token-gated localhost file server, the
 // esbuild-bundled page runtime, CDP frame capture, and the media context (asset URLs, probed dims, exact video frames).
-import {AvcGop} from "../media/gop.js";
-import {serveRange,type SourceRange} from "../media/range-stream.js";
+import {spawn} from "node:child_process";
+import type {SourceJob} from "../media/decode.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -35,7 +35,7 @@ export class FileServer {
   private files = new Map<string, string>();
   private byPath = new Map<string, string>();
   private mem = new Map<string, { body: Buffer | string; type: string }>();
-  private decoders=new Map<string,SourceRange>();
+  private decoders=new Map<string,SourceJob["range"]>();
   private wss: WebSocketServer | null = null;
   /** binary frame sinks: stage id → resolver queue (pixels streamed page → node over a local WebSocket) */
   readonly sinks = new Map<string, (b: Buffer) => void>();
@@ -46,14 +46,23 @@ export class FileServer {
     this.server = http.createServer((req, res) => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       if (url.pathname === "/favicon.ico") { res.writeHead(204); res.end(); return; }
-      if (req.method === "POST" && url.pathname === "/sink") {
-        const parts: Buffer[] = [];
-        req.on("data", (d: Buffer) => parts.push(d));
-        req.on("end", () => { res.writeHead(204, { "access-control-allow-origin": "*" }); res.end(); this.sinks.get(url.searchParams.get("id") ?? "")?.(Buffer.concat(parts)); });
+      const decode=this.decoders.get(url.pathname);
+      if(decode){
+        // Non-WebCodecs formats stream exactly the selected raw samples.
+        // HTTP backpressure goes straight to FFmpeg, with no decoded disk cache.
+        const ff=spawn("ffmpeg",decode.args,{stdio:["ignore","pipe","pipe"],windowsHide:true});
+        res.writeHead(200,{"content-type":"application/octet-stream","content-length":decode.bytes,"cache-control":"no-store"});
+        let n=0,err="";
+        ff.stderr.on("data",b=>err=(err+b).slice(-1024));
+        ff.stdout.on("data",b=>n+=b.length).pipe(res,{end:false});
+        ff.on("error",e=>res.destroy(e));
+        ff.on("close",code=>{
+          if(code===0&&n===decode.bytes)res.end();
+          else res.destroy(Error(err||"incomplete FFmpeg source stream"));
+        });
+        res.on("close",()=>{if(ff.exitCode===null)ff.kill();});
         return;
       }
-      const decode=this.decoders.get(url.pathname);
-      if(decode)return serveRange(res,decode);
       const m = this.mem.get(url.pathname);
       if (m) { res.writeHead(200, { "content-type": m.type, "cache-control": "no-store" }); res.end(m.body); return; }
       const file = this.files.get(url.pathname.split("/")[2] ?? "");
@@ -85,7 +94,7 @@ export class FileServer {
     return `http://127.0.0.1:${this.port}${pathname}`;
   }
 
-  mediaStream(args:SourceRange){
+  mediaStream(args:SourceJob["range"]){
     const route="/decode/"+crypto.randomUUID();
     this.decoders.set(route,args);
     return `http://127.0.0.1:${this.port}${route}`;
@@ -163,15 +172,6 @@ export class Stage {
     const s = await this.cdp.send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: this.w, height: this.h, scale: 1 } });
     return Buffer.from(s.data, "base64");
   }
-  /** 16-bit RGB (or RGBA) little-endian of the last frame (float pipeline, no 8-bit quantization). */
-  async read16(alpha: boolean): Promise<Buffer> {
-    const b64 = await this.page.evaluate(([a, wa]) => (window as unknown as { __cueRead16: (a: boolean, w: boolean) => string }).__cueRead16(a, wa), [alpha, alpha] as const);
-    return Buffer.from(b64, "base64");
-  }
-  async read8(): Promise<Buffer> {
-    const b64 = await this.page.evaluate(() => (window as unknown as { __cueRead8: () => string }).__cueRead8());
-    return Buffer.from(b64, "base64");
-  }
   /** stream the last frame's pixels over the binary sink: 8-bit RGBA, or 16-bit RGB(A) little-endian */
   private sinkQ: ((b: Buffer) => void)[] = [];
   private sinkBuf: Buffer[] = [];
@@ -182,22 +182,9 @@ export class Stage {
     const b = this.sinkBuf.shift();
     return b ? Promise.resolve(b) : new Promise((r) => this.sinkQ.push(r));
   }
-  /** raw RGBA8 of the last frame (top row first), via GPU readPixels + binary WebSocket */
-  async rgba8(): Promise<Buffer> {
-    const got = this.nextSink();
-    await this.page.evaluate(() => (window as unknown as { __cuePush: (k: number) => void }).__cuePush(8));
-    return got;
-  }
-  /** raw 16-bit RGB (or RGBA) little-endian of the last frame (float pipeline, no 8-bit quantization) */
-  async raw16(alpha: boolean): Promise<Buffer> {
-    const got = this.nextSink();
-    await this.page.evaluate((a) => (window as unknown as { __cuePush: (k: number) => void }).__cuePush(a ? 64 : 48), alpha);
-    return got;
-  }
   // The socket callback consumes one complete encoded access unit. A local
   // file descriptor imposes backpressure without an unbounded write queue.
   private descriptor?: number;
-  private avc?:AvcGop;
   private sinkError?:Error;
   private encReceived = 0;
   private encWait: (() => void) | null = null;
@@ -210,12 +197,10 @@ export class Stage {
       this.encReceived=0;
       this.encWant=-1;
       this.descriptor=fs.openSync(file,"w");
-      this.avc=cfg.kind==="avc"?new AvcGop(this.descriptor,cfg.width,cfg.height,cfg.fps):undefined;
       this.onSink=b=>{
         this.encReceived++;
         if(!this.sinkError)try{
-          if(this.avc)this.avc.push(b);
-          else for(let n=0;n<b.length;){
+          for(let n=0;n<b.length;){
             const count=fs.writeSync(this.descriptor!,b,n,b.length-n);
             if(!count)throw Error("short encoder file write");
             n+=count;
@@ -225,9 +210,6 @@ export class Stage {
       };
     }
     return ok;
-  }
-  async frameEnc(scene: FrameScene): Promise<void> {
-    await this.page.evaluate((s) => (window as unknown as { __cueFrameEnc: (x: unknown) => Promise<unknown> }).__cueFrameEnc(s), scene as unknown as Record<string, unknown>);
   }
   async encEnd(): Promise<number> {
     try{
@@ -239,7 +221,6 @@ export class Stage {
       });
       if(this.encReceived!==n)throw new Error("unexpected number of encoder output packets");
       if(this.sinkError)throw this.sinkError;
-      this.avc?.finish();
       return n;
     }finally{
       this.encReceived=0;
@@ -247,7 +228,6 @@ export class Stage {
       this.encWait=null;
       if(this.descriptor!==undefined)fs.closeSync(this.descriptor);
       this.descriptor=undefined;
-      this.avc=undefined;
     }
   }
   async prepare(effects:string[],out:{width:number;height:number},encoder?:EncoderSettings){
@@ -270,6 +250,14 @@ export class Renderer {
   private ownFiles: boolean;
   private pool:Renderer[]=[];
   private queue:Promise<void>=Promise.resolve();
+  private warming?:Promise<void>;
+  // Start unused pages as soon as the graph identifies misses. Warm cache
+  // hits never need a browser. The pool lock still owns all stage mutation.
+  reserve(count:number,w:number,h:number){
+    if(this.pool.length||this.warming)return;
+    this.warming=this.withStages(count,w,h,async()=>{}).finally(()=>{this.warming=undefined;});
+    this.warming.catch(()=>{}); // withStages discards failed pages and retries at use
+  }
   /** Exports serialize access to the encoder pool. Preview has its own page. */
   async withStages<T>(count:number,w:number,h:number,fn:(stages:Stage[])=>Promise<T>):Promise<T>{
     const previous=this.queue;
@@ -366,6 +354,7 @@ export class Renderer {
   }
 
   async close(): Promise<void> {
+    await this.warming?.catch(()=>{});
     await Promise.all(this.pool.splice(0).map(r=>r.close()));
     await this.browser?.close().catch(() => undefined);
     this.browser = null; this.main = null;
@@ -390,34 +379,23 @@ export async function mediaDims(root: string, project: Project): Promise<Map<str
   for (const c of project.comps) for (const s of c.shots) visit(s.items);
   for (const c of project.components) visit([c.root]);
   if (typeof project.stage.background === "object") { const b = project.stage.background as { mode?: string; src?: string }; if (b.mode === "image") add(b.src); }
-  for (const src of srcs) {
-    const f = assetPath(root, src);
-    if (!fs.existsSync(f)) continue;
-    const info = await probe(f);
-    const d = { w: info.width ?? 1, h: info.height ?? 1 };
-    out.set(src, d);
-  }
+  const queue=[...srcs];
+  await Promise.all(Array.from({length:Math.min(4,queue.length)},async()=>{
+    for(let src=queue.shift();src;src=queue.shift()){
+      const f=assetPath(root,src);
+      if(!fs.existsSync(f))continue;
+      const info=await probe(f);
+      out.set(src,{w:info.width??1,h:info.height??1});
+    }
+  }));
   return out;
 }
 
 /** Base media context (no video frames prepared). */
-export async function baseMedia(r: Renderer, root: string, project: Project,layoutOnly=false): Promise<MediaCtx> {
+export async function baseMedia(r: Renderer, root: string, project: Project): Promise<MediaCtx> {
   await r.files.start();
   const dims = await mediaDims(root, project);
-  const masks=new Map<string,string>();
-  const sources:VideoItem[]=[];
-  for(const s of [...project.shots,...project.comps.flatMap(c=>c.shots)])walkItems(s.items,it=>{
-    if(it.type==="video"&&(it.cutout?.mode==="person"||it.cutout?.mode==="object")&&!it.hidden)sources.push(it);
-  });
-  if(!layoutOnly&&sources.length){
-    const {prepareMatte}=await import("../media/matte.js");
-    for(const item of sources) {
-      const result=await prepareMatte(root,item,project.stage.fps,assetPath(root,item.src));
-      masks.set(item.id,result.matte_src);
-    }
-  }
   return {
-    masks,
     url: (abs) => r.files.url(abs)+"?v="+fileKey(abs),
     asset: (src) => assetPath(root, src),
     dims: (src) => dims.get(src) ?? { w: 1, h: 1 },
@@ -431,9 +409,10 @@ export async function baseMedia(r: Renderer, root: string, project: Project,layo
  */
 export async function stillScene(r: Renderer, root: string, project: Project, build: (sc: SceneCtx) => FrameScene, extra: Partial<SceneCtx> = {}): Promise<FrameScene> {
   const base = await baseMedia(r, root, project);
-  if (extra.signals === undefined) extra = { ...extra, signals: await signalBus(r, root, project) };
+  const {MatteQueue}=await import("../media/matte.js");
+  const queue=new MatteQueue();
   const reqs: Array<{ item: VideoItem; src_ms: number; piece: number }> = [];
-  build({ project, direct:true, media: { ...base, videoFrame: (item, src_ms, piece) => { reqs.push({ item, src_ms: Math.round(src_ms), piece }); return "about:blank"; } }, ...extra });
+  build({ project, direct:true, media: { ...base, matteFrame:queue.request, videoFrame: (item, src_ms, piece) => { reqs.push({ item, src_ms: Math.round(src_ms), piece }); return "about:blank"; } }, ...extra });
   const frames = new Map<string, string>();
   const maxDim = Math.max(project.stage.width, project.stage.height);
   for (const q of reqs) {
@@ -441,20 +420,7 @@ export async function stillScene(r: Renderer, root: string, project: Project, bu
     if (!fs.existsSync(f)) throw new Error(`missing asset for item "${q.item.id}": ${q.item.src}`);
     frames.set(`${q.item.src}@${q.src_ms}`, r.files.url(await extractStill(root, f, q.src_ms, maxDim)));
   }
-  const media: MediaCtx = { ...base, videoFrame: (item, src_ms) => frames.get(`${item.src}@${Math.round(src_ms)}`) ?? "about:blank" };
+  const packets=await queue.prepare(root,base.asset);
+  const media: MediaCtx = { ...base, matteFrame:(item,ms)=>"packet:"+base.url(packets.get(queue.request(item,ms))!.file), videoFrame: (item, src_ms) => frames.get(`${item.src}@${Math.round(src_ms)}`) ?? "about:blank" };
   return {...build({ project, media, direct:true, ...extra }), compiled:extra.direct!==false};
-}
-
-/** The project's signal bus (bind_signal + spectrum layers), loaded for rendering; null when nothing is bound. */
-export async function signalBus(r: Renderer, root: string, project: Project): Promise<import("../media/signals.js").SignalBus | null> {
-  void r;
-  const { SignalBus } = await import("../media/signals.js");
-  const hasSpectrum = JSON.stringify(project.shots).includes('"spectrum"') || JSON.stringify(project.comps).includes('"spectrum"');
-  if (!SignalBus.bindingsOf(project).length && !hasSpectrum) return null;
-  const bus = new SignalBus(root, project, (src) => assetPath(root, src));
-  let mix: Promise<string | null> | null = null;
-  const getMix = () => (mix ??= import("../media/audio.js").then((a) => a.mixAudio(root, project, { codec: "pcm" })).then((m) => m?.path ?? null));
-  await bus.load(getMix);
-  await bus.loadSpectra(getMix);
-  return bus;
 }

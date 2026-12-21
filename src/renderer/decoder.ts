@@ -29,6 +29,7 @@ class Decoder {
   private closing=false;
   private releaseAt=new Map<number,number>();
   private demand=new Map<number,number>();
+  private detachedSamples=new Set<number>();
   private detached?:OffscreenCanvas;
   private present=0;
   mode="raw";
@@ -39,6 +40,16 @@ class Decoder {
       this.releaseAt.set(use.index,Math.max(this.releaseAt.get(use.index)??0,use.last));
     }
     this.samples=[...this.needed].sort((a,b)=>a-b);
+    // The decision to release a decoder surface must never depend on how
+    // quickly the hardware happens to emit callbacks. Identify reverse
+    // playback, long freezes and echoes from the sample schedule alone.
+    let latest=Infinity;
+    for(let i=this.samples.length-1;i>=0;i--){
+      const index=this.samples[i];
+      const first=Math.min(...job.uses.filter(u=>u.index===index).map(u=>u.first));
+      latest=Math.min(latest,first);
+      if(this.releaseAt.get(index)!-latest>8)this.detachedSamples.add(index);
+    }
   }
   private wake(){this.wait?.();this.wait=undefined;}
   async open(){
@@ -85,10 +96,8 @@ class Decoder {
     this.buffer.set(i,{image:frame,rotation:this.cropRotation});
     // With reverse, loop and delayed clone sources release the decoder
     // surface early. Avoid starving NVDEC while retaining the exact pixels.
-    if(this.hw&&((this.releaseAt.get(i)??0)>this.present+12||this.buffer.size>9)){
-      const max=Math.max(this.job.width,this.job.height);
-      const scale=Math.min(1,max/Math.max(frame.displayWidth,frame.displayHeight));
-      const width=Math.round(frame.displayWidth*scale),height=Math.round(frame.displayHeight*scale);
+    if(this.hw&&this.detachedSamples.has(i)){
+      const width=frame.displayWidth,height=frame.displayHeight;
       const cv=this.detached??=new OffscreenCanvas(width,height);
       const g=cv.getContext("2d")!;
       g.clearRect(0,0,width,height);

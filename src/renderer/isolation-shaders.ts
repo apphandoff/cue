@@ -23,7 +23,7 @@ float keyer(vec4 s){
 void main(){
   vec4 base=S(v_uv);
   float a;
-  if(u_mode<2)a=lin2srgb(texture(u_mask,v_uv).rrr).r;
+  if(u_mode<2)a=texture(u_mask,v_uv).a;
   else{
     a=keyer(base);
     if(u_smooth>0.){
@@ -34,7 +34,9 @@ void main(){
     }
   }
   a=mix(a,1.-a,u_invert);
-  o=vec4(unpm(base),a*step(.0001,base.a));
+  vec3 f=unpm(base);
+  if(u_mode<2&&u_invert<.5)f=clamp(f+texture(u_mask,v_uv).rgb/max(.002,a),0.,1.);
+  o=vec4(f,a*step(.0001,base.a));
 }`;
 
 // Morphological reconstruction from the outside. Alternate row and column
@@ -86,51 +88,45 @@ void main(){
   // Erosion cannot add coverage. Most of a portrait is empty space.
   if(a==0.&&choke>=0.&&(u_mode<2||u_mode>3||u_invert>.5)){o=vec4(0.);return;}
   vec2 grad=vec2(0.);
-  float best=a;
-  vec3 interior=src.rgb;
-  bool solidCore=a==1.&&abs(choke)<=2.;
-  if(solidCore){
-    vec2 d=px*max(1.,abs(choke));
-    solidCore=min(min(alpha(v_uv+d),alpha(v_uv-d)),min(alpha(v_uv+vec2(d.x,-d.y)),alpha(v_uv+vec2(-d.x,d.y))))==1.
-      &&min(min(alpha(v_uv+vec2(d.x,0)),alpha(v_uv-vec2(d.x,0))),min(alpha(v_uv+vec2(0,d.y)),alpha(v_uv-vec2(0,d.y))))==1.;
-    if(solidCore&&clean>0.){
-      d=px*5.;
-      solidCore=min(min(alpha(v_uv+d),alpha(v_uv-d)),min(alpha(v_uv+vec2(d.x,-d.y)),alpha(v_uv+vec2(-d.x,d.y))))==1.;
-    }
-  }
-  if(!solidCore&&(abs(choke)>.01||clean>.0)){
+  // Person and object packets already contain native foreground recovery.
+  // Film keys use a local foreground / background colour model, never a
+  // uniform desaturation or the RGB of a neighbouring opaque pixel.
+  if(abs(choke)>.001||clean>0.){
     float radius=max(1.,abs(choke));
+    float lo=src.a,hi=src.a;
     for(int i=0;i<8;i++){
       float theta=PI*.25*float(i);
       vec2 d=vec2(cos(theta),sin(theta));
-      vec4 v=S(v_uv+d*px*radius);
-      grad+=d*v.a;
-      if(clean>0.)grad+=d*alpha(v_uv+4.*d*px)+d*alpha(v_uv+12.*d*px)*.36;
-      if(v.a>best){best=v.a;interior=v.rgb;}
-      float c=mix(src.a,v.a,min(1.,abs(choke)));
-      a=choke>0.?min(a,c):max(a,c);
+      float v=alpha(v_uv+d*px*radius);
+      float c=mix(src.a,v,min(1.,abs(choke)));
+      lo=min(lo,c);hi=max(hi,c);grad+=d*v;
+      if(u_mode>=2&&clean>0.)grad+=d*alpha(v_uv+4.*d*px);
     }
+    a=choke>0.?lo:hi;
   }
-  if(clean>0.&&a>.001&&(src.a<.999||length(grad)>.02)){
-    // Follow the local normal to the nearest fully covered interior sample.
-    vec2 n=grad/max(length(grad),.00001);
-    float footprint=max(8.,min(u_res.x,u_res.y)*.03);
-    vec4 outside=S(v_uv-footprint*px*n);
-    vec4 deep=S(v_uv+footprint*px*n);
-    if(u_mode<2&&deep.a>.94&&outside.a<.06&&length(grad)>.22){
-      vec3 v=deep.rgb-outside.rgb;
-      float contrast=dot(v,v);
-      float coverage=clamp(dot(src.rgb-outside.rgb,v)/max(.0001,contrast),0.,1.);
-      float fringe=(1.-smoothstep(.08,.42,coverage))*smoothstep(.03,.16,contrast);
-      a*=1.-fringe*clean;
-      src.rgb=mix(src.rgb,deep.rgb,clean*(1.-smoothstep(.16,.95,coverage))*smoothstep(.02,.15,contrast));
+  if(clean>0.&&u_mode>=2&&u_invert<.5&&length(grad)>.12&&a>.001){
+    vec2 n=normalize(grad)*px;
+    vec3 F=vec3(0.),B=vec3(0.);
+    float wf=0.,wb=0.;
+    for(int i=1;i<=8;i++){
+      float r=float(i);
+      vec4 fg=S(v_uv+n*r),bg=S(v_uv-n*r);
+      float f=smoothstep(.93,.995,fg.a)/r,b=(1.-smoothstep(.01,.08,bg.a))/r;
+      F+=f*fg.rgb;wf+=f;B+=b*bg.rgb;wb+=b;
     }
-    for(int i=1;i<=12;i++){
-      vec4 v=S(v_uv+px*n*float(i));
-      if(v.a>best||v.a>.993){best=v.a;interior=v.rgb;}
-      if(best>.993&&i>=3)break;
+    if(wf>.02&&wb>.02){
+      F/=wf;B/=wb;
+      vec3 line=F-B;
+      float l=dot(line,line);
+      float t=clamp(dot(src.rgb-B,line)/max(.00001,l),0.,1.);
+      vec3 residual=src.rgb-mix(B,F,t);
+      float trust=clean*l/(l+.004)/(1.+dot(residual,residual)/(.015+.03*l));
+      float coverage=mix(src.a,t,trust);
+      a=clamp(a+coverage-src.a,0.,1.);
+      float k=.016*(1.-coverage);
+      vec3 fg=(coverage*(src.rgb-(1.-coverage)*B)+k*F)/(coverage*coverage+k);
+      src.rgb=mix(src.rgb,clamp(fg,0.,1.),trust);
     }
-    src.rgb=mix(src.rgb,interior,clean*smoothstep(0.,.65,best)*(1.-smoothstep(.60,1.,src.a)));
   }
   if(a<1.&&(u_mode==2||u_mode==3)&&u_invert<.5){
     vec3 v=texture(u_holes,v_uv).rgb;
@@ -174,20 +170,47 @@ void main(){
   vec4 base=S(v_uv),lid=S(uv);
   if(any(lessThan(uv,vec2(0.)))||any(greaterThan(uv,vec2(1.))))lid=vec4(0.);
   float open=smoothstep(0.,.13,length(u_open-vec2(1.,0.)));
-  // Show a shallow return on the stationary half. A copy of the
-  // entire lifted silhouette makes the lid look painted on a wall.
-  float depth=max(2.,min(u_size.x,u_size.y)*.041);
-  float phase=dot(vec2(p.x/u_size.x-.5,clamp(d/depth+.5,-.5,.5)),u_gradient)+.5;
-  vec4 color=mix(u_innerA,u_innerB,clamp(phase,0.,1.));
-  vec4 inside=u_textureFill!=0?texture(u_inside,v_uv):vec4(srgb2lin(color.rgb)*color.a,color.a);
-  float aa=max(.5,.65*fwidth(d));
-  float cap=1.-smoothstep(-aa,aa,d);
-  float back=smoothstep(-depth-aa,-depth+aa,d);
+  // A projected elliptical socket on the actual cross-section. Its
+  // width follows the silhouette (including an off-centre moving subject).
+  float aa=max(.6,fwidth(d));
+  float depth=min(u_size.x,u_size.y)*.051*open;
+  float rim=max(1.5,.105*depth);
   float radius=max(.001,u_ao.x);
   float ao=u_ao.y*open;
-  inside.rgb*=1.-ao*exp(-abs(d+depth)/radius);
-  vec4 body=mix(base,inside*(base.a*back),cap);
-  body.rgb*=1.-ao*exp(-abs(d)/radius)*(.52+.48*lid.a);
+  vec4 body=base*smoothstep(-aa,aa,d);
+  if(abs(d)<depth+aa){
+    vec2 normal=vec2(-u_seam.w,u_seam.z);
+    vec2 axis=p-normal*d;
+    vec3 m=u_forward*vec3(axis,1.);
+    vec2 mid=m.xy/m.z/u_res;
+    vec3 unit=u_forward*vec3(axis+u_seam.zw,1.);
+    vec2 dx=unit.xy/unit.z/u_res-mid;
+    float left=0.,right=0.;
+    float span=min(u_size.x,u_size.y)*.009;
+    for(int i=1;i<=64;i++){
+      float r=span*float(i);
+      if(left==0.&&S(mid-dx*r).a<.43)left=r;
+      if(right==0.&&S(mid+dx*r).a<.43)right=r;
+      if(left*right>0.)break;
+    }
+    left=left==0.?64.*span:left;right=right==0.?64.*span:right;
+    float hw=.5*(left+right);
+    vec2 q=vec2((left-right)*.5/max(1.,hw),d/max(depth,1.));
+    float rho=length(q);
+    float mask=S(mid).a*(1.-smoothstep(1.-aa/depth,1.+aa/depth,rho));
+    float r=clamp(rim/depth,.06,.26);
+    float wall=smoothstep(1.-2.7*r,1.-2.1*r,rho);
+    float lip=smoothstep(1.-r,1.-.55*r,rho);
+    float diffuse=clamp(.52+dot(q,vec2(.25,.46)),0.,1.);
+    vec2 coord=.5+.5*q;
+    vec4 color=mix(u_innerA,u_innerB,clamp(dot(.5*q,u_gradient)+.5,0.,1.));
+    vec3 albedo=u_textureFill!=0?unpm(texture(u_inside,coord)):srgb2lin(color.rgb);
+    float light=mix(.12+.1*diffuse,.21+.68*diffuse,wall);
+    vec3 interior=albedo*light*(1.-ao*exp(-abs(rho-.78)*depth/radius));
+    vec3 edge=unpm(S(mid))*(.72+.39*diffuse)+.11*pow(1.-diffuse,3.);
+    body=mix(body,vec4(mix(interior,edge,lip),1.),mask);
+  }
+  body.rgb*=1.-ao*exp(-abs(d)/radius)*(.32+.48*lid.a);
   lid*=1.-smoothstep(-aa,aa,e);
   lid.rgb*=1.-ao*.65*exp(-abs(e)/radius);
   o=mix(base,lid+body*(1.-lid.a),open);
@@ -205,28 +228,50 @@ void main(){
   vec3 c=unpm(src);
   float a=src.a;
   vec2 p=v_uv*u_res;
-  float edge=0.,dilate=0.;
+  float edge=0.,dilate=0.,energy=0.;
+  vec2 outward=vec2(0.);
+  vec3 bounce=vec3(0.);
   if(u_style==3||(a>0.&&(u_style==4||u_wrap.y>0.))){
     float brush=u_style==3?u_brush.x*(1.+u_brush.y*(noise2(p*.14)-.5)*.9):0.;
     for(int i=0;i<12;i++){
       float theta=PI/6.*float(i);
       vec2 d=vec2(cos(theta),sin(theta))/u_res;
       float outer=S(v_uv+d*max(u_wrap.x,2.)).a;
-      edge+=max(a-outer,0.)/6.;
+      float exposure=max(a-outer,0.);
+      edge+=exposure/6.;
+      outward+=d*u_res*exposure;
+      if(exposure>0.&&u_wrap.y>0.){
+        float w=exposure*(.35+.65*max(0.,dot(d*u_res,normalize(vec2(-.55,-.83)))));
+        vec4 bg=texture(u_background,v_uv+d*max(u_wrap.x,2.));
+        bounce+=bg.rgb*w;energy+=w*bg.a;
+      }
       if(u_style==3)dilate=max(dilate,S(v_uv+d*brush).a);
     }
   }
   if(u_style==1){c=srgb2lin(u_fill.rgb);a*=u_fill.a;}
   if(u_style==2){
-    float v=clamp((lin2srgb(c).r*.25+lin2srgb(c).g*.65+lin2srgb(c).b*.1-.46)*1.75+.5,0.,1.);
-    c=srgb2lin(vec3(clamp(v+(hash12(p+floor(u_time*12.))-.5)*.115,0.,1.)));
+    float y=dot(lin2srgb(c),vec3(.26,.63,.11));
+    float tone=.023+.96*(.66*y+.34*smoothstep(.025,.98,y));
+    c=srgb2lin(vec3(tone));
   }
   if(u_style==4){
-    float y=luma(c);
-    c=mix(c,vec3(.72,.89,1.),clamp(edge*.9+.16,0.,1.));
-    a*=clamp(.10+.7*sqrt(y)+edge*.86,0.,1.);
+    // Thin curved interface, displace the receiving plane in the local
+    // silhouette normal. Thickness tapers towards the contact line.
+    vec2 normal=outward/max(1.,length(outward));
+    vec2 slope=vec2(dFdx(luma(c)),dFdy(luma(c)));
+    float thickness=(1.-min(edge,.96))*(.65+.35*luma(c));
+    vec2 offset=(normal*19.+slope*24.)*thickness/u_res;
+    vec4 refracted=texture(u_background,clamp(v_uv-offset,vec2(0.),vec2(1.)));
+    float fresnel=.035+.64*pow(clamp(edge,0.,1.),2.);
+    c=mix(mix(unpm(refracted)*vec3(.89,.96,.99),c,.24),vec3(.82,.94,1.),fresnel);
+    a*=mix(.88,1.,fresnel);
   }
-  if(u_wrap.y>0.)c=mix(c,unpm(texture(u_background,v_uv)),clamp((edge+.35*(1.-a))*u_wrap.y,0.,1.));
+  if(energy>.001){
+    vec3 incident=bounce/energy;
+    float power=clamp(energy/5.*u_wrap.y,0.,.8);
+    vec3 adapted=c*clamp((incident+.04)/(luma(incident)+.04),.55,1.5);
+    c=mix(c,mix(adapted,incident,.46),power);
+  }
   c=mix(c,srgb2lin(u_tint.rgb),u_tint.a);
   vec4 outp=vec4(c*a,a);
   if(u_style==3)outp+=paint(u_halo,dilate)*(1.-a);

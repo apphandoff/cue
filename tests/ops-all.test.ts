@@ -185,12 +185,11 @@ describe("every op", () => {
       { op: "add_camera_cut", ref: "cc", shot_id: "@s3", at_ms: 500, zoom: 1.2 },
       { op: "update_camera_cut", cut_id: "$cc", zoom: 1.3 },
       { op: "remove_camera_cut", cut_id: "$cc" },
-      { op: "set_auto_camera", shot_id: "@s3", style: "balanced" },
       { op: "add_speed_cut", ref: "sc", shot_id: "@s2", side: "in", duration_ms: 400, ratio: 3 },
       { op: "remove_speed_cut", speed_cut_id: "$sc" },
       { op: "add_speed_cut", shot_id: "@s3", side: "in", duration_ms: 300, ratio: 2.5, mode: "whoosh" },
-      { op: "bind_signal", ref: "b1", item_id: refs.card, prop: "scale", source: "beat_onsets", gain: 0.05, smooth_ms: 40 },
-      { op: "bind_signal", ref: "b2", item_id: refs.ic, prop: "opacity", source: "audio_fft", band: "bass", gain: 0.3, mode: "multiply" },
+      { op: "bind_signal", ref: "b1", item_id: refs.card, prop: "scale", source: "layer_prop", source_item_id:refs.img, source_prop:"opacity", gain: 0.05 },
+      { op: "bind_signal", ref: "b2", item_id: refs.ic, prop: "opacity", source: "layer_prop", source_item_id:refs.card, source_prop:"scale", gain: 0.3, mode: "multiply" },
       { op: "unbind_signal", binding_id: "$b2" },
     ]);
   });
@@ -227,8 +226,7 @@ describe("every op", () => {
     expect(tracked.length).toBeGreaterThan(3);
   });
 
-  it("NLE, audio, captions, brand, blueprints, comps-with-layers", async () => {
-    const before = project.shots[1].duration_ms;
+  it("NLE, audio, captions, brand, comps-with-layers", async () => {
     await step([
       { op: "trim_video", item_id: refs.vid, src_in_ms: 500 },
       { op: "freeze_frame", item_id: refs.vid, at_ms: 1000, duration_ms: 300 },
@@ -242,10 +240,10 @@ describe("every op", () => {
     await step([
       { op: "add_shot", ref: "talk", duration_ms: 20000 },
       { op: "add_video", ref: "tv", shot_id: "$talk", src: "assets/talk.mp4", x: 0, y: 0, w: 1080, h: 1920, start_ms: 0, end_ms: 20000 },
-      { op: "add_captions", ref: "cap", shot_id: "$talk", source_item_id: "$tv", style: "bold-pop", y: 1300 },
+      { op: "add_captions", ref: "cap", shot_id: "$talk", source_item_id: "$tv", words:[{text:"One",start_ms:200,end_ms:520},{text:"Two",start_ms:7100,end_ms:7500}], style: "bold-pop", y: 1300 },
       { op: "search_sounds", query: "whoosh" },
       { op: "add_sound", ref: "sfx", src: "assets/sfx/whoosh.wav", anchor_shot_id: "$talk", anchor_offset_ms: 7000, align: "peak", category: "whoosh" },
-      { op: "remove_silences", item_id: "$tv", sensitivity: 0.5, min_pause_ms: 450, padding_ms: 100 },
+      { op: "cut_source_ranges", item_id: "$tv", ranges: [[4400,6000],[11600,13100]] },
     ]);
     const talk = project.shots.find((s) => s.id === refs.talk)!;
     expect(talk.duration_ms).toBeLessThan(20000);
@@ -270,7 +268,6 @@ describe("every op", () => {
       { op: "detach_video_audio", item_id: refs.vid },
       { op: "remove_video_audio", item_id: refs.vid },
       { op: "update_brand", name: "Cue", colors: { primary: "#7a3cff", accent: "#ffd166" }, fonts: { display: "Inter" } },
-      { op: "apply_blueprint", ref: "bps", slug: "title-card", slots: { title: "Chapter Two", duration: 1800 } },
     ]);
     expect(totalDuration(project)).toBeGreaterThan(0);
     await step([{ op: "move_layers_to_comp", ref: "mc", item_ids: [refs.ic], name: "Icon comp" }]);

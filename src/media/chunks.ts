@@ -1,20 +1,20 @@
 import {createHash,randomUUID} from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { walkItems, type Project, type VideoItem } from "../schema.js";
+import { type Project, type VideoItem } from "../schema.js";
 import {assetPath,cueDir,ensureDir} from "../store.js";
 import {totalDuration} from "../math.js";
-import {baseMedia,signalBus,type Renderer} from "../renderer/browser.js";
+import {baseMedia,type Renderer} from "../renderer/browser.js";
 import {sceneAtGlobal} from "../renderer/scene.js";
 import {compileGraph} from "./graph.js";
-import {compileCommand} from "../renderer/direct.js";
+import {walkDraws,compileCommand} from "../renderer/direct.js";
 import {pack} from "../renderer/pack.js";
 import type {Samples} from "./decode.js";
 import {contentHash} from "./frames.js";
 import {mixAudio,type AudioInput,type Span} from "./audio.js";
 
 export const digest=(x:unknown)=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
-const revision="cue-v03-world-7";
+const revision="cue-v03-linear-gain-2";
 
 /** Cache the digest, never use a filename or an mtime in place of one. Include
  * change time and file ID so a rename preserving size and mtime invalidates. */
@@ -70,7 +70,7 @@ interface Index {
   checksum:string;
 }
 export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerprints,start:number,end:number,
-  alpha:boolean,ext:string,settings:unknown,refresh=false){
+  alpha:boolean,ext:string,settings:unknown,refresh=false,reserve?:(count:number)=>void){
   const dir=ensureDir(cueDir(root,"cache","chunks"));
   const stateDir=ensureDir(cueDir(root,"cache","states"));
   const graph=compileGraph(root,p,hash,start,end,alpha);
@@ -85,8 +85,15 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
     for(const [id,file] of index.assets)assets.set(id,r.files.url(file)+"?sha="+id);
     for(const e of index.effects)effects.add(e);
   }
-  const build=new Set<Segment>(),active=new Set<string>();
-  for(const [i,s] of segments.entries()){
+  const build=new Set<Segment>();
+  // A fully cached tape bypasses baseMedia. Bind even those asset URLs to
+  // a listening server, before registering any fonts or matte packets.
+  const misses=segments.filter(s=>!s.hit);
+  if(misses.length){
+    await r.files.start();
+    reserve?.(misses.length);
+  }
+  for(const s of segments){
     if(s.hit)continue;
     const file=path.join(stateDir,s.state);
     try{
@@ -96,27 +103,13 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
       s.tape=fs.readFileSync(file);s.samples=index.samples;s.state_hit=true;
     }catch{
       build.add(s);
-      for(const id of graph.windows[i].items)active.add(id);
+
     }
   }
   let matteMs=0;
   if(build.size){
-    const base=await baseMedia(r,root,p,true);
-    const signals=await signalBus(r,root,p);
-    const matteStart=performance.now();
-    const items:VideoItem[]=[];
-    for(const shot of [...p.shots,...p.comps.flatMap(c=>c.shots)])for(const it of shot.items){
-      if(!active.has(it.id)&&p.shots.includes(shot))continue;
-      walkItems([it],v=>{if(v.type==="video"&&["person","object"].includes(v.cutout?.mode??"")&&!v.hidden)items.push(v);});
-    }
-    if(items.length){
-      const {prepareMatte}=await import("./matte.js");
-      for(const item of items){
-        const result=await prepareMatte(root,item,p.stage.fps,assetPath(root,item.src));
-        base.masks!.set(item.id,result.matte_src);
-      }
-    }
-    matteMs=performance.now()-matteStart;
+    const base=await baseMedia(r,root,p);
+    const {MatteQueue}=await import("./matte.js");
     for(const segment of build){
       const files=new Map<string,string>(),clips=new Map<string,string>(),programs=new Set<string>();
       const url=(file:string)=>{
@@ -128,7 +121,8 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
         clips.set(key,file);
         return "cue-frame://"+key+"/"+Math.round(time)+"/"+encodeURIComponent(item.id);
       };
-      const sc={project:p,direct:true,media:{...base,url,videoFrame},signals,alpha};
+      const queue=new MatteQueue();
+      const sc={project:p,direct:true,media:{...base,url,videoFrame,matteFrame:queue.request},alpha};
       const commands=[];
       for(let i=segment.start-segment.pre;i<segment.start+segment.count;i++){
         const scene=sceneAtGlobal(sc,i*1000/p.stage.fps);
@@ -148,6 +142,14 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
         segment.samples.push(command.samples);
         command.samples=[];
         commands.push(command);
+      }
+      if(queue.size){
+        const t=performance.now();
+        const packets=await queue.prepare(root,base.asset,f=>hash.of(f));
+        for(const command of commands)for(const list of Object.values(command.draws))walkDraws(list,d=>{
+          if(d.url?.startsWith("matte:"))d.url="packet:"+url(packets.get(d.url)!.file);
+        });
+        matteMs+=performance.now()-t;
       }
       segment.tape=Buffer.from(pack(commands));
       const file=path.join(stateDir,segment.state),tmp=file+"."+randomUUID();

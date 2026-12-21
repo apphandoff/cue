@@ -2,7 +2,8 @@ import { cameraAt, clamp, lerp, poseAt, shotOffsets, type CameraPose, type EvalC
 import type { Project, Item, Shot } from "../schema.js";
 import type { Entity, Landmark, World, Cause } from "../world.js";
 import { animatePose, curve, differential, settle } from "./trajectory.js";
-import { localMatrix, project, type M4 } from "./mat.js";
+import { viewMatrix } from "../optics.js";
+import { localMatrix, project, inv3, type M4 } from "./mat.js";
 import { parseColor } from "../color.js";
 import type { FxScene } from "./types.js";
 
@@ -98,6 +99,20 @@ export class Timeline {
       cam.x+=a.xy[0]*this.stage.width;cam.y+=a.xy[1]*this.stage.height;
       cam.zoom*=a.scale;cam.roll_deg+=a.rotation;cam.distance-=a.depth*this.stage.width;
     }
+    const aim=this.world.aim;
+    if(aim){
+      // Invert the homography at the target's depth. This preserves the eye
+      // line through a dolly, orbit or lens change without hand-tuned pans.
+      const {width:w,height:h}=this.stage;
+      const p=this.absolute(aim.item_id,rest,ctx,true);
+      const [x,y]=this.landmark(aim.item_id,aim.anchor,rest,p);
+      const m=viewMatrix({...cam,x:0,y:0},w,h);
+      const a=inv3([m[0],m[4],m[8]*p.z+m[12],m[1],m[5],m[9]*p.z+m[13],m[3],m[7],m[11]*p.z+m[15]]);
+      const sx=w*aim.screen[0],sy=h*aim.screen[1],d=a[6]*sx+a[7]*sy+a[8];
+      if(Math.abs(d)<1e-8)throw Error("camera target lies outside the projection");
+      cam.x+=x-(a[0]*sx+a[1]*sy+a[2])/d;
+      cam.y+=y-(a[3]*sx+a[4]*sy+a[5])/d;
+    }
     const shock=this.impulse(T),k=this.world.room?.recoil??.5;
     cam.x+=shock.x*this.stage.width*.035*k;cam.y+=shock.y*this.stage.height*.028*k;
     cam.zoom*=1+shock.pulse*.063*k;
@@ -110,9 +125,9 @@ export class Timeline {
     const w=p.w??0,h=p.h??0;
     return project(localMatrix(p,w,h),mark[0]*w,mark[1]*h);
   }
-  absolute(id:string,T:number,ctx:EvalCtx={}){
+  absolute(id:string,T:number,ctx:EvalCtx={},beforeLens=false):Pose{
     const r=this.roots.get(id)!,t=T-r.offset;
-    return this.pose(r.item,t,T,this.camera(r.shot,t,T,ctx),ctx);
+    return this.pose(r.item,t,T,beforeLens?cameraAt(r.shot,t,this.stage,ctx):this.camera(r.shot,t,T,ctx),ctx,beforeLens);
   }
   state(id:string,T:number){
     const p=this.absolute(id,T);
@@ -121,7 +136,7 @@ export class Timeline {
       return [a.x,a.y,a.z,a.scale_x,a.scale_y,a.rotation_deg];
     },T,T===this.roots.get(id)!.first?1:0)};
   }
-  pose(it:Item,t:number,T:number,cam:CameraPose,ctx:EvalCtx):Pose{
+  pose(it:Item,t:number,T:number,cam:CameraPose,ctx:EvalCtx,beforeLens=false):Pose{
     const {width:w,height:h}=this.stage;
     const p=animatePose(poseAt(it,t,ctx),it,t,cam,ctx,w,h);
     const r=this.roots.get(it.id);
@@ -131,10 +146,11 @@ export class Timeline {
     const own=(which:Landmark)=>this.landmark(it.id,which,T,p);
     const quiet=this.quiet(T);
     if(e){
-      p.opacity*=gain[e.attention];
+      // An opaque supporting surface yields luminance, never optical density.
+      if(e.material!=="paper"||e.attention==="memory"||e.attention==="texture")p.opacity*=gain[e.attention];
       if(e.attach){
         const a=e.attach;
-        const to=this.landmark(a.item_id,a.anchor,T,this.absolute(a.item_id,T,ctx));
+        const to=this.landmark(a.item_id,a.anchor,T,this.absolute(a.item_id,T,ctx,beforeLens));
         shift([to[0]+w*a.offset[0],to[1]+h*a.offset[1]],own(a.own));
       }
       if(e.path){
@@ -185,7 +201,7 @@ export class Timeline {
       const a=e.carry,edge=r!.first;
       const u=a.release_ms?clamp((T-edge)/a.release_ms,0,1):0;
       if(u<1){
-        const prev=(at:number)=>this.landmark(a.from,a.anchor,at,this.absolute(a.from,at,ctx));
+        const prev=(at:number)=>this.landmark(a.from,a.anchor,at,this.absolute(a.from,at,ctx,beforeLens));
         const at=prev(edge),vel=differential(prev,edge,-1).velocity;
         const target=own(a.anchor);
         const blend=u*u*(3-2*u);
@@ -208,6 +224,7 @@ export class Timeline {
     const contact=foot&&typeof foot[0]==="number"?project(m,w*foot[0],h*Number(foot[1])):undefined;
     return {type:"worldLight",key:"world:"+it.id,p:{},u:{
       origin:at,extent:[w*Math.abs(p.scale_x),h*Math.abs(p.scale_y)],contact:contact??[-1,-1],
+      weight:e.material==="paper"&&e.attention==="support"?gain.support:1,
       age:active?Math.max(-1,age):2,light:room?.light??[-.5,-.7],
       tint:parseColor(room?.temperature??"#fff3df"),reflect:[ "emissive","paper","matte","skin" ].indexOf(e.material),
       accent:parseColor(e.birth?.accent??"#00000000"),bloom:e.birth?.bloom??0,

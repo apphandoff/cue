@@ -430,5 +430,3 @@ defOp({
     return fresh.id;
   },
 });
-
-void EffectSchema;

@@ -14,14 +14,11 @@ import { parseStyled, palette, checkTokens, type Tokens } from "./tokens.js";
 
 // ───────────────────────────── media oracle (async capabilities ops may need) ─────────────────────────────
 
-export interface HearLite { words: Array<{ text: string; start_ms: number; end_ms: number }>; pauses: Array<{ start_ms: number; end_ms: number; duration_ms: number }>; voiced: Array<{ start_ms: number; end_ms: number }>; beats_ms: number[]; duration_ms: number; asr: string }
 export interface Oracle {
-  hear(src: string, opts?: { noise_db?: number; min_silence_ms?: number }): Promise<HearLite>;
   probe(src: string): Promise<{ duration_ms: number; width?: number; height?: number; has_audio: boolean; kind: string }>;
   peak(src: string, trimStartMs?: number, trimEndMs?: number): Promise<{ peak_ms: number; peak_db: number }>;
   track(src: string, region: { x: number; y: number; w: number; h: number }, times: number[], srcSize: { w: number; h: number }): Promise<Array<{ t: number; x: number; y: number; scale: number }>>;
   validateGlsl(glsl: string, controls: Array<{ name: string; type: string }>, maps: string[]): Promise<string | null>;
-  readBlueprint(slug: string): Promise<unknown>;
   icon(name: string): Promise<{ body: string; view_box: [number, number, number, number] }>;
   searchIcons(query: string, sets?: string[], limit?: number): Promise<Array<{ icon: string; set: string; name: string }>>;
   searchSounds(query: string, category?: string, limit?: number): Promise<Array<{ src: string; name: string; category: string; duration_ms: number; tags: string[] }>>;
@@ -29,12 +26,10 @@ export interface Oracle {
 }
 
 export const nullOracle: Oracle = {
-  async hear() { throw new Error("this op needs media analysis (media_hear), which is unavailable here"); },
   async probe() { throw new Error("this op needs ffprobe, which is unavailable here"); },
   async peak() { throw new Error("this op needs peak analysis, which is unavailable here"); },
   async track() { throw new Error("this op needs the frame tracker, which is unavailable here"); },
   async validateGlsl() { return null; },
-  async readBlueprint() { throw new Error("blueprints are unavailable here"); },
   async icon() { throw new Error("icons are unavailable here"); },
   async searchIcons() { throw new Error("icon search is unavailable here"); },
   async searchSounds() { throw new Error("the sound library is unavailable here"); },
@@ -235,12 +230,6 @@ export function cloneWithFreshIds(it: Item, fresh: (prefix: string) => string, m
   return c;
 }
 
-export function shotItemsOf(loc: ItemLoc): Item[] { return loc.shot.items; }
-export function topLevelLoc(p: Project, id: string): ItemLoc {
-  const loc = mustItem(p, id);
-  return loc;
-}
-
 /** Axis-aligned bounds of items (x,y,w,h; w/h default 0). */
 export function boundsOf(items: Item[]): { x: number; y: number; w: number; h: number } {
   const xs = items.map((i) => i.x), ys = items.map((i) => i.y);
@@ -311,6 +300,26 @@ export function validateProject(project: Project, root?: string): string[] {
       try { const r = shotLane(s, b.prop); if (r.kind !== "number") throw new Error(`binding "${b.id}": lane "${b.prop}" is not numeric`); } catch (er) { errs.push(`shot "${s.id}": ${(er as Error).message}`); }
       if (b.source_item_id && !itemIdsInShot.has(b.source_item_id)) errs.push(`binding "${b.id}": source item "${b.source_item_id}" is not in shot "${s.id}"`);
     }
+    const inputs=new Map<string,string[]>();
+    walkItems(s.items,it=>{
+      for(const b of it.bindings??[]){
+        const key=it.id+"."+b.prop;
+        const links=inputs.get(key)??[];
+        links.push(b.source_item_id+"."+b.source_prop);
+        inputs.set(key,links);
+      }
+    });
+    const open=new Set<string>();
+    function visitLane(key:string){
+      if(open.has(key)){errs.push("cyclic property binding "+key);return;}
+      const next=inputs.get(key);
+      if(!next)return;
+      open.add(key);
+      next.forEach(visitLane);
+      open.delete(key);
+      inputs.delete(key);
+    }
+    for(const key of inputs.keys())visitLane(key);
     walkItems(s.items, (it, parent) => {
       claim(it.id, `${it.type} item in shot "${s.id}"`);
       for (const m of it.moves ?? []) {
@@ -328,7 +337,6 @@ export function validateProject(project: Project, root?: string): string[] {
         claim(b.id, `binding on "${it.id}"`);
         try { const r = itemLane(it, b.prop); if (r.kind !== "number") throw new Error(`binding "${b.id}": lane "${b.prop}" is not numeric`); } catch (er) { errs.push((er as Error).message); }
         if (b.source_item_id && !itemIdsInShot.has(b.source_item_id)) errs.push(`binding "${b.id}": source item "${b.source_item_id}" is not in shot "${s.id}"`);
-        if (b.sound_id && !project.sounds.some((x) => x.id === b.sound_id) && !itemIdsInShot.has(b.sound_id)) errs.push(`binding "${b.id}": sound "${b.sound_id}" not found`);
       }
       for (const e of it.effects ?? []) { claim(e.id, `effect on "${it.id}"`); try { validateEffect(e, project.custom_effects); } catch (er) { errs.push((er as Error).message); } }
       for (const f of it.fills ?? []) claim(f.id, `fill on "${it.id}"`);

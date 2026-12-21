@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
 import { shotOffsets, totalDuration } from "../math.js";
 import type { Project } from "../schema.js";
-import { assetPath, cueDir, ensureDir, projectFile, readProject } from "../store.js";
+import { cueDir, ensureDir, projectFile, readProject } from "../store.js";
 import { exportVideo } from "../media/export.js";
 import { mimeOf } from "../renderer/browser.js";
 
@@ -64,12 +64,6 @@ export async function startPreview(root: string, port = 3456): Promise<PreviewHa
     res.writeHead(200, { "content-type": mimeOf(file), "content-length": size, "accept-ranges": "bytes", "cache-control": "no-store" });
     fs.createReadStream(file).pipe(res);
   };
-  /** Only files the project references may be served. */
-  const referenced = (src: string) => {
-    const json = JSON.stringify(project);
-    return json.includes(JSON.stringify(src));
-  };
-
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");

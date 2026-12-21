@@ -21,19 +21,19 @@ function ordered(items: Item[]) {
   return [...items].sort((a,b) => stack(a)-stack(b));
 }
 import {
-  activeAtShots, cameraAt, clamp, contentTime, ease, laneAt, laneBlocks, lerp, noise1, numLane, poseAt, positionAt,
+  activeAtShots, cameraAt, clamp, contentTime, ease, laneAt, lerp, noise1, numLane, poseAt,
   seededShuffle, shotLaneAt, speedCutWhoosh, staggerOffsets, videoSourceAt,
-  type CameraPose, type EvalCtx, type GlobalFrame, type Pose, type SignalSampler,
+  type CameraPose, type EvalCtx, type GlobalFrame, type Pose,
 } from "../math.js";
-import { parseColor, toCss, mixOklab } from "../color.js";
-import { catmullRom, flattenPath, pathBounds, pointAt, polygonPath, polyline, roundedRectPath, type Pt } from "../path.js";
+import { parseColor, toCss } from "../color.js";
+import { flattenPath, pathBounds, pointAt, polygonPath, polyline, roundedRectPath, type Pt } from "../path.js";
 import { EFFECTS, fxDefault } from "../effects.js";
 import { getPath } from "../lanes.js";
 import { expandComponent } from "../ops/frames.js";
 import {
   walkItems,
   type ArrangeLayoutSchema, type BoxItem, type CaptionsItem, type Comp, type Effect, type Gradient, type GroupItem, type IconItem,
-  type ImageItem, type Item, type Kinetic, type Paint, type PathItem, type Project, type Shadow, type ShapeItem, type Shot,
+  type ImageItem, type Item, type Kinetic, type PathItem, type Project, type Shadow, type ShapeItem, type Shot,
   type Stroke, type TextItem, type VideoItem,
 } from "../schema.js";
 import type { z } from "zod";
@@ -44,7 +44,7 @@ import type { TypePhrase, BgScene, FontScene, FrameScene, FxScene, KinState, Nod
 // ───────────────────────────── context ─────────────────────────────
 
 export interface MediaCtx {
-  masks?:Map<string,string>;
+  matteFrame?(item:VideoItem,ms:number):string;
   /** URL for an absolute file path (served by the localhost FileServer) */
   url(abs: string): string;
   /** asset-relative → absolute */
@@ -55,12 +55,10 @@ export interface MediaCtx {
   videoFrame(item: VideoItem, srcMs: number, piece: number): string;
 }
 
-export interface SpectrumSource { spectrum(soundId: string | undefined, tGlobal: number, bars: number, smoothing?: number): number[] }
 
 export interface SceneCtx {
   project: Project;
   media: MediaCtx;
-  signals?: (SignalSampler & Partial<SpectrumSource>) | null;
   alpha?: boolean;
   /** motion-blur & preview quality knobs */
   draft?: boolean;
@@ -265,7 +263,7 @@ class ShotBuilder {
     });
     for(const s of ref.shot.surfaces??[])if(s.type==="displace"&&s.map_item_id)this.matteSources.add(s.map_item_id);
     for (const e of ref.shot.effects ?? []) for (const m of Object.values(e.maps ?? {})) if (m.item_id) this.maskSources.add(m.item_id);
-    this.ectx = { presets: sc.project.easing_presets, signals: sc.signals ?? null, shotStart, lookup: (id) => this.byId.get(id) ?? null };
+    this.ectx = { presets: sc.project.easing_presets, shotStart, lookup: (id) => this.byId.get(id) ?? null };
   }
 
   num(it: Item, prop: string, t: number): number { return numLane(it, prop, t, this.ectx); }
@@ -446,7 +444,6 @@ class ShotBuilder {
       case "adjustment": vis.push({ k: "sil", cls: "pv", st: { position: "absolute", inset: "0", background: "#fff" } }); break;
       case "comp": this.compItem(it, pose, t, vis, rt); break;
     }
-    if (it.type !== "box" && it.type !== "group" && it.type !== "adjustment") this.spectrum(it, pose, t, vis);
     rt.gpu = this.gpuOf(it, t, rt, pose);
     if (this.matteSources.has(it.id)) rt.matteSource = true;
     if (this.maskSources.has(it.id)) rt.maskSource = true;
@@ -974,29 +971,6 @@ class ShotBuilder {
     }
   }
 
-  spectrum(it: Item, pose: Pose, t: number, vis: NodeScene[]): void {
-    const sp = it.layer_fx?.spectrum;
-    if (!sp) return;
-    const w = Math.max(1, pose.w ?? 400), h = Math.max(1, pose.h ?? 120);
-    const gain = this.num(it, "spectrum_gain", t);
-    const bars = this.sc.signals?.spectrum?.(sp.sound_id, this.shotStart + t, sp.bars, sp.smoothing) ?? new Array(sp.bars).fill(0);
-    const c1 = cssColor(sp.color ?? "#ffffff"), c2 = cssColor(sp.color2 ?? sp.color ?? "#ffffff");
-    const n = bars.length;
-    let body = `<defs><linearGradient id="sg" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/></linearGradient></defs>`;
-    const style = sp.style ?? "bars";
-    if (style === "bars") {
-      const bw = w / n;
-      body += bars.map((v, i) => { const bh = Math.max(2, clamp(v * gain, 0, 1) * h); return `<rect x="${f2(i * bw + bw * 0.15)}" y="${f2(h - bh)}" width="${f2(bw * 0.7)}" height="${f2(bh)}" rx="${f2(bw * 0.35)}" fill="url(#sg)"/>`; }).join("");
-    } else if (style === "wave") {
-      const pts = bars.map((v, i) => `${f2((i / (n - 1)) * w)} ${f2(h / 2 - (clamp(v * gain, 0, 1) * h * 0.5) * (i % 2 ? -1 : 1))}`);
-      body += `<path d="M${pts.join(" L")}" fill="none" stroke="url(#sg)" stroke-width="${f2(Math.max(2, h * 0.03))}" stroke-linejoin="round" stroke-linecap="round"/>`;
-    } else {
-      const R = Math.min(w, h) * 0.28, cx = w / 2, cy = h / 2;
-      body += bars.map((v, i) => { const a = (i / n) * Math.PI * 2 - Math.PI / 2, L = clamp(v * gain, 0, 1) * Math.min(w, h) * 0.22 + 2; return `<line x1="${f2(cx + R * Math.cos(a))}" y1="${f2(cy + R * Math.sin(a))}" x2="${f2(cx + (R + L) * Math.cos(a))}" y2="${f2(cy + (R + L) * Math.sin(a))}" stroke="url(#sg)" stroke-width="${f2(Math.max(2, (Math.PI * 2 * R) / n * 0.5))}" stroke-linecap="round"/>`; }).join("");
-    }
-    vis.push({ k: "spec", tag: "svg-html", cls: "pv", st: { position: "absolute", inset: "0" }, html: `<svg width="${f2(w)}" height="${f2(h)}" style="position:absolute;left:0;top:0;overflow:visible">${body}</svg>` });
-  }
-
   // ─────────── text ───────────
   text(it: TextItem, pose: Pose, t: number, vis: NodeScene[], outer: NodeScene): void {
     const size = this.num(it, "size", t);
@@ -1475,7 +1449,6 @@ function emit(rt: RT, vis: (r: RT) => boolean | undefined, sil?: Set<RT>, parent
 }
 
 function dfs(rt: RT, out: RT[] = []): RT[] { out.push(rt); for (const k of rt.kids) dfs(k, out); return out; }
-function anyGpu(rt: RT): boolean { return !!rt.gpu || !!rt.matteSource || !!rt.maskSource || rt.kids.some(anyGpu); }
 
 class PlateAsm {
   plates: PlateScene[] = [];
@@ -1857,13 +1830,6 @@ export function sceneAtShot(sc: SceneCtx, shot: Shot, local: number): FrameScene
   return finish(sc, fonts, [buildShot(sc, fonts, shot, local, start + local, start)], `${shot.id}@${Math.round(local)}ms`);
 }
 
-/** Every video frame a scene needs (for pre-extraction): runs the builder with a recording media ctx. */
-export function mediaRequests(sc: SceneCtx, build: (sc: SceneCtx) => FrameScene): Array<{ item: VideoItem; src_ms: number; piece: number }> {
-  const out: Array<{ item: VideoItem; src_ms: number; piece: number }> = [];
-  const rec: MediaCtx = { ...sc.media, videoFrame: (item, src_ms, piece) => { out.push({ item, src_ms: Math.round(src_ms), piece }); return "about:blank"; } };
-  build({ ...sc, media: rec });
-  return out;
-}
 
 // ───────────────────────────── shared pure helpers ─────────────────────────────
 
@@ -2077,6 +2043,4 @@ function setPath(obj: Record<string, unknown>, dotted: string, v: unknown): void
   cur[ks[ks.length - 1]] = v;
 }
 
-void mixOklab; void catmullRom; void positionAt; void laneBlocks; void paintUnused;
-function paintUnused(_: Paint | undefined): void { /* type anchor */ }
 export type { RT };

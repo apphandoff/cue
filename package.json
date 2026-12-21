@@ -1,7 +1,7 @@
 {
   "name": "cue",
   "version": "0.3.0",
-  "description": "Deterministic AI-native video editor and agent harness (TypeScript + Playwright Chromium + FFmpeg).",
+  "description": "Deterministic 2D and 2.5D video editor for CLI and MCP.",
   "type": "module",
   "bin": {
     "cue": "./bin/cue.js",
@@ -12,9 +12,10 @@
     "mcp": "tsx src/mcp.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "proof:v03": "tsx tests/proof-v03.ts",
+    "proof:v03": "tsx tests/flagships/project.ts",
+    "proof:shorts": "tsx tests/proof-v03.ts",
     "test:unit": "vitest run tests/math.test.ts tests/motion.test.ts tests/ops.test.ts tests/ops-all.test.ts tests/audio.test.ts tests/core-v03.test.ts tests/studio-v03.test.ts",
-    "test:e2e": "vitest run tests/e2e.test.ts"
+    "test:e2e": "vitest run tests/render-v03.test.ts tests/world-render.test.ts tests/studio-export.test.ts"
   },
   "engines": {
     "node": ">=20"
@@ -50,13 +51,5 @@
     "@types/ws": "^8.18.2",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
-  },
-  "optionalDependencies": {
-    "@fugood/node-whisper-darwin-arm64": "1.2.0-rc.3",
-    "@fugood/node-whisper-darwin-x64": "1.2.0-rc.3",
-    "@fugood/node-whisper-linux-arm64": "1.2.0-rc.3",
-    "@fugood/node-whisper-linux-x64": "1.2.0-rc.3",
-    "@fugood/node-whisper-win32-arm64": "1.2.0-rc.3",
-    "@fugood/node-whisper-win32-x64": "1.2.0-rc.3"
   }
 }

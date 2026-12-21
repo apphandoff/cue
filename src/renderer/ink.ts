@@ -121,7 +121,6 @@ function arrange(ctx:Context,scene:InkScene){
     if(i)y=d.auto_clear_stack?Math.max(y+gap,target):target;
     if(!i)baseline=up;
     for(const slot of line){
-      const slotWidth=Math.max(...slot.map(w=>w.w));
       for(const w of slot){
         w.x=x;w.y=y+up-w.baseline;
         w.w*=fit;w.dx*=fit;w.sx*=fit;

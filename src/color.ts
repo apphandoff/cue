@@ -77,7 +77,6 @@ export function oklabToSrgb([L, a, b]: number[]): [number, number, number] {
   ];
 }
 
-export const oklabToOklch = ([L, a, b]: number[]): [number, number, number] => [L, Math.hypot(a, b), ((Math.atan2(b, a) * 180) / Math.PI + 360) % 360];
 export const oklchToOklab = ([L, C, h]: number[]): [number, number, number] => [L, C * Math.cos((h * Math.PI) / 180), C * Math.sin((h * Math.PI) / 180)];
 
 export function toCss([r, g, b, a]: RGBA): string {
@@ -103,11 +102,6 @@ export function mixOklab(from: string, to: string, t: number): string {
 export function luminance(c: string): number {
   const [r, g, b] = parseColor(c);
   return 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
-}
-
-export function contrastRatio(a: string, b: string): number {
-  const la = luminance(a), lb = luminance(b);
-  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
 }
 
 /** k-means palette in OkLab over sRGB pixels (0..255 triplets). Deterministic seeding. */

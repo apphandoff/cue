@@ -247,15 +247,8 @@ export function fitKeyframes(samples: KeyPt[], tolerance: number): { keys: KeyPt
 
 // ───────────────────────────── Signals ─────────────────────────────
 
-export interface SignalSampler {
-  /** Processed (smoothed / attack / release) source value for a binding at global ms, typically 0..1. */
-  sample(b: Binding, tGlobalMs: number): number;
-}
-
 export interface EvalCtx {
   presets?: Record<string, Easing>;
-  signals?: SignalSampler | null;
-  /** global ms at shot-local 0 (signals are on the global clock) */
   shotStart?: number;
   /** resolve another item in the same shot (layer_prop bindings, follow_item_id paths, camera align) */
   lookup?: (id: string) => Item | null;
@@ -273,15 +266,12 @@ export function applyBinding(value: number, b: Binding, raw: number): number {
 }
 
 function bindingRaw(b: Binding, t: number, ctx: EvalCtx): number {
-  if (b.source === "layer_prop") {
-    const src = ctx.lookup?.(b.source_item_id!);
-    if (!src) return 0;
-    if ((ctx.depth ?? 0) > 6) return 0;
-    const v = laneAt(src, b.source_prop!, t, { ...ctx, depth: (ctx.depth ?? 0) + 1 });
-    return typeof v === "number" ? v : 0;
-  }
-  if (!ctx.signals) return 0;
-  return ctx.signals.sample(b, (ctx.shotStart ?? 0) + t);
+  const src = ctx.lookup?.(b.source_item_id!);
+  if (!src) throw Error("missing bound layer "+b.source_item_id);
+  if ((ctx.depth??0)>32) throw Error("cyclic property binding "+b.id);
+  const v=laneAt(src,b.source_prop!,t,{...ctx,depth:(ctx.depth??0)+1});
+  if(typeof v!=="number")throw Error("layer binding requires a numeric source "+b.source_prop);
+  return v;
 }
 
 // ───────────────────────────── Lanes ─────────────────────────────
@@ -467,7 +457,7 @@ export function explainPose(it: Item, t: number, ctx: EvalCtx = {}) {
     rest[p] = info.rest;
     const r = evalLane(info.rest, laneBlocks(it.moves, p), t, info.kind, ctx.presets);
     const final = laneAt(it, p, t, ctx);
-    const binds = (it.bindings ?? []).filter((b) => b.prop === p).map((b) => ({ id: b.id, source: b.source + (b.band ? `.${b.band}` : ""), contribution: +(Number(final) - Number(r.final)).toFixed(4) }));
+    const binds = (it.bindings ?? []).filter((b) => b.prop === p).map((b) => ({ id: b.id, source: b.source_item_id+"."+b.source_prop, contribution: +(Number(final) - Number(r.final)).toFixed(4) }));
     lanes[p] = { ...r, final, ...(binds.length ? { bindings: binds } : {}) };
   }
   const position = positionAt(it, t, ctx);
@@ -626,20 +616,6 @@ export function cameraAt(shot: Shot, t: number, stage: { width: number; height: 
       break;
     }
     cur[ch] = v;
-  }
-  // auto camera (punch-ins on speech phrases)
-  const auto = shot.camera?.auto;
-  if (auto && auto.points.length) {
-    const tr = auto.style === "calm" ? 700 : auto.style === "balanced" ? 380 : 140;
-    const ez: Easing = auto.style === "snappy" ? "snap" : "ease-in-out";
-    let prev = { zoom: 1, x: 0, y: 0 }, val = { zoom: 1, x: 0, y: 0 };
-    for (const p of auto.points) {
-      if (p.t > t) break;
-      const k = ease(ez, (t - p.t) / tr, tr);
-      val = { zoom: zoomMix(prev.zoom, p.zoom, k), x: lerp(prev.x, p.x, k), y: lerp(prev.y, p.y, k) };
-      prev = { zoom: p.zoom, x: p.x, y: p.y };
-    }
-    cur.zoom *= val.zoom; cur.x += val.x; cur.y += val.y;
   }
   if (optics) {
     const journey=optics.spline_journey, drift=optics.continuous_drift, wiggle=optics.handheld_wiggle;

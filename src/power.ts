@@ -1,23 +1,17 @@
-// cue v0.2 — the superiority flywheel: save_blueprint, reverse_motion, run_script, code_to_layers, extract_brand,
-// render_ab and render_stills (region + layers[].px calibration).
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import sharp from "sharp";
 import * as esbuild from "esbuild";
-import { shotOffsets, soundStart, totalDuration } from "./math.js";
-import { applyOps, findShot, EditError } from "./ops.js";
+import { findShot } from "./ops.js";
 import type { Oracle } from "./ops-core.js";
-import { BlueprintSchema, SLOT_TYPES, type Blueprint } from "./ops/power.js";
-import { walkItems, type Item, type Project } from "./schema.js";
-import { assetPath, cueDir, ensureDir, listHistory, readCheckpoint, parseProject, readProject, snapshot, writeProject } from "./store.js";
+import { type Project } from "./schema.js";
+import { assetPath, cueDir, ensureDir, listHistory, readCheckpoint, parseProject } from "./store.js";
 import { detectScenes, probe, run } from "./media/ffprobe.js";
-import { hear } from "./media/hear.js";
 import { kmeansPalette, linearToSrgb, luminance, oklabToSrgb, parseColor, srgbToLinear, srgbToOklab, toHex } from "./color.js";
 import { Renderer, stillScene } from "./renderer/browser.js";
 import { bundledFontFaceCss, sceneAtShot } from "./renderer/scene.js";
-import { lint, measureFrame } from "./renderer/measure.js";
+import { lint } from "./renderer/measure.js";
 import type { MeasuredNode } from "./renderer/types.js";
 
 // ───────────────────────────── css helpers ─────────────────────────────
@@ -58,63 +52,6 @@ export function cssEasing(e: string): string | [number, number, number, number] 
   return /^steps/.test(s) ? "hold" : "ease-in-out";
 }
 
-// ───────────────────────────── save_blueprint ─────────────────────────────
-
-export interface SaveBlueprintArgs {
-  shot_id: string; slug: string; name?: string; description?: string;
-  slots?: Array<{ name: string; type: (typeof SLOT_TYPES)[number]; default?: unknown; doc?: string; bind?: Array<{ item_id: string; field: string }> }>;
-  auto_slots?: boolean; scope?: "project" | "user"; overwrite?: boolean;
-}
-
-/** Extract a shot (+ its anchored / overlapping sounds, custom effects, components, easing presets, brand) into a typed,
- *  parameterized blueprint JSON. With no slots given (or auto_slots), every text layer, video layer and the duration become slots. */
-export function saveBlueprint(root: string, project: Project, a: SaveBlueprintArgs) {
-  const shot = findShot(project, a.shot_id);
-  const idx = project.shots.indexOf(shot);
-  const off = shotOffsets(project)[idx];
-  const shotJson = JSON.stringify(shot);
-  // sounds: anchored to the shot, or starting inside its window (re-anchored)
-  const sounds = project.sounds.filter((s) => s.anchor_shot_id === shot.id || (!s.anchor_shot_id && soundStart(project, s) >= off.start_ms && soundStart(project, s) < off.end_ms)).map((s) => {
-    const c = structuredClone(s);
-    if (c.anchor_shot_id !== shot.id) { c.anchor_offset_ms = soundStart(project, s) - off.start_ms; c.anchor_shot_id = shot.id; delete (c as { start_ms?: number }).start_ms; }
-    return c;
-  });
-  const used = (id: string) => shotJson.includes(`"${id}"`) || JSON.stringify(sounds).includes(`"${id}"`);
-  const custom_effects = project.custom_effects.filter((c) => used(c.id));
-  const components = project.components.filter((c) => used(c.id));
-  const easing_presets = Object.fromEntries(Object.entries(project.easing_presets).filter(([k]) => used(k)));
-  const items = new Map<string, Item>();
-  walkItems(shot.items, (it) => items.set(it.id, it));
-  let slots = (a.slots ?? []).map((s) => ({ ...s, bind: s.bind ?? [] }));
-  if (!slots.length || a.auto_slots) {
-    const auto: typeof slots = [{ name: "duration_ms", type: "duration_ms", default: shot.duration_ms, doc: "shot length (all timing scales)", bind: [] }];
-    let nt = 0, nv = 0;
-    walkItems(shot.items, (it) => {
-      if (it.type === "text") auto.push({ name: `text_${++nt}`, type: "text", default: it.content, doc: `text of layer ${it.id}`, bind: [{ item_id: it.id, field: "content" }] });
-      if (it.type === "video") auto.push({ name: `footage_${++nv}`, type: "footage", default: it.src, doc: `footage of layer ${it.id}`, bind: [{ item_id: it.id, field: "src" }] });
-    });
-    if (project.brand) auto.push({ name: "brand", type: "brand", doc: "re-skin with the target project's brand kit", bind: [] });
-    const have = new Set(slots.map((s) => s.name));
-    slots = [...slots, ...auto.filter((s) => !have.has(s.name))];
-  }
-  for (const s of slots) for (const b of s.bind) if (!items.has(b.item_id)) throw new Error(`slot "${s.name}" binds layer "${b.item_id}", which is not in shot "${shot.id}"`);
-  const bp: Blueprint = BlueprintSchema.parse({
-    version: 1, slug: a.slug, name: a.name ?? a.slug, description: a.description, created_at: new Date().toISOString(),
-    stage: { width: project.stage.width, height: project.stage.height, fps: project.stage.fps },
-    shot: structuredClone(shot), sounds, custom_effects, components, easing_presets, brand: project.brand, slots,
-  });
-  const dir = a.scope === "user" ? path.join(os.homedir(), ".cue", "blueprints") : path.join(root, "blueprints");
-  const file = path.join(ensureDir(dir), `${a.slug}.json`);
-  if (fs.existsSync(file) && !a.overwrite) throw new Error(`blueprint "${a.slug}" already exists at ${file} (pass overwrite: true)`);
-  fs.writeFileSync(file, JSON.stringify(bp, null, 2) + "\n");
-  // copy referenced project assets alongside user-scope blueprints so they resolve in other projects
-  return { path: file, slug: bp.slug, duration_ms: shot.duration_ms, slots: bp.slots.map((s) => ({ name: s.name, type: s.type, default: s.default, binds: s.bind.length })), sounds: sounds.length, custom_effects: custom_effects.map((c) => c.id), components: components.map((c) => c.id) };
-}
-
-// ───────────────────────────── reverse_motion ─────────────────────────────
-
-/** Inverse reference analysis: cuts + beats/words + per-sample luma/saturation/motion energy + per-scene palettes →
- *  a timing/cut/beat/pacing/palette skeleton plus ready-to-run apply_edits ops and blueprint slot suggestions. */
 export async function reverseMotion(root: string, file: string, a: { threshold?: number; sample_fps?: number; palette_k?: number } = {}) {
   const f = assetPath(root, file);
   if (!fs.existsSync(f)) throw new Error(`file not found: ${file}`);
@@ -122,9 +59,8 @@ export async function reverseMotion(root: string, file: string, a: { threshold?:
   if (info.kind !== "video") throw new Error(`${file} is not a video`);
   const sfps = Math.max(1, Math.min(12, a.sample_fps ?? 6));
   const W = 48, H = Math.max(16, Math.round((48 * (info.height ?? 9)) / (info.width ?? 16)) & ~1);
-  const [scenes, heard, raw] = await Promise.all([
+  const [scenes, raw] = await Promise.all([
     detectScenes(f, a.threshold ?? 0.3),
-    info.has_audio ? hear(root, f) : Promise.resolve(null),
     run("ffmpeg", ["-v", "error", "-i", f, "-an", "-vf", `fps=${sfps},scale=${W}:${H}:flags=area,format=rgb24`, "-f", "rawvideo", "pipe:1"]),
   ]);
   const buf = raw.stdout as Buffer;
@@ -144,8 +80,6 @@ export async function reverseMotion(root: string, file: string, a: { threshold?:
     samples.push({ t_ms: Math.round((i * 1000) / sfps), luma: +(L / px).toFixed(3), sat: +(S / px).toFixed(3), motion: +(prev ? M / px : 0).toFixed(4) });
     prev = fr;
   }
-  const beats = heard?.beats_ms ?? [];
-  const nearBeat = (t: number) => beats.reduce((best, b) => Math.min(best, Math.abs(b - t)), Infinity);
   const shots = scenes.scenes.map((sc) => {
     const ss = samples.filter((s) => s.t_ms >= sc.start_ms && s.t_ms < sc.end_ms);
     const pix: Array<[number, number, number]> = [];
@@ -159,88 +93,27 @@ export async function reverseMotion(root: string, file: string, a: { threshold?:
     const motion = avg("motion");
     return {
       index: sc.index, start_ms: sc.start_ms, end_ms: sc.end_ms, duration_ms: sc.duration_ms,
-      cut_on_beat: sc.index > 0 && beats.length ? nearBeat(sc.start_ms) <= 80 : null,
-      luma: avg("luma"), saturation: avg("sat"), motion_energy: motion,
+        luma: avg("luma"), saturation: avg("sat"), motion_energy: motion,
       motion_class: motion > 0.08 ? "fast" : motion > 0.03 ? "moving" : motion > 0.008 ? "drift" : "static",
       palette: kmeansPalette(pix, a.palette_k ?? 5),
     };
   });
   const durs = shots.map((s) => s.duration_ms).sort((x, y) => x - y);
-  const iois = beats.slice(1).map((b, i) => b - beats[i]).filter((d) => d > 200 && d < 2000).sort((x, y) => x - y);
-  const bpm = iois.length ? Math.round(60000 / iois[Math.floor(iois.length / 2)]) : null;
-  const cutsOnBeat = shots.filter((s) => s.cut_on_beat).length;
   const pacing = {
     shot_count: shots.length, mean_shot_ms: Math.round(durs.reduce((x, d) => x + d, 0) / Math.max(1, durs.length)), median_shot_ms: durs[Math.floor(durs.length / 2)] ?? 0,
     min_shot_ms: durs[0] ?? 0, max_shot_ms: durs[durs.length - 1] ?? 0, cuts_per_min: +((Math.max(0, shots.length - 1) / (info.duration_ms / 60000)) || 0).toFixed(1),
-    bpm, beats_per_shot: bpm ? +((pacing_mean(durs) / (60000 / bpm)) || 0).toFixed(2) : null,
-    cuts_on_beat_ratio: shots.length > 1 && beats.length ? +(cutsOnBeat / (shots.length - 1)).toFixed(2) : null,
     energy_curve: shots.map((s) => s.motion_energy),
   };
   // global palette weighted across the whole reference
   const allPix: Array<[number, number, number]> = [];
   for (let i = 0; i < n; i += Math.max(1, Math.floor(n / 60))) { const fr = buf.subarray(i * fsz, (i + 1) * fsz); for (let p = 0; p < fsz; p += 3 * 5) allPix.push([fr[p], fr[p + 1], fr[p + 2]]); }
   const palette = kmeansPalette(allPix, 6);
-  const ops: Record<string, unknown>[] = [];
-  shots.forEach((s, i) => {
-    const ref = `s${i + 1}`;
-    ops.push({ op: "add_shot", ref, duration_ms: Math.max(100, s.duration_ms) });
-    const cols = s.palette.slice(0, 3).map((p) => p.hex);
-    if (cols.length >= 2) ops.push({ op: "set_background", shot_id: `$${ref}`, background: { mode: "gradient", gradient: { type: "linear", angle: 160, stops: cols.map((c, k) => ({ color: c, position: k / Math.max(1, cols.length - 1) })) } } });
-    if (s.motion_class === "fast" || s.motion_class === "moving") ops.push({ op: "add_camera_move", shot_id: `$${ref}`, start_ms: 0, end_ms: Math.max(100, s.duration_ms), mode: s.motion_class === "fast" ? "dollyzoom" : "dolly", to_dolly: s.motion_class === "fast" ? 0.35 : 0.15, ease: "ease-in-out" });
-    if (i > 0 && s.cut_on_beat === false && shots[i - 1].motion_class !== "static") ops.push({ op: "set_transition", shot_id: `$${ref}`, transition: { type: "crossfade", duration_ms: Math.min(400, Math.round(s.duration_ms / 4)) } });
-  });
   return {
     file, duration_ms: info.duration_ms, width: info.width, height: info.height, has_audio: info.has_audio,
-    cuts_ms: scenes.cuts_ms, beats_ms: beats, bpm, words: heard?.words ?? [], pauses: heard?.pauses ?? [], asr: heard?.asr ?? "none",
+    cuts_ms: scenes.cuts_ms,
     palette, pacing, shots, samples,
-    suggested: { apply_edits: ops.slice(0, 200), blueprint_slots: [{ name: "duration_ms", type: "duration_ms", default: info.duration_ms }, ...shots.map((s, i) => ({ name: `footage_${i + 1}`, type: "footage", doc: `${s.motion_class} ${s.duration_ms}ms shot` }))] },
   };
 }
-function pacing_mean(d: number[]) { return d.reduce((x, y) => x + y, 0) / Math.max(1, d.length); }
-
-// ───────────────────────────── run_script ─────────────────────────────
-
-/** Run `async (api) => …` against a draft of the live project. Every api.apply() batch is atomic and immediately visible to
- *  later reads/measures; the whole script commits as ONE undo step (or nothing, if it throws). No op or time ceiling. */
-export async function runScript(root: string, a: { code: string; dry_run?: boolean; label?: string; args?: unknown }, oracle: Oracle) {
-  let draft = readProject(root);
-  const logs: string[] = [];
-  let applied = 0;
-  const modified = new Set<string>();
-  const api = {
-    get project(): Project { return draft; },
-    args: a.args,
-    root,
-    async apply(ops: unknown[]) {
-      const res = await applyOps(draft, ops, { root, oracle });
-      draft = res.project; applied += res.applied;
-      for (const s of res.modified_shots) modified.add(s);
-      return { refs: res.refs, results: res.results, modified_shots: res.modified_shots };
-    },
-    find(id: string): Item | undefined { let f: Item | undefined; walkItems(draft.shots.flatMap((s) => s.items), (it) => { if (it.id === id) f = it; }); return f; },
-    shot(id: string) { return findShot(draft, id); },
-    offsets() { return shotOffsets(draft); },
-    duration() { return totalDuration(draft); },
-    async measure(shot_id: string, time_ms: number) { return measureFrame(root, draft, shot_id, time_ms); },
-    async still(shot_id: string, time_ms: number, output_path?: string) { return renderStills(root, draft, { shot_id, times_ms: [time_ms], output_path }); },
-    async probe(src: string) { return probe(assetPath(root, src)); },
-    async hear(src: string) { return hear(root, assetPath(root, src)); },
-    log(...x: unknown[]) { logs.push(x.map((v) => (typeof v === "string" ? v : JSON.stringify(v))).join(" ")); },
-  };
-  const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor as new (...a: string[]) => (...x: unknown[]) => Promise<unknown>;
-  const src = a.code.trim();
-  // accept `async (api) => {…}`, `function(api){…}` or a bare body using `api`
-  const isFn = /^(async\s+)?(\(\s*[A-Za-z_$][\w$]*\s*\)|[A-Za-z_$][\w$]*)\s*=>/.test(src) || /^(async\s+)?function\b/.test(src);
-  const fn = isFn ? new AsyncFunction("api", `return (${src})(api);`) : new AsyncFunction("api", src);
-  let value: unknown;
-  try { value = await fn(api); } catch (e) {
-    throw new Error(`run_script failed (nothing committed): ${e instanceof EditError ? e.message : (e as Error).stack?.split("\n").slice(0, 3).join(" | ") ?? String(e)}`);
-  }
-  let snap: string | null = null;
-  if (applied && !a.dry_run) { snap = snapshot(root, a.label ?? "run_script"); writeProject(root, draft); }
-  return { ok: true, value: value === undefined ? null : JSON.parse(JSON.stringify(value)), applied, modified_shots: [...modified], committed: !!applied && !a.dry_run, snapshot: snap ? path.relative(root, snap) : null, logs };
-}
-
 // ───────────────────────────── code_to_layers ─────────────────────────────
 
 let twCompiler: Promise<{ build(c: string[]): string }> | null = null;
@@ -286,10 +159,9 @@ export async function codeToLayers(root: string, project: Project, a: { shot_id:
   const page = await r.rawPage(W, H);
   try {
     const fontCss = bundledFontFaceCss((f) => r.files.url(f));
-    const imgUrl = (src: string) => (/^(https?:|data:)/.test(src) ? src : r.files.url(assetPath(root, src)));
     const html = `<!doctype html><html><head><meta charset="utf-8"><style>${fontCss}\n${css}\nhtml,body{margin:0;background:transparent}#root{position:relative;width:${W}px;min-height:${H}px;font-family:Inter,sans-serif}</style></head><body><div id="root"></div></body></html>`;
     await page.setContent(html);
-    const tree = await page.evaluate(async ([js, props, rootSize]) => {
+    const tree = await page.evaluate(async ([js, props]) => {
       const SVG = new Set(["svg", "path", "circle", "rect", "line", "polyline", "polygon", "ellipse", "g", "defs", "linearGradient", "stop"]);
       const kebab = (s: string) => s.replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/([A-Za-z])(\d)/g, "$1-$2").toLowerCase();
       const F = Symbol("frag");

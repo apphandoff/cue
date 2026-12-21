@@ -37,9 +37,8 @@ export function isolate(it:Media,t:number,fps:number,media:MediaCtx,ctx:EvalCtx,
   const index=isolationModes.indexOf(c.mode);
   if(it.type==="video"){
     if(index<2){
-      const src=media.masks?.get(it.id);
-      if(!src)throw new Error("no prepared "+c.mode+" matte for "+it.id);
-      add("mask",media.videoFrame({...it,src},range?source-range[0]*1000:tc-it.start_ms,0));
+      if(!media.matteFrame)throw new Error("missing native matte source for "+it.id);
+      add("mask",media.matteFrame(it,source));
     }else if(c.temporal_smooth){
       for(const [name,delta] of [["prev",-1],["next",1]] as const){
         const at=clamp(tc+delta*1000/fps,it.start_ms,it.end_ms-.01);

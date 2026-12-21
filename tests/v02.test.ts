@@ -1,6 +1,3 @@
-// v0.2 surface: WebGL2 compilation of every program + cx_* validation, the power tools (run_script, code_to_layers,
-// blueprints, extract_brand, reverse_motion, render_stills px, render_ab), bind_signal, the FFmpeg DSP rack with
-// two-pass loudnorm, and pro-codec export verification.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -51,17 +48,6 @@ describe("GPU programs", () => {
 });
 
 describe("power tools", () => {
-  it("run_script applies batches atomically, measures the draft, and commits one undo step (or nothing on throw)", async () => {
-    const before = readProject(root);
-    await expect(callTool("run_script", P({ code: `async (api) => { await api.apply([{ op: "update_item", item_id: "title", set: { y: 600 } }]); throw new Error("boom"); }` }))).rejects.toThrow(/nothing committed.*boom/);
-    expect(readProject(root)).toEqual(before);
-    const r = (await callTool("run_script", P({ code: `const a = await api.apply([{ op: "add_text", ref: "t", shot_id: "s1", content: "Two", x: 140, y: 1000, size: 80, color: "#fff" }]); const m = await api.measure("s1", 1000); return { id: a.refs.t, n: m.items.length };`, measure: false }))) as any;
-    expect(r.committed).toBe(true);
-    expect(r.value.n).toBe(2);
-    const u = (await callTool("edit_undo", P({}))) as any;
-    expect(JSON.stringify(u.project ?? readProject(root))).not.toContain(r.value.id);
-  }, 60_000);
-
   it("code_to_layers rebuilds Tailwind JSX as native, correctly placed layers", async () => {
     const code = `export default () => (<div className="rounded-3xl bg-indigo-600 p-8 w-[600px]"><h2 className="text-5xl font-bold text-white">Ship <em className="text-yellow-300">fast</em></h2><p className="mt-3 text-2xl text-indigo-100">Measured by Chromium.</p></div>);`;
     const r = (await callTool("code_to_layers", P({ shot_id: "s1", code, x: 240, y: 1200, w: 700, h: 400 }))) as any;
@@ -81,19 +67,6 @@ describe("power tools", () => {
     expect(ab.changed_bbox.x).toBeGreaterThanOrEqual(230);
   }, 90_000);
 
-  it("save_blueprint → list_blueprints → apply_blueprint with typed slots", async () => {
-    const s = (await callTool("save_blueprint", P({ shot_id: "s1", slug: "hello-card" }))) as any;
-    expect(s.slots.map((x: any) => x.type)).toContain("text");
-    const list = (await callTool("list_blueprints", P({}))) as any[];
-    expect(list.map((b) => b.slug)).toContain("hello-card");
-    const r = (await callTool("apply_blueprint", P({ slug: "hello-card", slots: { text_1: "Hi again", duration_ms: 3000 } }))) as any;
-    const p = readProject(root);
-    const shot = p.shots.find((x) => x.id === r.results[0].id)!;
-    expect(shot.duration_ms).toBe(3000);
-    expect(JSON.stringify(shot.items)).toContain("Hi again");
-    await expect(callTool("apply_blueprint", P({ slug: "hello-card", slots: { nope: 1 } }))).rejects.toThrow(/no slot "nope"/);
-  }, 60_000);
-
   it("extract_brand reads colors, fonts, logo and a motion rulebook from a page", async () => {
     fs.writeFileSync(path.join(root, "site.html"), `<html><head><title>Acme — go</title><style>body{margin:0;background:#fbf7f2;color:#14213d;font-family:"Space Grotesk"} h1{font-family:Fraunces} a{background:#ff5a1f;color:#fff;padding:12px;transition:transform 200ms cubic-bezier(.2,.8,.2,1)}</style></head><body><header><svg class="logo" width="100" height="30"><rect width="100" height="30" fill="#ff5a1f"/></svg></header><h1>Go</h1><a href="#">Start</a><p>${"word ".repeat(200)}</p></body></html>`);
     const r = (await callTool("extract_brand", P({ url: "site.html" }))) as any;
@@ -104,27 +77,27 @@ describe("power tools", () => {
     expect(readProject(root).brand?.colors.primary).toBe("#ff5a1f");
   }, 60_000);
 
-  it("reverse_motion returns cuts, pacing, palettes and runnable ops", async () => {
+  it("reverse_motion returns cuts, pacing, palettes and visual samples", async () => {
     const r = (await callTool("reverse_motion", P({ file: CAFE }))) as any;
     expect(r.shots.length).toBeGreaterThanOrEqual(1);
     expect(r.palette.length).toBeGreaterThan(2);
     expect(r.pacing.shot_count).toBe(r.shots.length);
-    const ok = (await callTool("apply_edits", P({ ops: r.suggested.apply_edits, dry_run: true }))) as any;
-    expect(ok.ok).toBe(true);
+    expect(r.samples.length).toBeGreaterThan(1);
+    expect(r).not.toHaveProperty("suggested");
   }, 120_000);
 });
 
 describe("signals + DSP", () => {
-  it("bind_signal drives an fx param from the audio bus; unbind removes it", async () => {
+  it("bind_signal drives an fx param from the title opacity; unbind removes it", async () => {
     await callTool("apply_edits", P({ measure: false, ops: [
       { op: "add_sound", ref: "m", id: "amb", src: CAFE, start_ms: 0 },
       { op: "set_effects", shot_id: "s1", effects: [{ id: "b1", type: "bloom", params: { intensity: 0.4 } }] },
     ] }));
-    const b = (await callTool("bind_signal", P({ id: "beat_bloom", shot_id: "s1", prop: "fx:bloom.intensity:b1", source: "rms", gain: 1.5, offset: 0.2, clamp: [0, 2], smooth_ms: 60 }))) as any;
+    const b = (await callTool("bind_signal", P({ id: "title_bloom", shot_id: "s1", prop: "fx:bloom.intensity:b1", source: "layer_prop", source_item_id: "title", source_prop:"opacity", gain: 1.5, offset: 0.2, clamp: [0, 2] }))) as any;
     expect(b.ok).toBe(true);
-    expect(JSON.stringify(readProject(root))).toContain("beat_bloom");
-    await callTool("unbind_signal", P({ binding_id: "beat_bloom" }));
-    expect(JSON.stringify(readProject(root))).not.toContain("beat_bloom");
+    expect(JSON.stringify(readProject(root))).toContain("title_bloom");
+    await callTool("unbind_signal", P({ binding_id: "title_bloom" }));
+    expect(JSON.stringify(readProject(root))).not.toContain("title_bloom");
   }, 60_000);
 
   it("mixes through EQ / sidechain compressor / delay / reverb / automated lowpass to -14 LUFS", async () => {

@@ -4,7 +4,6 @@ import fs from "node:fs";
 import {visualEntry} from "./iso.js";
 import {sampleClock,sampleSelection} from "./sampling.js";
 import {probe} from "./ffprobe.js";
-import {sourceRange,type SourceRange} from "./range-stream.js";
 import type {FileServer} from "../renderer/browser.js";
 import type {DecodeJob} from "../renderer/types.js";
 
@@ -40,8 +39,8 @@ function requests(frames:Samples){
   }
   return lanes.map(l=>({...l,maxSize:sizes.get(l.key)!}));
 }
-export type SourceJob=Omit<DecodeJob,"raw">&{range:SourceRange};
-export async function decodeJobs(files:FileServer,frames:Samples,sources:Map<string,string>,maxDim:number,cacheDir:string){
+export type SourceJob=Omit<DecodeJob,"raw">&{range:{args:string[];bytes:number}};
+export async function decodeJobs(files:FileServer,frames:Samples,sources:Map<string,string>,maxDim:number){
   const result:SourceJob[]=[];
   for(const {key,entry,maxSize} of requests(frames)){
     const file=sources.get(key);
@@ -100,7 +99,7 @@ export async function decodeJobs(files:FileServer,frames:Samples,sources:Map<str
       const ff=["-v","error","-threads",s.codec_name==="hevc"?"6":"4","-ss",seek(first),"-i",file,"-an","-sn",
         "-filter_threads","3","-vf",filter,"-fps_mode","passthrough",
         "-frames:v",String(samples.length),"-f","rawvideo","pipe:1"];
-      const range=sourceRange(cacheDir,key,ff,width*height*(alpha?4:1.5)*samples.length);
+      const range={args:ff,bytes:width*height*(alpha?4:1.5)*samples.length};
       result.push({key,url:files.url(file)+"?v="+key,config,offset,units,uses,
         format,first,last,width,height,range});
     }

@@ -5,7 +5,11 @@ import { worldSchema, cause, entity, quiet, stack } from "../world.js";
 defOp({
   name:"world",group:"studio",
   doc:"Persist root layers across shots. Stage-relative paths, camera and causes use global ms. Anchors use fractions of each layer. Specify only the fields to replace.",
-  schema:worldSchema.partial(),
+  schema:z.strictObject({
+    tracks:worldSchema.shape.tracks.removeDefault().optional(),causes:worldSchema.shape.causes.removeDefault().optional(),
+    stacks:worldSchema.shape.stacks.removeDefault().optional(),quiet:worldSchema.shape.quiet.removeDefault().optional(),
+    room:worldSchema.shape.room,aim:worldSchema.shape.aim,camera:worldSchema.shape.camera,
+  }),
   run(ctx,a){
     ctx.p.world=worldSchema.parse({...ctx.p.world,...a});
     for(const s of ctx.p.shots)ctx.modified.add(s.id);

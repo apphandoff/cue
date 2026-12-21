@@ -132,7 +132,6 @@ describe("v0.3 public range, cache and review path",()=>{
     expect(flight.elapsed_ms).toBeLessThan(50);
     await cue("save_checkpoint",{name:"first_ink"});
     const first=await master("original");
-    expect(first.software_ranges).toMatchObject({decoded:0,cached:0,streamed:0});
     expect(first.chunk_render_cache).toMatchObject({misses:3,hits:0,rendered_frames:180,audio_hit:false});
     expect(first.render_fps).toBeGreaterThan(0);
     await cue("swap_theme",{tokens:{accent:"#769aff"}});
@@ -143,15 +142,14 @@ describe("v0.3 public range, cache and review path",()=>{
     expect(cache.segments.map(s=>s.hit)).toEqual([true,false,true]);
     for (const [i,s] of cache.segments.entries()){
       expect(s.key).toMatch(/^[a-f0-9]{64}$/);
-      const chunk=await packetReport(path.join(project,".cue","cache","chunks",s.key+".mp4"));
+      const chunk=await packetReport(path.join(project,".cue","cache","chunks",s.key+".h264"));
       expect(chunk.packets).toHaveLength(60);
       expect(chunk.packets[0].flags).toContain("K");
-      expect(chunk.packets[0].pts).toBe(0);
+      expect(second.verify.integrity!.max_drift_ticks).toBe(0);
       expect(s.key===first.chunk_render_cache.segments[i].key).toBe(i!==1);
     }
     const third=await master("unchanged");
     expect(third.renderer_setup_ms).toBe(0);
-    expect(third.software_ranges).toMatchObject({decoded:0,cached:0,streamed:0});
     expect(third.chunk_render_cache).toMatchObject({hits:3,misses:0,rendered_frames:0,audio_hit:true});
     expect(fs.readFileSync(third.path).equals(fs.readFileSync(second.path))).toBe(true);
     expect(fs.readdirSync(path.join(project,".cue","cache"),{recursive:true}).filter(f=>/\.(jpe?g|png)$/i.test(String(f)))).toEqual([]);

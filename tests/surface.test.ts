@@ -1,4 +1,4 @@
-// CLI + MCP surfaces, cut_silences/undo, scene detection and the live preview server.
+// CLI + MCP, source ripple, scene detection and live preview.
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -14,12 +14,12 @@ import { startPreview } from "../src/preview/server.js";
 import { REPO, TALK, CAFE, linkAsset } from "./proof-project.js";
 
 const exec = promisify(execFile);
-/** Every tool the v0.2 plan names (Part IV §4 + Part II/III entry points). */
+
 const PLAN_TOOLS = [
-  "project_init", "project_read", "media_hear", "extract_matte", "media_scenes", "apply_edits", "get_op_reference", "edit_undo", "cut_silences",
-  "measure_frame", "explain_pose", "get_shot_details", "check_sync", "render_stills", "render_ab", "render_filmstrip", "render_waveform",
+  "project_init", "project_read", "extract_matte", "media_scenes", "apply_edits", "get_op_reference", "edit_undo",
+  "measure_frame", "explain_pose", "get_shot_details", "render_stills", "render_ab", "render_filmstrip", "render_waveform",
   "preview_serve", "export_video", "get_brand", "update_brand", "extract_brand", "save_space", "clone_space", "bind_slots",
-  "reverse_motion", "run_script", "code_to_layers", "bind_signal", "unbind_signal", "create_custom_effect", "update_custom_effect",
+  "reverse_motion", "code_to_layers", "bind_signal", "unbind_signal", "create_custom_effect", "update_custom_effect",
   "search_sounds", "search_icons",
 ];
 const TOOL_NAMES = TOOLS.map((t) => t.name);
@@ -35,10 +35,10 @@ beforeAll(async () => {
 afterAll(async () => { await shutdown(); try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch { /* Windows may still hold a handle; temp dir */ } });
 
 describe("tool surface", () => {
-  it("keeps v0.2 reuse calls compatible without advertising a parallel hierarchy",()=>{
-    for(const name of ["save_blueprint","list_blueprints","apply_blueprint"]){
+  it("has one reuse hierarchy and no automatic edit or script backdoor",()=>{
+    for(const name of ["save_blueprint","list_blueprints","apply_blueprint","media_hear","check_sync","run_script","cut_silences"]){
       expect(TOOL_NAMES).not.toContain(name);
-      expect(findTool(name)?.name).toBe(name);
+      expect(findTool(name)).toBeUndefined();
     }
   });
   it("defines every plan tool exactly once", () => {
@@ -118,20 +118,21 @@ describe("tool surface", () => {
   });
 });
 
-describe("cut_silences, undo, scenes", () => {
+describe("source cuts, undo, scenes", () => {
   it("removes long pauses from a clip, ripples the shot, and edit_undo restores it", async () => {
     await callTool("apply_edits", { project: root, measure: false, ops: [
       { op: "add_shot", ref: "s", id: "talk", duration_ms: 8000 },
       { op: "add_video", shot_id: "$s", id: "v", src: TALK, x: 0, y: 0, w: 1080, h: 1920, fit: "cover", src_in_ms: 4000 },
       { op: "add_text", shot_id: "$s", id: "late", start_ms: 7000, x: 200, y: 400, content: "late", size: 50, color: "#fff" },
     ] });
-    const r = (await callTool("cut_silences", { project: root, shot_id: "talk", item_id: "v", min_pause_ms: 400, pad_ms: 60 })) as any;
-    expect(r.ok).toBe(true);
-    expect(r.removed_ms).toBeGreaterThan(0);
-    expect(r.new_shot_duration_ms).toBe(8000 - r.removed_ms);
+    const edit = await callTool("apply_edits", {project:root,measure:false,ops:[
+      {op:"cut_source_ranges",item_id:"v",ranges:[[5600,6260]]},
+    ]}) as any;
+    expect(edit.results[0].removed_ms).toBe(660);
     const p = ((await callTool("project_read", { project: root, skip_assets: true })) as any).project;
     const v = p.shots[0].items.find((i: any) => i.id === "v");
-    expect(v.pieces.length).toBeGreaterThan(1);
+    expect(p.shots[0].duration_ms).toBe(7340);
+    expect(v.pieces.length).toBe(2);
     const late = p.shots[0].items.find((i: any) => i.id === "late");
     expect(late.start_ms).toBeLessThan(7000); // rippled with the cut
     const u = (await callTool("edit_undo", { project: root })) as any;

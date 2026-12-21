@@ -1,8 +1,8 @@
-import {Film,grade,dark,paper,print,frame,asset,shorts,roots,deliver,cue,themes,roll,type Fields} from "./proof-v03-kit.js";
+import {Film,grade,dark,paper,asset,shorts,deliver,cue} from "./proof-v03-kit.js";
 import path from "node:path";
 import fs from "node:fs";
 import assert from "node:assert/strict";
-import {callTool} from "../src/tools.js";
+import {desk as client} from "./proof-v03-kit.js";
 
 export function aerial(){
   const f=new Film("01-address","rush");
@@ -169,7 +169,7 @@ export async function twins(){
     copy.length=f.length;
     const root=copy.project;
     const reels=clips.map(i=>asset(root,i));
-    await callTool("clone_space",{space:saved.path,path:root,overwrite:true});
+    await client.call("clone_space",{space:saved.path,path:root,overwrite:true});
     await cue(root,"bind_slots",{bindings:{reels,titles,tone}});
     copy.ops=[];
     copy.score();

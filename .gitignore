@@ -3,3 +3,10 @@ node_modules/
 out/
 *.log
 scratch/
+
+# Local footage supplied for evaluation. Keep the original tracked media.
+/assets/test-onto/practice-clip-*.mp4
+/assets/test-onto/practice-clip-*.mov
+/assets/refs/v.0.3_first-test/
+/assets/refs/v.0.3_final-test/
+/assets/statically editing/

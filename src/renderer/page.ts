@@ -273,7 +273,11 @@ async function loadFonts(scene: FrameScene): Promise<void> {
     loadedFonts.add(id);
     const ff = new FontFace(f.family, `url(${f.url})`, { weight: f.weight ?? "100 900", style: f.style ?? "normal" });
     document.fonts.add(ff);
-    ps.push(ff.load().catch((e) => console.warn(`[cue] font ${f.family}: ${e}`)));
+    ps.push(ff.load().catch((e) => {
+      loadedFonts.delete(id);
+      document.fonts.delete(ff);
+      throw Error(`Unable to load font ${f.family}: ${e}`);
+    }));
   }
   if (ps.length) await Promise.all(ps);
 }
@@ -410,8 +414,7 @@ canvas#stage{display:block;width:${w}px;height:${h}px}`;
   (window as unknown as { __comp: Compositor }).__comp = comp;
 }
 
-let prof: Record<string, number> = {};
-async function frame(scene: FrameScene, encodeThis = false): Promise<{ ms: number; plates: number }> {
+async function frame(scene: FrameScene): Promise<{ ms: number; plates: number }> {
   const t0 = performance.now();
   if (!comp || comp.W !== scene.w || comp.H !== scene.h) { document.body.innerHTML = ""; plates.clear(); init(scene.w, scene.h); }
   await loadLuts(scene);
@@ -426,21 +429,16 @@ async function frame(scene: FrameScene, encodeThis = false): Promise<{ ms: numbe
       await entry.load(decoder);
       c.direct=entry.direct;
       c.resetTemporal();
-      c.tvRange=encodeThis&&encTv;
+      c.tvRange=false;
       c.render(scene,new Map(),new Map(),entry.direct.bounds);
-      if(encodeThis&&enc)await encodeCanvas();
       return {ms:performance.now()-t0,plates:entry.direct.draws.size};
     }finally{decoder.close();c.direct=undefined;}
   }
   const { els, bgEls, bounds } = await layout(scene);
-  const t1 = performance.now();
   await previewPaint();
-  const t2 = performance.now();
   comp!.direct=undefined;
-  comp!.tvRange = encodeThis && encTv;
+  comp!.tvRange=false;
   comp!.render(scene, els, bgEls, bounds);
-  if (encodeThis && enc) await encodeCanvas();
-  if ((w as { __cueProf?: boolean }).__cueProf) { comp!.gl.finish(); prof = { layout: t1 - t0, paint: t2 - t1, gpu: performance.now() - t2 }; }
   return { ms: performance.now() - t0, plates: els.size };
 }
 
@@ -451,13 +449,6 @@ async function layoutOnly(scene: FrameScene): Promise<void> {
   await layout(scene);
 }
 
-function b64(u8: Uint8Array): string {
-  let s = "";
-  const CH = 0x8000;
-  for (let i = 0; i < u8.length; i += CH) s += String.fromCharCode.apply(null, Array.from(u8.subarray(i, i + CH)));
-  return btoa(s);
-}
-
 const w = window as unknown as Record<string, unknown>;
 w.__cueFrame = frame;
 w.__cueLayout = layoutOnly;
@@ -465,22 +456,11 @@ w.__cueMeasure = async()=>{
   if(inspection)await layoutOnly(inspection);
   return measure();
 };
-/** 16-bit RGB(A) of the last frame, base64 little-endian */
-w.__cueRead16 = (alpha: boolean, withAlpha: boolean) => {
-  const px = comp!.read16(alpha);
-  if (withAlpha) return b64(new Uint8Array(px.buffer));
-  const rgb = new Uint16Array((px.length / 4) * 3);
-  for (let i = 0, j = 0; i < px.length; i += 4) { rgb[j++] = px[i]; rgb[j++] = px[i + 1]; rgb[j++] = px[i + 2]; }
-  return b64(new Uint8Array(rgb.buffer));
-};
-w.__cueRead8 = () => b64(comp!.read8());
-w.__cueProfGet = () => prof;
 // ── in-page hardware encode (WebCodecs): the presented canvas goes straight to the GPU encoder, only the bitstream leaves
 let enc: VideoEncoder | null = null;
 let encCfg = { fps: 30, q: 18, kind: "avc" as "avc" | "hevc", gop: 60 };
 let encN = 0, encSent = 0;
 let encErr: string | null = null;
-let encTv = false;
 let wakeEncoder:(()=>void)|undefined;
 async function encodeCanvas(): Promise<void> {
   while(!encErr&&enc!.encodeQueueSize>3)await new Promise<void>(resolve=>{
@@ -522,7 +502,6 @@ w.__cueEncStart = async (c: EncoderSettings) => {
     error: (e) => { encErr = String(e); wakeEncoder?.(); },
   });
   enc.configure(cfg);
-  encTv = true;
   return true;
 };
 w.__cuePrepare=async({width,height,outputWidth,outputHeight,effects,encoder}:{width:number;height:number;outputWidth:number;outputHeight:number;effects:string[];encoder?:EncoderSettings})=>{
@@ -535,13 +514,17 @@ w.__cuePrepare=async({width,height,outputWidth,outputHeight,effects,encoder}:{wi
   const gl=comp!.gl,info=gl.getExtension("WEBGL_debug_renderer_info");
   return String(gl.getParameter(info?.UNMASKED_RENDERER_WEBGL??gl.RENDERER));
 };
+let lane:DecodeBatch|undefined;
 w.__cueBatch=async(url:string,encode:boolean)=>{
-  const {tape,jobs,pre,raw,size,assets}=await (await fetch(url)).json() as {
+  const {tape,jobs,base,last,pre,raw,size,assets}=await (await fetch(url)).json() as {
+    base:number;last:boolean;
     tape:string;jobs:DecodeJob[];pre:number;raw:number;size:{width:number;height:number};assets:Record<string,string>};
   const commands=unpack<Command>(new Uint8Array(await (await fetch(tape)).arrayBuffer()));
   bindAssets(commands,assets);
   const frames=commands.map(c=>c.scene);
-  const decoder=new DecodeBatch(jobs);
+  if(!base){lane?.close();lane=new DecodeBatch(jobs);}
+  const decoder=lane;
+  if(!decoder)throw Error("decode window missed its opening tape");
   const stats={decode_open:0,layout:0,paint:0,draw:0,submit:0,dom_frames:0,frames:frames.length};
   const t0=performance.now();
   try{
@@ -549,7 +532,7 @@ w.__cueBatch=async(url:string,encode:boolean)=>{
     if(!comp||comp.W!==first.w||comp.H!==first.h){document.body.innerHTML="";plates.clear();init(first.w,first.h);}
     const c=comp!;
     c.resetTemporal();
-    await Promise.all([decoder.open(),...frames.map(loadFonts)]);
+    await Promise.all([base?undefined:decoder.open(),...frames.map(loadFonts)]);
     stats.decode_open=performance.now()-t0;
     const compile=performance.now();
     const sequence=prepareTape(commands);
@@ -562,7 +545,7 @@ w.__cueBatch=async(url:string,encode:boolean)=>{
       await entry.load(decoder);
       c.direct=direct;
       const d=performance.now();
-      c.tvRange=encode&&encTv;
+      c.tvRange=encode;
       c.render(scene,empty,empty,direct.bounds);
       const e=performance.now();
       if(i>=pre){
@@ -572,17 +555,15 @@ w.__cueBatch=async(url:string,encode:boolean)=>{
           sink!.send(c.readBytes(raw,size.width,size.height) as Uint8Array<ArrayBuffer>);
         }
       }
-      decoder.advance(i);
+      decoder.advance(base+i);
       c.direct=undefined;
       stats.decode_open+=d-a;stats.draw+=e-d;stats.submit+=performance.now()-e;
     }
     if(c.gl.isContextLost())throw new Error("GPU context lost during export");
-    return {...stats,...decoder.stats()};
-  }finally{decoder.close();if(comp)comp.direct=undefined;}
+    return {...stats,...(last?decoder.stats():{})};
+  }finally{if(last){decoder.close();lane=undefined;}if(comp)comp.direct=undefined;}
 };
-w.__cueFrameEnc = (scene: FrameScene) => frame(scene, true);
 w.__cueEncEnd = async () => {
-  encTv = false;
   try{
     if(!encErr)await enc!.flush();
     if(encErr)throw new Error(encErr);
@@ -592,16 +573,6 @@ w.__cueEncEnd = async () => {
     enc=null;
   }
 };
-w.__cuePassProf = (on: boolean) => { const r = comp!.passProf; comp!.passProf = on ? {} : null; return r; };
 let sink: WebSocket | null = null;
 w.__cueSink = (url: string) => new Promise<void>((res, rej) => { sink = new WebSocket(url); w.__sinkWs = sink; sink.binaryType = "arraybuffer"; sink.onopen = () => res(); sink.onerror = () => rej(new Error("sink connect failed")); });
-/** push the last frame over the binary sink: 8 = RGBA8, 48 = RGB16LE, 64 = RGBA16LE */
-w.__cuePush = (kind: number) => {
-  if (kind === 8) { sink!.send(comp!.readBytes() as Uint8Array<ArrayBuffer>); return; }
-  const px = comp!.read16(kind === 64);
-  if (kind === 64) { sink!.send(px as Uint16Array<ArrayBuffer>); return; }
-  const rgb = new Uint16Array((px.length / 4) * 3);
-  for (let i = 0, j = 0; i < px.length; i += 4) { rgb[j++] = px[i]; rgb[j++] = px[i + 1]; rgb[j++] = px[i + 2]; }
-  sink!.send(rgb);
-};
 w.__cueReady = true;

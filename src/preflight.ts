@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import {fileStamp as stamp} from "./file-identity.js";
 import {createHash} from "node:crypto";
-import {prepareMatte} from "./media/matte.js";
+import {MatteQueue} from "./media/matte.js";
 import {sampleKey} from "./media/coverage.js";
 import {projectFile} from "./store.js";
-import {cameraAt, poseAt} from "./math.js";
+import {cameraAt, poseAt,videoSourceAt} from "./math.js";
 import {viewMatrix} from "./optics.js";
 import {splicePoints} from "./renderer/splice.js";
 import * as M from "./renderer/mat.js";
@@ -162,8 +162,16 @@ export async function indexMedia(root:string,raw:Project,hash=digest(root)){
       if(!stamp(file))continue;
       try{
         if(it.type==="video"&&(c.mode==="person"||c.mode==="object")){
-          const mask=await prepareMatte(root,it,p.stage.fps,file);
-          files.set(mask.matte_src,true);
+          const queue=new MatteQueue();
+          for(const u of [.1,.5,.9]){
+            const ms=c.time_range?(c.time_range[0]+u*(c.time_range[1]-c.time_range[0]))*1000:
+              videoSourceAt(it,it.start_ms+u*(it.end_ms-it.start_ms)).src_ms;
+            queue.request(it,ms);
+          }
+          const masks=await queue.prepare(root,src=>assetPath(root,src));
+          const values=[...masks.values()].map(p=>p.coverage);
+          if(values.every(n=>n<.0001)||values.every(n=>n>.9999))
+            issue("matte_coverage_check",it.id,"degenerate segmentation coverage");
         }else{
           const coverage=await sampleKey(root,file,stamp(file),it);
           if(coverage.every(n=>n<.0001)||coverage.every(n=>n>.9999))issue("matte_coverage_check",it.id,"key is entirely "+(coverage[0]<.5?"empty":"opaque"));
@@ -189,7 +197,7 @@ export async function indexMedia(root:string,raw:Project,hash=digest(root)){
       const origins = new Map<Item,{matrix:M.M4;dynamic:boolean}>();
       const ctx={presets:p.easing_presets};
       const lens=viewMatrix(cameraAt(shot,0,{width,height,fps:p.stage.fps},ctx),width,height);
-      const moving=shot.camera.moves.length>0||shot.camera.cuts.length>0||!!shot.camera.auto||
+      const moving=shot.camera.moves.length>0||shot.camera.cuts.length>0||
         Object.keys(shot.camera.optics??{}).some(k=>k!=="overscan_clamp"&&k!=="log_zoom"&&k!=="camera_motion_blur");
       walkItems(shot.items,(it,parent)=>{
         if (it.type === "video") for (const pc of it.pieces) trim(it.id,it.src,pc.src_in_ms,pc.src_out_ms);

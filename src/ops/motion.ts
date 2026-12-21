@@ -1,10 +1,10 @@
 // cue v0.2 — §3.8 animation, curves, springs, presets · §3.9 camera rig & speed cuts · bind_signal / unbind_signal.
 import { z } from "zod";
-import { fitKeyframes, numLane, laneAt } from "../math.js";
+import { fitKeyframes, numLane } from "../math.js";
 import { itemLane, shotLane } from "../lanes.js";
 import { isColor } from "../color.js";
 import {
-  BindingSchema, CAMERA_CHANNELS, CameraCutSchema, CameraMoveSchema, CameraRestSchema, EasingSchema, FFT_BANDS, MoveSchema, SHAKE_VARIANTS, SIGNAL_SOURCES, SpeedCutSchema, allShots, walkItems,
+  BindingSchema, CAMERA_CHANNELS, CameraCutSchema, CameraMoveSchema, CameraRestSchema, EasingSchema, MoveSchema, SHAKE_VARIANTS, SpeedCutSchema, allShots, walkItems,
   type Binding, type Easing, type Item, type Move, type Shot, type Sound,
 } from "../schema.js";
 import { defOp, findShot, findMove, mustItem, mustSound, idArg, msInt, refName, type OpCtx } from "../ops-core.js";
@@ -330,39 +330,6 @@ defOp({
 defOp({ name: "update_camera_cut", group: "camera", doc: "Change a camera cut (null deletes a channel).", schema: z.strictObject({ cut_id: idArg, at_ms: msInt.optional(), ...Object.fromEntries(Object.entries(camChannelArgs).map(([k, v]) => [k, (v as z.ZodType).nullable()])) as Record<string, z.ZodType>, align: z.string().nullable().optional() }), run(ctx, a) { const { shot, i } = findCut(ctx, a.cut_id as string); const c = { ...shot.camera.cuts[i] } as Record<string, unknown>; for (const [k, v] of Object.entries(a)) { if (k === "cut_id" || v === undefined) continue; if (v === null) delete c[k]; else c[k] = v; } shot.camera.cuts[i] = CameraCutSchema.parse(c); shot.camera.cuts.sort((x, y) => x.at_ms - y.at_ms); ctx.modified.add(shot.id); } });
 defOp({ name: "remove_camera_cut", group: "camera", doc: "Delete a camera cut.", schema: z.strictObject({ cut_id: idArg }), run(ctx, a) { const { shot, i } = findCut(ctx, a.cut_id); shot.camera.cuts.splice(i, 1); ctx.modified.add(shot.id); } });
 
-const AUTO_STYLE = { calm: { hold: 1400, lead: 240 }, balanced: { hold: 900, lead: 160 }, snappy: { hold: 500, lead: 80 } };
-defOp({
-  name: "set_auto_camera", group: "camera", doc: "Auto camera: calm|balanced|snappy framing that pushes in (zoom 1.25–4) on each layer as it appears (or on focus_item_ids / explicit points) and eases between them. null clears.",
-  schema: z.strictObject({ shot_id: idArg, style: z.enum(["calm", "balanced", "snappy"]).nullable(), zoom: z.number().min(1.25).max(4).default(1.6), focus_item_ids: z.array(idArg).optional(), points: z.array(z.strictObject({ t: msInt, zoom: z.number().positive(), x: z.number(), y: z.number() })).max(512).optional() }),
-  run(ctx, a) {
-    const s = findShot(ctx.p, a.shot_id);
-    if (a.style === null) { delete s.camera.auto; ctx.modified.add(s.id); return; }
-    const W = ctx.p.stage.width, H = ctx.p.stage.height;
-    let points = a.points;
-    if (!points) {
-      const st = AUTO_STYLE[a.style];
-      const targets: Item[] = [];
-      if (a.focus_item_ids) for (const id of a.focus_item_ids) targets.push(mustItem(ctx.p, id).item);
-      else for (const it of s.items) if (!(it.type === "video" && (it.w ?? 0) >= W * 0.9) && it.type !== "adjustment" && !it.hidden) targets.push(it);
-      targets.sort((p, q) => p.start_ms - q.start_ms);
-      points = [{ t: 0, zoom: 1, x: 0, y: 0 }];
-      let last = 0;
-      for (const it of targets) {
-        const t = Math.max(0, it.start_ms - st.lead);
-        if (t - last < st.hold && points.length > 1) continue;
-        const cx = numLane(it, "x", it.start_ms + 300) + (it.w ?? 0) / 2 - W / 2, cy = numLane(it, "y", it.start_ms + 300) + (it.h ?? 0) / 2 - H / 2;
-        const fit = Math.min(a.zoom, Math.max(1, Math.min(W / Math.max(1, (it.w ?? W) * 1.4), H / Math.max(1, (it.h ?? H) * 1.4))));
-        points.push({ t, zoom: Number(fit.toFixed(3)), x: Math.round(cx * (1 - 1 / fit)), y: Math.round(cy * (1 - 1 / fit)) });
-        last = t;
-      }
-      if (points.length === 1) points.push({ t: Math.round(s.duration_ms * 0.5), zoom: Math.min(a.zoom, 1.25), x: 0, y: 0 });
-    }
-    s.camera.auto = { style: a.style, zoom: a.zoom, points: points.slice(0, 512) };
-    ctx.info.points = s.camera.auto.points.length;
-    ctx.modified.add(s.id);
-  },
-});
-
 defOp({
   name: "add_speed_cut", group: "camera", doc: "Speed ramp at the shot's in or out: duration_ms 200–2000, ratio 1.5–5, curve expo|snap, mode ramp (time remap) | whoosh (ramp + zoom-blur streak).",
   schema: z.strictObject({ ref: refName, shot_id: idArg, side: z.enum(["in", "out"]), duration_ms: z.number().int().min(200).max(2000), ratio: z.number().min(1.5).max(5), curve: z.enum(["expo", "snap"]).optional(), mode: z.enum(["ramp", "whoosh"]).optional() }),
@@ -382,31 +349,22 @@ defOp({ name: "remove_speed_cut", group: "camera", doc: "Delete a speed cut.", s
 // ───────────── signal bus ─────────────
 
 defOp({
-  name: "bind_signal", group: "signals", doc: "Route a signal onto any numeric lane of a layer (75+ lanes, fx:*, shadow_*, fill*) or a shot (camera:*, bg:*, fx:*, time_scale): source audio_fft (band sub|bass|mid|high) | rms | beat_onsets | speech_envelope (from sound_id or the mix) | layer_prop (source_item_id + source_prop); gain, offset, clamp [min,max], smooth_ms, attack_ms, release_ms, mode add|multiply|replace.",
-  schema: z.strictObject({ ref: refName, id: z.string().optional(), item_id: z.string().optional(), shot_id: z.string().optional(), prop: z.string().min(1), source: z.enum(SIGNAL_SOURCES), band: z.enum(FFT_BANDS).optional(), sound_id: z.string().optional(), source_item_id: z.string().optional(), source_prop: z.string().optional(), gain: z.number().optional(), offset: z.number().optional(), clamp: z.tuple([z.number(), z.number()]).optional(), smooth_ms: z.number().nonnegative().optional(), attack_ms: z.number().nonnegative().optional(), release_ms: z.number().nonnegative().optional(), mode: z.enum(["add", "multiply", "replace"]).optional() }),
+  name:"bind_signal", group:"signals", doc:"Drive a numeric layer or shot property from another layer property in this shot.",
+  schema: z.strictObject({...BindingSchema.shape, ref:refName, id:z.string().optional(), item_id:z.string().optional(), shot_id:z.string().optional()}),
   run(ctx, a) {
     if (!!a.item_id === !!a.shot_id) throw new Error("give exactly one of item_id or shot_id");
     const { ref, item_id, shot_id, ...rest } = a; void ref;
     const b = BindingSchema.parse(strip({ ...rest, id: a.id ?? ctx.fresh("bind") })) as Binding;
-    if (b.sound_id) {
-      const ok = ctx.p.sounds.some((s) => s.id === b.sound_id) || (() => { let f = false; for (const { shot } of allShots(ctx.p)) walkItems(shot.items, (it) => { if (it.id === b.sound_id && it.type === "video") f = true; }); return f; })();
-      if (!ok) throw new Error(`sound "${b.sound_id}" not found (a sound id or a video layer id)`);
-    }
-    if (item_id) {
-      const l = mustItem(ctx.p, item_id);
-      const lane = itemLane(l.item, b.prop);
-      if (lane.kind !== "number") throw new Error(`lane "${b.prop}" is a color; signals drive numeric lanes`);
-      if (b.source === "layer_prop") { const src = mustItem(ctx.p, b.source_item_id!); if (src.shot !== l.shot) throw new Error("layer_prop source must be in the same shot"); if (src.item.id === l.item.id && b.source_prop === b.prop) throw new Error("a lane cannot drive itself"); laneAt(src.item, b.source_prop!, src.item.start_ms); }
-      l.item.bindings = [...(l.item.bindings ?? []), b];
-      ctx.modified.add(l.shot.id);
-    } else {
-      const s = findShot(ctx.p, shot_id!);
-      const lane = shotLane(s, b.prop);
-      if (lane.kind !== "number") throw new Error(`lane "${b.prop}" is not numeric`);
-      if (b.source === "layer_prop") { const src = mustItem(ctx.p, b.source_item_id!); if (src.shot !== s) throw new Error("layer_prop source must be in the same shot"); }
-      s.bindings = [...(s.bindings ?? []), b];
-      ctx.modified.add(s.id);
-    }
+    const dst=item_id?mustItem(ctx.p,item_id):undefined;
+    const shot=dst?.shot??findShot(ctx.p,shot_id!);
+    const src=mustItem(ctx.p,b.source_item_id!);
+    if(src.shot!==shot)throw Error("a bound layer must be in the same shot");
+    const lane=dst?itemLane(dst.item,b.prop):shotLane(shot,b.prop);
+    if(lane.kind!=="number"||itemLane(src.item,b.source_prop!).kind!=="number")
+      throw Error("property bindings require numeric lanes");
+    const owner=dst?.item??shot;
+    owner.bindings=[...(owner.bindings??[]),b];
+    ctx.modified.add(shot.id);
     return b.id;
   },
 });

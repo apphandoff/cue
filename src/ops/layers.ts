@@ -615,8 +615,8 @@ defOp({
 });
 
 defOp({
-  name: "set_layer_effects", group: "layer_fx", doc: "Per-layer FX: shadows[≤16], glow, bloom, backdrop_blur, layer_blur, liquid_glass, warp(bulge|wave|bend|curl), fabric(silk|cotton|canvas; pin center|top|left), screen(lcd|oled|crt|led), agent_glow, color_grade, filters, backdrop_filters, spectrum (live FFT), trails(motion|exposure|streaks). null removes a key.",
-  schema: z.strictObject({ item_id: idArg, shadows: z.array(obj).max(16).nullable().optional(), glow: obj.nullable().optional(), bloom: obj.nullable().optional(), backdrop_blur: z.number().nullable().optional(), layer_blur: z.number().nullable().optional(), liquid_glass: obj.nullable().optional(), warp: obj.nullable().optional(), fabric: obj.nullable().optional(), screen: obj.nullable().optional(), agent_glow: obj.nullable().optional(), color_grade: obj.nullable().optional(), filters: obj.nullable().optional(), backdrop_filters: obj.nullable().optional(), spectrum: obj.nullable().optional(), trails: obj.nullable().optional() }),
+  name: "set_layer_effects", group: "layer_fx", doc: "Per-layer FX: shadows[≤16], glow, bloom, backdrop_blur, layer_blur, liquid_glass, warp(bulge|wave|bend|curl), fabric(silk|cotton|canvas; pin center|top|left), screen(lcd|oled|crt|led), agent_glow, color_grade, filters, backdrop_filters, trails(motion|exposure|streaks). null removes a key.",
+  schema: z.strictObject({ item_id: idArg, shadows: z.array(obj).max(16).nullable().optional(), glow: obj.nullable().optional(), bloom: obj.nullable().optional(), backdrop_blur: z.number().nullable().optional(), layer_blur: z.number().nullable().optional(), liquid_glass: obj.nullable().optional(), warp: obj.nullable().optional(), fabric: obj.nullable().optional(), screen: obj.nullable().optional(), agent_glow: obj.nullable().optional(), color_grade: obj.nullable().optional(), filters: obj.nullable().optional(), backdrop_filters: obj.nullable().optional(), trails: obj.nullable().optional() }),
   run(ctx, a) {
     const l = mustItem(ctx.p, a.item_id);
     const fx: Record<string, unknown> = { ...(l.item.layer_fx ?? {}) };

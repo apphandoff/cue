@@ -1,35 +1,26 @@
-// Public authoring helpers shared by both tiers. They emit ordinary JSON edits.
-// The score is source media. Nothing here paints or encodes a picture.
 import fs from "node:fs";
+import {Desk,reel as roll} from "./flagships/session.js";
+import {REPO} from "./proof-project.js";
+export const desk=new Desk();
 import path from "node:path";
 import assert from "node:assert/strict";
-import {callTool} from "../src/tools.js";
-import {REPO,CAFE,PODCAST,STUDIO,TALK} from "./proof-project.js";
 import {type Score,record} from "./proof-v03-score.js";
 
 export const out=path.join(REPO,"out");
 export const shorts=path.join(out,"v0.3-proofs");
 export const roots=path.join(out,"v0.3-projects");
-export const movies=[4,5,7,8,10,11,12,15,19];
-export function roll(i:number){
-  if(i>19)return [PODCAST,STUDIO,TALK,CAFE][i-20];
-  return `assets/test-onto/practice-clip-${String(i).padStart(2,"0")}.${movies.includes(i)?"mov":"mp4"}`;
-}
 export type Fields=Record<string,unknown>;
 export type Op=Fields&{op:string};
-export const frame=(i:number)=>Math.round(1000*i/30);
-export const shutter={cut_aware_shutter:true,shutter_angle:153,adaptive_samples:true};
 export const grade={look_preset:"teal_warm_skin",look_strength:.51,skin_protect:.87,contrast:1.05,vignette:{intensity:.18}};
 export const paper={type:"paper_dot_grid",color:"$surface",dot_spacing_px:29,dot_size_px:1.55,dot_opacity:.16};
 export const dark={type:"dark_ruled",color:"$bg",line_spacing_px:48,line_opacity:.072};
-export const print={look_preset:"silver_gelatin",look_strength:.91,skin_protect:.38,saturation:.04};
 export const themes={
   rush:{accent:"#e2fc39",bg:"#11171b",ink:"#fbf5e8",surface:"#deddd6",glow:"#fc582b",font_body:"Space Grotesk",grain_intensity:.048},
   ink:{accent:"#7544bd",bg:"#221d2c",ink:"#241d29",surface:"#f6efda",glow:"#d7b3ff",font_body:"Inter",grain_intensity:.051},
   post:{accent:"#ef4c2c",bg:"#143c41",ink:"#f8e9c9",surface:"#efe1bf",glow:"#fabb47",font_body:"Space Grotesk",grain_intensity:.068},
 };
 export type Theme=keyof typeof themes;
-export const cue=async<T=unknown>(project:string,name:string,args:Fields={})=>callTool(name,{project,...args}) as Promise<T>;
+export const cue=async<T=unknown>(project:string,name:string,args:Fields={})=>desk.call(name,{project,...args}) as Promise<T>;
 export function asset(project:string,index:number){
   // Use one source path across all edits, including both Space bindings.
   // Keeping the reference relative also lets the library move with the repo.
@@ -103,11 +94,7 @@ export class Film {
     this.add("in_out_animations",{item_id,move,...opts});
     return item_id;
   }
-  mask(item_id:string,shape:string,geometry_dials:Fields={},opts:Fields={}){
-    this.add("masks_and_reveals",{item_id,shape,geometry_dials,feather_px:1.18,...opts});
-  }
   color(item_id:string,options:Fields){this.add("color_grade_and_looks",{item_id,...options});}
-  fx(item_id:string,...effects:Fields[]){this.add("effects_and_surfaces",{item_id,effects});}
   splice(type:string,opts:Fields={}){
     this.add("transitions",{to_shot_id:this.shot,type,...opts});
   }
@@ -116,11 +103,6 @@ export class Film {
     this.add("audio_and_sfx",{action:"sfx_place",sfx,volume_db,peak_align_ms:this.start+local,
       variation_seed:this.ops.length+7,...extra});
   }
-  voice(index:number,start_ms:number,from:number,to:number,volume_db=0){
-    this.add("audio_and_sfx",{action:"add_track",src:this.src(index),category:"dialogue",
-      start_ms,trim:[from,to],volume_db,fade_in_out:{in_ms:8,out_ms:15,curve:"linear"}});
-  }
-  pin(item_id:string){this.add("update_asset",{item_id,pinned:true});return item_id;}
   score(drop?:[number,number][],db:number|Fields[]=-3,score:Score=this.theme){
     const src="assets/"+score+".wav";
     record(path.join(this.project,src),score,this.length);
@@ -131,7 +113,7 @@ export class Film {
   }
   async build(){
     const root=this.project;
-    await callTool("project_init",{path:root,resolution:[this.w,this.h],fps:30,overwrite:true});
+    await desk.call("project_init",{path:root,resolution:[this.w,this.h],fps:30,overwrite:true});
     console.log(this.name,"building",this.length,"ms",this.ops.length,"edits",[...this.sources]);
     let offset=0;
     try{
@@ -160,18 +142,18 @@ export type Master={
  chunk_render_cache:{rendered_frames:number;hits:number;misses:number;audio_hit:boolean};
  verify:{ok:boolean;loudness:{lufs:number;true_peak_db:number};integrity:{ok:boolean}};
 };
-export async function deliver(f:Film,no?:number){
-  const {project,name}=f,dir=no?out:shorts;
+export async function deliver(f:Film){
+  const {project,name}=f,dir=shorts;
   fs.mkdirSync(dir,{recursive:true});
-  const stem=path.join(dir,no?"v0.3-showcase-"+no:name);
-  const output_path=stem+(no?"-"+name:"")+".mp4";
+  const stem=path.join(dir,name);
+  const output_path=stem+".mp4";
   const preflight=await cue<{ok:boolean;elapsed_ms:number}>(project,"preflight");
   console.log(name,"preflight",preflight);
   assert.ok(preflight.ok&&preflight.elapsed_ms<50,JSON.stringify(preflight));
   const args={output_path,quality:"final",codec:"h264",hardware_accel:true,workers:2,crf:21,audio_bitrate:"256k"};
   const master=await cue<Master>(project,"export_video",{...args,refresh_cache:process.argv.includes("--refresh")});
   const {render_fps,render_seconds,chunk_render_cache:cache,verify,frames}=master;
-  const integrity=await cue<{ok:boolean}>(project,"color_tag_and_pts_check",{file:output_path});
+  const integrity=verify.integrity;
   const audio=verify.loudness;
   console.log(name,{render_fps,render_seconds,devices:master.render_devices,hits:cache.hits,rendered:cache.rendered_frames,frames,integrity:integrity.ok,audio});
   assert.ok(verify.ok&&integrity.ok&&audio&&Math.abs(audio.lufs+14)<=1&&audio.true_peak_db<=-1);
@@ -186,8 +168,7 @@ export async function deliver(f:Film,no?:number){
   results.set(name,master);
   const data={preflight,master,integrity};
   fs.writeFileSync(path.join(project,"verification.json"),JSON.stringify(data,null,2));
-  const film={video_path:output_path,output_path:stem+"-filmstrip.png",tile_width:no?(f.w>f.h?376:278):(f.w>f.h?358:248),count:no?36:12};
+  const film={video_path:output_path,output_path:stem+"-filmstrip.png",tile_width:f.w>f.h?358:248,count:12};
   await cue(project,"render_filmstrip",film);
-  if(no)await cue(project,"render_cut_joins",{video_path:output_path,output_path:stem+"-cut-joins.png",tile_width:f.w>f.h?312:196});
   return master;
 }

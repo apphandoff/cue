@@ -71,6 +71,3 @@ export function mul3(a: number[], b: number[]): number[] {
   for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) for (let k = 0; k < 3; k++) o[r * 3 + c] += a[r * 3 + k] * b[k * 3 + c];
   return o;
 }
-export function cssMatrix(m: M4): string {
-  return `matrix3d(${Array.from(m, (v) => +v.toFixed(6)).join(",")})`;
-}

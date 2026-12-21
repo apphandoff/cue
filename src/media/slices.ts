@@ -37,7 +37,7 @@ export async function exportSlices(root:string,p:Project,a:z.infer<typeof sliceI
   const file=path.join(ensureDir(cueDir(root,"cache","panorama")),`${process.pid}-${Date.now()}.mp4`);
   try {
     const master=await exportVideo(root,p,{output_path:file,quality:"final",codec:"h264",crf:8});
-    const flags=[...tag709,...vui709("h264"),"-movflags","+faststart+write_colr"];
+    const flags=[...tag709,"-bsf:v",vui709("h264"),"-movflags","+faststart+write_colr"];
     await run("ffmpeg",["-v","error","-y","-i",file,...panels.flatMap(panel=>[
       "-map","0:v:0","-map","0:a?","-vf",`crop=${width}:${height}:${panel.x}:0,${set709}`,
       "-c:v","libx264","-bf","0","-preset","veryfast","-crf",String(a.crf??16),"-threads","2",

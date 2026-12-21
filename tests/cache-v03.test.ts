@@ -1,10 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import http from "node:http";
-import zlib from "node:zlib";
-import {afterEach,beforeEach,expect,it,vi} from "vitest";
+import {afterEach,beforeEach,expect,it} from "vitest";
 import {fileStamp} from "../src/file-identity.js";
-import {prepareRanges,sourceRange} from "../src/media/range-stream.js";
 import {fileKey} from "../src/media/frames.js";
 import {Fingerprints} from "../src/media/chunks.js";
 import {probe,run} from "../src/media/ffprobe.js";
@@ -69,53 +66,18 @@ it("re-probes equal-length media replaced with the original modification time",a
   expect(await callTool("preflight",{project:root})).toMatchObject({ok:true,reused:false});
 },30000);
 
-it.runIf(typeof zlib.createZstdCompress==="function")("prepares only unique bounded software ranges and skips valid entries",async()=>{
-  const args=["-v","error","-f","lavfi","-i","testsrc=size=32x32:rate=2:d=2","-f","rawvideo","-"];
-  const first=sourceRange(root,"one",args,32*32*3*4);
-  const oversized=sourceRange(root,"oversized",args,1024**3);
-  const input=[first,oversized,first];
-  expect(await prepareRanges(input)).toMatchObject({decoded:1,cached:0,streamed:1});
-  const bytes=zlib.zstdDecompressSync(fs.readFileSync(first.cache!));
-  expect(bytes.length).toBe(first.bytes);
-  expect(fs.existsSync(oversized.cache!)).toBe(false);
-  expect(await prepareRanges(input)).toMatchObject({decoded:0,cached:1,streamed:1});
-  fs.truncateSync(first.cache!,4);
-  expect(await prepareRanges(input)).toMatchObject({decoded:1,cached:0,streamed:1});
-  expect(zlib.zstdDecompressSync(fs.readFileSync(first.cache!)).equals(bytes)).toBe(true);
-},30000);
-
-it.runIf(typeof zlib.createZstdCompress==="function")("streams exact decoded bytes, reuses both transfer modes and repairs a damaged range",async()=>{
+it("streams exact FFmpeg samples with backpressure and rejects a truncated source", async()=>{
   const files=new FileServer();
   const args=["-v","error","-f","lavfi","-i","testsrc=size=32x32:rate=2:d=2","-f","rawvideo","-"];
-  const job=sourceRange(root,"test",args,32*32*3*4);
-  const cache=job.cache!,stamp=cache+".stamp";
+  const {stdout}=await run("ffmpeg",args);
   await files.start();
-  const url=files.mediaStream(job);
-  const read=(compressed:boolean)=>new Promise<Buffer>((resolve,reject)=>{
-    http.get(url,{headers:{"accept-encoding":compressed?"zstd":"identity"}},res=>{
-      const buffers:Buffer[]=[];
-      res.on("data",buf=>buffers.push(buf));
-      res.on("end",()=>{
-        const body=Buffer.concat(buffers);
-        try { resolve(res.headers["content-encoding"]==="zstd"?zlib.zstdDecompressSync(body):body); }
-        catch (e){ reject(e); }
-      });
-      res.on("error",reject);
-    }).on("error",reject);
-  });
-  const ready=()=>vi.waitFor(()=>expect(fs.readFileSync(stamp,"utf8")).toBe(fileStamp(cache)),{timeout:8000});
   try{
-    const first=await read(false);
-    expect(first.length).toBe(job.bytes);
-    await ready();
-    const initial=fileStamp(cache);
-    expect(zlib.zstdDecompressSync(fs.readFileSync(cache)).equals(first)).toBe(true);
-    const both=await Promise.all([read(true),read(false)]);
-    for(const buf of both)expect(buf.equals(first)).toBe(true);
-    expect(fileStamp(cache)).toBe(initial);
-    fs.writeFileSync(cache,Buffer.alloc(fs.statSync(cache).size));
-    expect((await read(true)).equals(first)).toBe(true);
-    await ready();
-    expect(zlib.zstdDecompressSync(fs.readFileSync(cache)).equals(first)).toBe(true);
-  }finally{files.release(url);await files.stop();}
+    const url=files.mediaStream({args,bytes:stdout.length});
+    const [a,b]=await Promise.all([fetch(url),fetch(url)]);
+    for(const r of [a,b])expect(Buffer.from(await r.arrayBuffer()).equals(stdout)).toBe(true);
+    files.release(url);
+    expect((await fetch(url)).status).toBe(404);
+    const short=files.mediaStream({args,bytes:stdout.length+1});
+    await expect(fetch(short).then(r=>r.arrayBuffer())).rejects.toThrow();
+  }finally{await files.stop();}
 },30000);

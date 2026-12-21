@@ -1,14 +1,9 @@
-// cue v0.2 — the real Oracle: everything ops need from the outside world (ASR/pauses, ffprobe, peaks, planar tracking,
-// live GLSL compilation, blueprints, Iconify icons, the local SFX library, comp pre-rendering).
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { createRequire } from "node:module";
 import type { Oracle } from "./ops.js";
 import type { Project } from "./schema.js";
-import { assetPath, cueDir, ensureDir } from "./store.js";
+import { assetPath } from "./store.js";
 import { probe, run } from "./media/ffprobe.js";
-import { hear } from "./media/hear.js";
 import { peakOf } from "./media/audio.js";
 import { searchSounds } from "./media/sfx.js";
 import { validateCustomGlsl } from "./renderer/glsl.js";
@@ -132,24 +127,6 @@ export async function trackRegion(file: string, region: { x: number; y: number; 
   });
 }
 
-// ───────────── blueprints ─────────────
-
-export function blueprintDirs(root: string): string[] { return [path.join(root, "blueprints"), path.join(os.homedir(), ".cue", "blueprints")]; }
-export function readBlueprintFile(root: string, slug: string): unknown {
-  if (!/^[a-z0-9][a-z0-9-_]*$/.test(slug)) throw new Error(`invalid blueprint slug "${slug}"`);
-  for (const d of blueprintDirs(root)) {
-    const f = path.join(d, `${slug}.json`);
-    if (fs.existsSync(f)) return JSON.parse(fs.readFileSync(f, "utf8"));
-  }
-  const have = listBlueprintSlugs(root);
-  throw new Error(`blueprint "${slug}" not found in ${blueprintDirs(root).join(" or ")}${have.length ? ` (have: ${have.join(", ")})` : ""}`);
-}
-export function listBlueprintSlugs(root: string): string[] {
-  const s = new Set<string>();
-  for (const d of blueprintDirs(root)) if (fs.existsSync(d)) for (const f of fs.readdirSync(d)) if (f.endsWith(".json")) s.add(f.slice(0, -5));
-  return [...s].sort();
-}
-
 // ───────────── the oracle ─────────────
 
 export function makeOracle(root: string, opts: { renderComp?: (project: Project, compId: string) => Promise<string> } = {}): Oracle {
@@ -159,10 +136,6 @@ export function makeOracle(root: string, opts: { renderComp?: (project: Project,
     return f;
   };
   return {
-    async hear(src, o) {
-      const h = await hear(root, file(src), { noise_db: o?.noise_db, min_silence_ms: o?.min_silence_ms });
-      return { words: h.words, pauses: h.pauses, voiced: h.voiced, beats_ms: h.beats_ms, duration_ms: h.duration_ms, asr: h.asr };
-    },
     async probe(src) {
       const i = await probe(file(src));
       return { duration_ms: i.duration_ms, width: i.width, height: i.height, has_audio: i.has_audio, kind: i.kind };
@@ -170,7 +143,6 @@ export function makeOracle(root: string, opts: { renderComp?: (project: Project,
     peak: (src, a, b) => peakOf(file(src), a, b),
     track: (src, region, times, size) => trackRegion(file(src), region, times, size),
     validateGlsl: (glsl, controls, maps) => validateCustomGlsl({ glsl, controls: controls as never, maps }),
-    async readBlueprint(slug) { return readBlueprintFile(root, slug); },
     async icon(name) { return iconData(name); },
     async searchIcons(q, sets, limit) { return searchIcons(q, sets, limit); },
     searchSounds: (q, c, l) => searchSounds(root, q, c, l),
@@ -180,5 +152,3 @@ export function makeOracle(root: string, opts: { renderComp?: (project: Project,
     },
   };
 }
-
-export function rendersDir(root: string): string { return ensureDir(cueDir(root, "renders")); }

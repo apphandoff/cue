@@ -13,7 +13,7 @@ const sha=(x:unknown)=>createHash("sha256").update(JSON.stringify(x)).digest("he
 function revision(){
   const base=new URL("../renderer/",import.meta.url),hash=createHash("sha256");
   for(const file of [...fs.readdirSync(base).filter(f=>/\.(ts|js)$/.test(f)).sort(),
-    "../math.js","../media/matte.js","../media/graph.js","../media/decode.js","../media/export.js","../optics.js"]){
+    "../math.js","../media/matte.js","../media/trimap.js","../media/graph.js","../media/decode.js","../media/export.js","../media/integrity.js","../optics.js"]){
     const ts=new URL(file.replace(/\.js$/,".ts"),base);
     hash.update(fs.readFileSync(fs.existsSync(ts)?ts:new URL(file,base)));
   }
@@ -37,15 +37,13 @@ function assets(node:unknown,files:Set<string>){
 export function compileGraph(root:string,p:Project,h:Fingerprints,start:number,end:number,alpha:boolean){
   const files=new Set<string>();
   assets([p.stage,p.shots,p.components,p.comps,p.brand],files);
-  const signals=JSON.stringify([p.shots,p.comps]).match(/"(?:bindings|spectrum)":/)?p.sounds:undefined;
-  if(signals)assets(signals,files);
   const hashFile=(src:string)=>/^https?:/.test(src)?randomUUID():h.of(assetPath(root,src));
   const paths=[...files].sort().map(f=>[f,hashFile(f)] as [string,string]);
   const ids=new Map(paths);
   const sources=paths.filter(([f])=>!/^https?:/.test(f)).map(([f,k])=>[k,assetPath(root,f)] as [string,string]);
   const fonts=bundledFontFaceCss(f=>h.of(f));
   const shared=[shaderRevision,p.stage,p.easing_presets,p.brand,p.custom_effects,p.components,p.comps,fonts,alpha];
-  const signature=sha([shared,paths,p.shots,p.world,p.splices,signals,start,end]);
+  const signature=sha([shared,paths,p.shots,p.world,p.splices,start,end]);
   const dir=ensureDir(cueDir(root,"cache","graphs"));
   const file=path.join(dir,signature+".json");
   if(fs.existsSync(file)){
@@ -59,7 +57,7 @@ export function compileGraph(root:string,p:Project,h:Fingerprints,start:number,e
   const w=p.world;
   const top=new Map(p.shots.flatMap(s=>s.items.map(it=>[it.id,it] as const)));
   const common=new Set<string>();
-  assets([p.stage,p.components,p.comps,p.brand,signals],common);
+  assets([p.stage,p.components,p.comps,p.brand],common);
   for(let a=start,b;a<end;a=b){
     b=Math.min(end,(1+Math.floor(a/period))*period);
     let pre=0;
@@ -101,18 +99,19 @@ export function compileGraph(root:string,p:Project,h:Fingerprints,start:number,e
     if(groups.size)for(const it of top.values())walkItems([it],t=>{
       if(t.type==="text"&&groups.has(String(t.design?.shared_word_lock)))peers.push(t);
     });
+    if(w?.aim)keep(w.aim.item_id);
     const tracks=w?.tracks.filter(t=>roots.has(t.item_id));
     const stacks=w?.stacks.filter(s=>s.items.some(id=>roots.has(id)));
     const causes=w?.causes.filter(c=>active(c.impact_ms-c.lead_ms,c.impact_ms+c.settle_ms+c.tail_ms)||
       tracks?.some(t=>t.birth?.cause===c.id||t.release?.cause===c.id)||stacks?.some(s=>s.cause===c.id));
     const quiet=w?.quiet.filter(q=>active(q.start_ms,q.end_ms)||causes?.some(c=>c.impact_ms>=q.start_ms&&c.impact_ms<q.end_ms));
-    const world=w&&{tracks,stacks,causes,quiet,camera:w.camera,room:w.room};
+    const world=w&&{aim:w.aim,tracks,stacks,causes,quiet,camera:w.camera,room:w.room};
     const layers=[...roots].map(([id,item])=>[clock.roots.get(id)!.offset,item]);
     const data=[views,layers,peers,world,joins.map(j=>[j.spec,j.edge,j.cut])];
     const used=new Set(common);
     assets(data,used);
     const dependencies=[...used].sort().map(s=>ids.get(s)??hashFile(s));
-    const state=sha([shared,signals,a,b,pre,data,dependencies]);
+    const state=sha([shared,a,b,pre,data,dependencies]);
     windows.push({state,start:a,count:b-a,pre,items:[...roots.keys()]});
   }
   const tmp=file+"."+randomUUID();

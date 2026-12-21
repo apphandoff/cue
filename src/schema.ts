@@ -52,8 +52,6 @@ export const COMP_PRESETS: Record<string, [number, number]> = {
 export const CAMERA_CHANNELS = ["x", "y", "zoom", "dolly", "roll_deg", "orbit_x_deg", "orbit_y_deg", "pan_deg", "tilt_deg", "shake", "fov_deg"] as const;
 export type CameraChannel = (typeof CAMERA_CHANNELS)[number];
 
-export const SIGNAL_SOURCES = ["audio_fft", "rms", "beat_onsets", "speech_envelope", "layer_prop"] as const;
-export const FFT_BANDS = ["sub", "bass", "mid", "high"] as const;
 
 // ───────────────────────────── primitives ─────────────────────────────
 
@@ -137,20 +135,14 @@ export type Move = z.infer<typeof MoveSchema>;
 export const BindingSchema = z.strictObject({
   id,
   prop: z.string().min(1),
-  source: z.enum(SIGNAL_SOURCES),
-  band: z.enum(FFT_BANDS).optional(),
-  sound_id: z.string().optional(),
+  source: z.literal("layer_prop"),
   source_item_id: z.string().optional(),
   source_prop: z.string().optional(),
   gain: z.number().default(1),
   offset: z.number().default(0),
   clamp: z.tuple([z.number(), z.number()]).optional(),
-  smooth_ms: z.number().nonnegative().default(0),
-  attack_ms: z.number().nonnegative().default(0),
-  release_ms: z.number().nonnegative().default(0),
   mode: z.enum(["add", "multiply", "replace"]).default("add"),
 }).superRefine((b, ctx) => {
-  if (b.source === "audio_fft" && !b.band) ctx.addIssue({ code: "custom", message: `binding "${b.id}": audio_fft needs band (sub|bass|mid|high)` });
   if (b.source === "layer_prop" && (!b.source_item_id || !b.source_prop)) ctx.addIssue({ code: "custom", message: `binding "${b.id}": layer_prop needs source_item_id and source_prop` });
   if (b.clamp && b.clamp[0] > b.clamp[1]) ctx.addIssue({ code: "custom", message: `binding "${b.id}": clamp min > max` });
 });
@@ -275,7 +267,6 @@ export const LayerFxSchema = z.strictObject({
     brightness: z.number().optional(), contrast: z.number().optional(), saturation: z.number().optional(), hue_deg: z.number().optional(),
     grayscale: z.number().min(0).max(1).optional(), sepia: z.number().min(0).max(1).optional(), invert: z.number().min(0).max(1).optional(), blur: z.number().min(0).optional(),
   }).optional(),
-  spectrum: z.strictObject({ bars: z.number().int().min(4).max(256), color: color.optional(), color2: color.optional(), gain: z.number().min(0).max(8).optional(), style: z.enum(["bars", "wave", "radial"]).optional(), sound_id: z.string().optional(), smoothing: z.number().min(0).max(1).optional() }).optional(),
   trails: z.strictObject({ mode: z.enum(["motion", "exposure", "streaks"]), length_ms: z.number().min(10).max(2000), samples: z.number().int().min(2).max(32).optional(), decay: z.number().min(0).max(1).optional() }).optional(),
 });
 export type LayerFx = z.infer<typeof LayerFxSchema>;
@@ -712,10 +703,6 @@ export const CameraSchema = z.strictObject({
   rest: CameraRestSchema.default({}),
   moves: z.array(CameraMoveSchema).default([]),
   cuts: z.array(CameraCutSchema).default([]),
-  auto: z.strictObject({
-    style: z.enum(["calm", "balanced", "snappy"]), zoom: z.number().min(1.25).max(4),
-    points: z.array(z.strictObject({ t: ms, zoom: pos, x: z.number(), y: z.number() })).max(512),
-  }).optional(),
 });
 export type Camera = z.infer<typeof CameraSchema>;
 

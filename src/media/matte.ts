@@ -1,4 +1,4 @@
-// A matte is an ordinary, silent luma asset. Neither the project schema nor the compositor needs to know how it was made.
+// One native-sample solver for the compositor and explicit lossless coverage export.
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -6,13 +6,15 @@ import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import sharp from "sharp";
-import { pieceLayout } from "../math.js";
+import { inflateSync } from "node:zlib";
+import { mediaClock } from "../renderer/isolate.js";
+import { videoSourceMs } from "../math.js";
 import type { VideoItem } from "../schema.js";
 import { cueDir, ensureDir } from "../store.js";
-import { probe, run, type MediaInfo } from "./ffprobe.js";
+import { probe, run } from "./ffprobe.js";
 import {contentHash} from "./frames.js";
-import {fileStamp} from "../file-identity.js";
-import {sampleClock} from "./sampling.js";
+import {recover,stabilize,type Guide} from "./trimap.js";
+import {sampleClock,sampleSelection} from "./sampling.js";
 
 export interface MatteBackend {
   /** Stable model + preprocessing revision, part of the cache identity. */
@@ -204,24 +206,6 @@ export class LocalObject implements MatteBackend {
   }
 }
 
-const prepared=new Map<string,{stamp:string;result:MatteResult}>();
-export async function prepareMatte(root:string,item:VideoItem,fps:number,file:string) {
-  const c=item.cutout!;
-  const [start_ms,end_ms]=c.time_range?.map(t=>Math.round(t*1000))??[];
-  const backend=c.mode==="object"?new LocalObject(c.object_box):new LocalPortrait();
-  const opts={fps,start_ms,end_ms,temporal_smooth:c.temporal_smooth,erode_px:0,feather_px:0};
-  const key=JSON.stringify([root,file,fileStamp(file),opts,backend.id,item.pieces,item.end_ms-item.start_ms]);
-  const prev=prepared.get(key);
-  if(prev){
-    const stamp=fileStamp(path.join(root,prev.result.matte_src));
-    if(stamp&&prev.stamp===stamp)return {...prev.result,cached:true};
-  }
-  const result=await extractMatte(root,file,opts,item,backend);
-  if(prepared.size>=128)prepared.delete(prepared.keys().next().value!);
-  prepared.set(key,{stamp:fileStamp(path.join(root,result.matte_src)),result});
-  return result;
-}
-
 export interface MatteOptions {
   start_ms?: number;
   end_ms?: number;
@@ -244,17 +228,16 @@ export interface MatteResult {
 
 /** Separable grayscale morphology and Gaussian filtering. Distances are in source pixels. */
 export class MatteFilter {
-  private history?: Float32Array;
   private readonly tmp: Float32Array;
   private readonly smoothed: Float32Array;
   private readonly weights: number[];
   private readonly radius: number;
 
-  constructor(private w: number, private h: number, scale: number, private opts: Pick<MatteOptions, "erode_px" | "feather_px" | "temporal_smooth">) {
+  constructor(private w: number, private h: number, opts: Pick<MatteOptions, "erode_px" | "feather_px">) {
     this.tmp = new Float32Array(w * h);
     this.smoothed = new Float32Array(w * h);
-    this.radius = opts.erode_px * scale;
-    const sigma = opts.feather_px * scale;
+    this.radius = opts.erode_px;
+    const sigma = opts.feather_px;
     const weights = [1];
     for (let i = 1; i <= Math.ceil(3 * sigma); i++) weights.push(Math.exp(-0.5 * (i / sigma) ** 2));
     // A point-sampled subpixel Gaussian collapses to a delta. Preserve its variance instead.
@@ -282,69 +265,16 @@ export class MatteFilter {
   apply(mask: Float32Array): Buffer {
     if (mask.length !== this.w * this.h) throw new Error("matte backend returned an incorrectly sized mask");
     const buf = this.smoothed;
-    for (let i = 0; i < mask.length; i++) {
-      const now = Math.min(1, Math.max(0, mask[i]));
-      const diff = this.history ? this.history[i] - now : 0;
-      // EMA on small changes, reject stale coverage on disocclusion or fast hand motion.
-      const edge = Math.min(1, 8 * now, 8 * (1 - now));
-      const retain = this.opts.temporal_smooth * edge * Math.max(0, Math.min(1, (0.6 - Math.abs(diff)) * 2));
-      buf[i] = now + retain * diff;
-    }
-    this.history ??= new Float32Array(buf.length);
-    this.history.set(buf); // never accumulate erosion or feathering in the temporal state
+    buf.set(mask);
     for (const erode of [true, false]) {
       if (erode ? !this.radius : this.weights.length === 1) continue;
       this.pass(buf, this.tmp, 1, this.w, erode);
       this.pass(this.tmp, buf, this.w, this.h, erode);
     }
-    const gray = Buffer.allocUnsafe(buf.length);
-    for (let i = 0; i < buf.length; i++) gray[i] = Math.round(buf[i] * 255);
-    return gray;
+    const gray=new Uint16Array(buf.length);
+    for(let i=0;i<buf.length;i++)gray[i]=Math.round(buf[i]*65535);
+    return Buffer.from(gray.buffer);
   }
-}
-
-interface Span { start: number; frames: number; speed: number; reversed: boolean; targets?: number[] }
-
-/** Explicit in/out values are source times. With no overrides, follow the visible edit, including cuts and holds. */
-function spansFor(opts: MatteOptions, duration: number, item?: VideoItem): { spans: Span[]; duration_ms: number } {
-  const dt = 1000 / opts.fps;
-  const n = (ms: number) => Math.max(1, Math.round(ms / dt));
-  if (!item || opts.start_ms !== undefined || opts.end_ms !== undefined) {
-    const first = item?.pieces[0], last = item?.pieces.at(-1);
-    const start = opts.start_ms ?? first?.src_in_ms ?? 0;
-    const out = item?.pieces.length === 1 ? Math.min(last?.src_out_ms ?? duration, (first?.src_in_ms ?? 0) + (item.end_ms - item.start_ms) * (first?.speed ?? 1)) : last?.src_out_ms ?? duration;
-    const end = opts.end_ms ?? out;
-    if (end <= start || end > duration) throw new Error(`expected 0 <= start_ms < end_ms <= ${duration}`);
-    return { spans: [{ start, frames: n(end - start), speed: 1, reversed: false }], duration_ms: end - start };
-  }
-  const duration_ms = item.end_ms - item.start_ms, frames = n(duration_ms);
-  const spans: Span[] = [];
-  let cursor = 0;
-  for (const { piece, index, start, end } of pieceLayout(item)) {
-    const stop = index === item.pieces.length - 1 ? frames : Math.min(frames, Math.ceil(end / dt - 1e-8));
-    if (stop <= cursor) continue;
-    const speed = piece.hold_ms !== undefined ? 0 : piece.speed ?? 1;
-    const reversed = !!piece.reversed && !!speed;
-    const source = reversed ? (piece.src_out_ms ?? duration) - ((stop - 1) * dt - start) * speed : piece.src_in_ms + (cursor * dt - start) * speed;
-    if (source >= duration || source < -0.5) throw new Error("item trim lies outside the source video");
-    spans.push({ start: Math.max(0, source), frames: stop - cursor, speed, reversed });
-    cursor = stop;
-  }
-  if(item.pieces.some(p=>p.ramp)){
-    const merged:Span[]=[];
-    for(const s of spans){
-      const times=Array.from({length:s.frames},(_,i)=>s.start+i*dt*s.speed);
-      const prev=merged.at(-1);
-      if(prev?.targets && prev.reversed===s.reversed &&
-        (s.reversed ? times.at(-1)!<=prev.targets[0]&&times.at(-1)!>prev.targets[0]-dt*17 :
-          times[0]>=prev.targets.at(-1)!&&times[0]<prev.targets.at(-1)!+dt*17)){
-        if(s.reversed)prev.targets.unshift(...times);else prev.targets.push(...times);
-        prev.frames+=s.frames;prev.start=prev.targets[0];
-      }else merged.push({...s,targets:times});
-    }
-    return {spans:merged,duration_ms};
-  }
-  return { spans, duration_ms };
 }
 
 function workingSize(width: number, height: number) {
@@ -366,28 +296,14 @@ function ffmpeg(args: string[]) {
   return { child, done };
 }
 
-async function* decode(file: string, info: MediaInfo, span: Span, fps: number, w: number, h: number): AsyncGenerator<Buffer> {
+async function* decode(file:string,indices:number[],w:number,h:number){
   const clock=await sampleClock(file);
-  const target = (i: number) => clock.nearest(Math.round(span.targets?.[i] ?? span.start + i * 1000 * span.speed / fps));
-  const first = target(0), last = target(span.frames - 1);
-  // FFmpeg buffers a reversed span. Split on the source frame count, even at high speeds.
-  if (span.reversed && last - first >= 60) {
-    const half = Math.floor(span.frames / 2);
-    yield* decode(file, info, { ...span, targets:span.targets?.slice(half), start: span.start + half * 1000 * span.speed / fps, frames: span.frames - half }, fps, w, h);
-    yield* decode(file, info, { ...span, frames: half }, fps, w, h);
-    return;
-  }
-  const count = last - first + 1;
-  const filters = [
-    `scale=${w}:${h}:flags=area`, "format=rgb24",
-    `tpad=stop_mode=clone:stop=${count}`, `trim=end_frame=${count}`,
-    ...(span.reversed ? ["reverse"] : []),
-  ];
-  const { child, done } = ffmpeg(["-threads", "2", "-ss", clock.seek(first), "-i", file,
-    "-an", "-vf", filters.join(","), "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"]);
+  const filter=sampleSelection(indices,indices[0])+",format=rgb24";
+  const {child,done}=ffmpeg(["-threads","3","-ss",clock.seek(indices[0]),"-i",file,"-an",
+    "-vf",filter,"-frames:v",String(indices.length),"-fps_mode","passthrough","-f","rawvideo","pipe:1"]);
   child.stdin.end();
   const bytes = w * h * 3;
-  let frame = Buffer.allocUnsafe(bytes), used = 0, received = 0, emitted = 0;
+  let frame = Buffer.allocUnsafe(bytes), used = 0, received = 0;
   try {
     for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
       for (let i = 0; i < chunk.length;) {
@@ -395,35 +311,39 @@ async function* decode(file: string, info: MediaInfo, span: Span, fps: number, w
         chunk.copy(frame, used, i, i + take);
         used += take; i += take;
         if (used === bytes) {
-          const index = span.reversed ? last - received : first + received;
-          while (emitted < span.frames && target(span.reversed ? span.frames - 1 - emitted : emitted) === index) {
-            emitted++;
-            yield frame;
-          }
+          yield frame;
           received++;
           frame = Buffer.allocUnsafe(bytes); used = 0;
         }
       }
     }
     await done;
-    if (used || received !== count || emitted !== span.frames) throw new Error(`decoded ${received} of ${count} source frames`);
+    if(used||received!==indices.length)throw Error("incomplete matte source frames");
   } finally {
     if (child.exitCode === null) child.kill();
     await done.catch(() => undefined);
   }
 }
 
-async function* maskFrames(file: string, info: MediaInfo, spans: Span[], opts: MatteOptions, backend: MatteBackend) {
-  const { w, h, scale } = workingSize(info.width!, info.height!);
-  for (const span of spans) {
-    const filter = new MatteFilter(w, h, scale, opts);
-    let prev: Buffer | undefined, gray: Buffer | undefined;
-    for await (const rgb of decode(file, info, span, opts.fps, w, h)) {
-      // A held or repeated source frame must retain exactly the same edge, even during a pan.
-      if (!gray || !prev?.equals(rgb)) gray = filter.apply(await backend.segment(rgb, w, h));
-      prev = rgb;
-      yield gray;
+// Explicit luma export reads the very same sparse alpha samples used by the
+// relighting shader. The only post-processing here is the user's pixel filter.
+async function* maskFrames(files:string[],width:number,height:number,opts:MatteOptions){
+  const filter=new MatteFilter(width,height,opts);
+  let previous:string|undefined,gray:Buffer|undefined;
+  for(const file of files){
+    if(file!==previous){
+      const bytes=inflateSync(await fs.promises.readFile(file));
+      const mask=new Float32Array(width*height);
+      const n=bytes.readUInt32LE(12);
+      for(let pos=20;pos<20+n*8;pos+=8){
+        const start=bytes.readUInt32LE(pos);
+        mask.fill(1,start,start+bytes.readUInt32LE(pos+4));
+      }
+      for(let pos=20+n*8;pos<bytes.length;pos+=20)mask[bytes.readUInt32LE(pos)]=bytes.readUInt16LE(pos+4)/65535;
+      gray=filter.apply(mask);
+      previous=file;
     }
+    yield gray!;
   }
 }
 
@@ -435,7 +355,7 @@ async function valid(file: string, expected: MatteResult): Promise<boolean> {
   const streams = JSON.parse(r.stdout.toString()).streams;
   if (streams?.length !== 1 || streams[0].codec_type !== "video") return false;
   const v = streams[0], [num, den] = v.avg_frame_rate.split("/").map(Number);
-  return v.width === expected.width && v.height === expected.height && v.pix_fmt === "yuv420p"
+  return v.width === expected.width && v.height === expected.height && v.pix_fmt === "gray16le"
     && Number(v.nb_read_packets) === expected.frames && Math.abs(num / den - expected.fps) < 1e-5;
 }
 
@@ -445,24 +365,37 @@ export async function extractMatte(root: string, file: string, opts: MatteOption
   const info = await probe(file);
   const { width, height } = info;
   if (info.kind !== "video" || !width || !height || !info.duration_ms) throw new Error("extract_matte needs a video file");
-  if (width % 2 || height % 2) throw new Error("yuv420p matte encoding requires even source dimensions");
-  const { spans, duration_ms } = spansFor(opts, info.video_duration_ms ?? info.duration_ms, item);
-  const { fps, erode_px, feather_px, temporal_smooth } = opts;
-  const frames = spans.reduce((n, s) => n + s.frames, 0);
-  const hash = createHash("sha1").update(JSON.stringify([6, backend.id, contentHash(file), spans, duration_ms, fps, erode_px, feather_px, temporal_smooth])).digest("hex");
-  const matte_src = `.cue/cache/mattes/${hash}.mp4`;
+  const duration=info.video_duration_ms??info.duration_ms;
+  const {fps,temporal_smooth}=opts;
+  const edited=!!item&&opts.start_ms===undefined&&opts.end_ms===undefined;
+  const start=opts.start_ms??item?.pieces[0]?.src_in_ms??0;
+  const end=opts.end_ms??item?.pieces.at(-1)?.src_out_ms??duration;
+  if(!edited&&(start<0||end<=start||end>duration))throw Error("invalid source matte range");
+  const duration_ms=edited?item.end_ms-item.start_ms:end-start;
+  const frames=Math.max(1,Math.round(duration_ms*fps/1000));
+  const times=Array.from({length:frames},(_,i)=>{
+    const time=i*1000/fps;
+    return Math.round(edited?videoSourceMs(item,mediaClock(item,item.start_ms+time,fps)):start+time);
+  });
+  if(times.some(t=>t<0||t>duration))throw Error("matte samples outside source");
+  const source=contentHash(file);
+  const hash=sha(JSON.stringify([solver,backend.id,source,times,duration_ms,fps,opts.erode_px,opts.feather_px,temporal_smooth]));
+  const matte_src=".cue/cache/mattes/"+hash+".mkv";
   const result = { matte_src, width, height, fps, frames, duration_ms, backend: backend.name, cached: true };
-  const dest = path.join(ensureDir(cueDir(root, "cache", "mattes")), hash + ".mp4");
+  const dest = path.join(ensureDir(cueDir(root, "cache", "mattes")), hash + ".mkv");
   if (await valid(dest, result)) return result;
   const running = pending.get(dest);
   if (running) { await running; return result; }
   const encode = async () => {
-    const tmp = `${dest}.${randomUUID()}.tmp.mp4`;
-    const { w, h } = workingSize(width, height);
-    const { child, done } = ffmpeg(["-f", "rawvideo", "-pixel_format", "gray", "-video_size", `${w}x${h}`,
-      "-framerate", String(fps), "-i", "pipe:0", "-vf", `scale=${width}:${height}:flags=bicubic:in_range=full:out_range=tv,setsar=1`,
-      "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "10", "-threads", "2", "-pix_fmt", "yuv420p", "-color_range", "tv", tmp]);
-    const feed = pipeline(maskFrames(file, info, spans, opts, backend), child.stdin);
+    const temp=new MatteQueue();
+    const input={src:file,id:"mask",cutout:{mode:"person" as const,temporal_smooth}};
+    const ids=times.map(t=>temp.request(input,t));
+    const masks=await temp.prepare(root,src=>src,()=>source,backend);
+    const files=ids.map(id=>masks.get(id)!.file);
+    const tmp=dest+"."+randomUUID()+".tmp.mkv";
+    const {child,done}=ffmpeg(["-f","rawvideo","-pixel_format","gray16le","-video_size",width+"x"+height,
+      "-framerate",String(fps),"-i","pipe:0","-an","-c:v","ffv1","-threads","2","-color_range","pc",tmp]);
+    const feed=pipeline(maskFrames(files,width,height,opts),child.stdin);
     try {
       await Promise.all([done, feed]);
       if (!await valid(tmp, result)) throw new Error("matte stream failed dimension, frame rate or frame count verification");
@@ -471,10 +404,100 @@ export async function extractMatte(root: string, file: string, opts: MatteOption
       if (child.exitCode === null) child.kill();
       await Promise.allSettled([done, feed]);
       fs.rmSync(tmp, { force: true });
-      await backend.dispose?.();
     }
   };
   pending.set(dest, encode());
   try { await pending.get(dest); return { ...result, cached: false }; }
   finally { pending.delete(dest); }
+}
+
+const solver="linear16-v3";
+type Subject=Pick<VideoItem,"src"|"id">&{cutout?:Pick<NonNullable<VideoItem["cutout"]>,"mode"|"object_box"|"temporal_smooth"|"drop_shadow">};
+type Request={item:Subject;ms:number};
+type RelightPacket={file:string;checksum:string;coverage:number;contact:number[];unknown:number;sample:number;
+  shadow:{caster:boolean;receiver:string;direction:number[];opacity:number;penumbra:number}};
+const sha=(data:Buffer|string)=>createHash("sha256").update(data).digest("hex");
+
+export class MatteQueue{
+  private requests=new Map<string,Request>();
+  request=(item:Subject,ms:number)=>{
+    const key="matte:"+encodeURIComponent(item.id)+":"+Math.round(ms);
+    this.requests.set(key,{item,ms:Math.round(ms)});
+    return key;
+  };
+  get size(){return this.requests.size;}
+  async prepare(root:string,asset:(src:string)=>string,digest:(file:string)=>string=contentHash,model?:MatteBackend){
+    const result=new Map<string,RelightPacket>();
+    if(!this.size)return result;
+    const dir=ensureDir(cueDir(root,"cache","relight"));
+    const groups=new Map<string,Map<string,Request>>();
+    for(const [name,req] of this.requests){
+      const c=req.item.cutout!;
+      const key=JSON.stringify([req.item.src,c.mode,c.object_box,c.temporal_smooth]);
+      if(!groups.has(key))groups.set(key,new Map());
+      groups.get(key)!.set(name,req);
+    }
+    for(const group of groups.values()){
+      const item=group.values().next().value!.item;
+      const c=item.cutout!,file=asset(item.src),hash=digest(file);
+      const backend:MatteBackend=model??(c.mode==="object"?new LocalObject(c.object_box):new LocalPortrait());
+      const info=await probe(file),clock=await sampleClock(file,{dir:cueDir(root,"cache","indexes"),digest:hash});
+      const width=info.width!,height=info.height!,{w,h}=workingSize(width,height);
+      const addresses=new Map<number,string[]>();
+      for(const [key,{ms}] of group){
+        const index=clock.nearest(ms);
+        if(!addresses.has(index))addresses.set(index,[]);
+        addresses.get(index)!.push(key);
+      }
+      const filename=(i:number)=>path.join(dir,sha(JSON.stringify([solver,backend.id,hash,i,c.temporal_smooth]))+".matte");
+      const store=(i:number,packet:RelightPacket)=>{
+        for(const key of addresses.get(i)!){
+          const shade=group.get(key)!.item.cutout?.drop_shadow;
+          const angle=(shade?.angle??55)*Math.PI/180;
+          result.set(key,{...packet,shadow:{caster:true,receiver:"receiving_plane",
+            direction:[Math.cos(angle),Math.sin(angle)],opacity:shade?.opacity??.32,penumbra:shade?.blur_px??9}});
+        }
+      };
+      const missing=new Set<number>();
+      for(const index of addresses.keys()){
+        const dest=filename(index);
+        try{
+          const meta:RelightPacket=JSON.parse(fs.readFileSync(dest+".json","utf8"));
+          if(contentHash(dest)!==meta.checksum||meta.sample!==index)throw Error("stale matte");
+          store(index,{...meta,file:dest});
+        }catch{missing.add(index);}
+      }
+      if(!missing.size)continue;
+      const needed=new Set(missing);
+      if(c.temporal_smooth)for(const i of missing)if(i>0)needed.add(i-1);
+      const indices=[...needed].sort((a,b)=>a-b);
+      try{
+        for(let a=0,b;a<indices.length;a=b){
+          b=a+1;
+          while(b<indices.length&&indices[b]-indices[b-1]<=4)b++;
+          const list=indices.slice(a,b);
+          let prev:Guide|undefined,j=0;
+          for await(const frame of decode(file,list,width,height)){
+            const index=list[j++];
+            const rgb=await sharp(frame,{raw:{width,height,channels:3}}).resize(w,h,{fit:"fill"}).raw().toBuffer();
+            const guide={w,h,rgb,mask:await backend.segment(rgb,w,h)};
+            if(guide.mask.length!==w*h)throw Error("matte model returned the wrong resolution");
+            if(missing.has(index)){
+              const {data,...stats}=recover(frame,width,height,prev&&c.temporal_smooth?
+                stabilize(guide,prev,c.temporal_smooth):guide);
+              const dest=filename(index),tmp=dest+"."+randomUUID();
+              const packet={...stats,file:dest,width,height,sample:index,checksum:sha(data),
+                shadow:{caster:true,receiver:"receiving_plane",direction:[.5,.7],opacity:.32,penumbra:9}};
+              store(index,packet);
+              fs.writeFileSync(tmp,data);
+              fs.writeFileSync(tmp+".json",JSON.stringify(result.get(addresses.get(index)![0])));
+              fs.renameSync(tmp,dest);fs.renameSync(tmp+".json",dest+".json");
+            }
+            prev=guide;
+          }
+        }
+      }finally{await backend.dispose?.();}
+    }
+    return result;
+  }
 }

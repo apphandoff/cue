@@ -49,7 +49,7 @@ void main(){
   worldLight:HEAD+`
 uniform vec2 u_origin,u_extent,u_light,u_contact;
 uniform vec4 u_tint,u_accent;
-uniform float u_age,u_reflect,u_bloom;
+uniform float u_age,u_reflect,u_bloom,u_weight;
 void main(){
   vec4 s=S(v_uv);
   vec2 px=v_uv*u_res, extent=max(vec2(1.),u_extent);
@@ -58,7 +58,7 @@ void main(){
   float ambient=clamp(.55+dot(p,dir)*.48,0.,1.);
   if(u_reflect>0.){
     float gain=u_reflect==1.?1.:u_reflect==2.?.7:.42;
-    s.rgb*=mix(vec3(1.),srgb2lin(u_tint.rgb)*(.9+ambient*.32),.32*gain);
+    s.rgb*=u_weight*mix(vec3(1.),srgb2lin(u_tint.rgb)*(.9+ambient*.32),.32*gain);
     float shadow=0.;
     if(u_contact.y>=0.){
       vec2 q=(px-u_contact)/u_res.x;

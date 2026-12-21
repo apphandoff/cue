@@ -50,7 +50,7 @@ export const ITEM_LANES: LaneDef[] = [
   L("layer_blur", "layer_fx", VISUAL, "GPU layer blur px", "number", 0), L("glass_refraction", "layer_fx", VISUAL, "liquid glass refraction", "number", 0),
   L("glass_blur", "layer_fx", VISUAL, "liquid glass frost px", "number", 0), L("warp_amount", "layer_fx", VISUAL, "warp amount"),
   L("fabric_amount", "layer_fx", VISUAL, "fabric displacement", "number", 0), L("screen_amount", "layer_fx", VISUAL, "screen panel strength", "number", 0, 1),
-  L("agent_glow_intensity", "layer_fx", VISUAL, "agent glow", "number", 0), L("spectrum_gain", "layer_fx", VISUAL, "spectrum gain", "number", 0),
+  L("agent_glow_intensity", "layer_fx", VISUAL, "agent glow", "number", 0),
   L("trails_length", "layer_fx", VISUAL, "trail length ms", "number", 10), L("exposure", "layer_fx", ["video", "image"], "stops (GPU)"),
   // instancing (2)
   L("arrange_progress", "mograph", ["box"], "global effector strength multiplier", "number", 0), L("time_offset_ms", "mograph", ["comp"], "precomp time offset"),
@@ -103,7 +103,6 @@ export function setLaneContext(c: LaneContext): void { laneCtx = c; }
 
 /** Resolve an item lane: kind + rest value. Throws a helpful error for unknown/inapplicable lanes. */
 export function itemLane(it: Item, prop: string): ResolvedLane {
-  const a = it as unknown as Record<string, unknown>;
   const def = byName.get(prop);
   if (def) {
     if (def.types !== "*" && !def.types.includes(it.type)) throw new Error(`lane "${prop}" does not apply to ${it.type} items (applies to: ${def.types.join(", ")})`);
@@ -207,7 +206,6 @@ function staticRest(it: Item, prop: string): number | string {
     case "fabric_amount": return n(fx.fabric?.amount, 0);
     case "screen_amount": return n(fx.screen?.amount, 0);
     case "agent_glow_intensity": return n(fx.agent_glow?.intensity, 0);
-    case "spectrum_gain": return n(fx.spectrum?.gain, 1);
     case "trails_length": return n(fx.trails?.length_ms, 200);
     case "exposure": return 0;
     case "arrange_progress": return 1;
@@ -236,8 +234,6 @@ export function shotLane(s: Shot, prop: string): ResolvedLane {
   if (prop.startsWith("fx:")) return fxParamRest(s.effects, prop, laneCtx.fxDefault);
   throw new Error(`unknown shot lane "${prop}" (shot lanes: camera:<channel>, bg:<knob>, fx:<type>.<param>:<effectId>, time_scale)`);
 }
-
-export const isColorLane = (r: ResolvedLane) => r.kind === "color";
 
 export function laneReference() {
   return {

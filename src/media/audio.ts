@@ -9,7 +9,6 @@ import { walkItems, type AudioFx, type Automation, type Comp, type Move, type Pr
 import { assetPath, cueDir, ensureDir } from "../store.js";
 import { filterScriptArgs, probe, run } from "./ffprobe.js";
 import {renderRamp,type WarpSegment} from "./varispeed.js";
-import { hear } from "./hear.js";
 
 export interface AudioInput {
   controls?: VideoItem["audio"];
@@ -159,22 +158,6 @@ export async function collectAudio(root: string, project: Project): Promise<Audi
   return out;
 }
 
-/** Speech intervals on the global timeline: ASR word spans if available, else non-silent spans. */
-export async function speechSpans(root: string, inputs: AudioInput[]): Promise<Span[]> {
-  const spans: Span[] = [];
-  for (const a of inputs.filter((x) => x.is_speech_source && !x.reversed)) {
-    const h = await hear(root, a.file);
-    const src = h.words.length ? mergeSpans(h.words, 150) : h.voiced;
-    for (const w of src) {
-      const s = Math.max(w.start_ms, a.trim_start_ms), e = Math.min(w.end_ms, a.trim_end_ms ?? Infinity);
-      if (e <= s) continue;
-      const gs = a.global_start_ms + (s - a.trim_start_ms) / a.speed;
-      const ge = a.global_start_ms + (e - a.trim_start_ms) / a.speed;
-      spans.push({ start_ms: Math.round(gs), end_ms: Math.round(Math.min(ge, a.global_start_ms + a.out_duration_ms)) });
-    }
-  }
-  return mergeSpans(spans.sort((x, y) => x.start_ms - y.start_ms), 250);
-}
 
 export function mergeSpans(spans: Span[], gapMs: number): Span[] {
   const out: Span[] = [];
@@ -422,7 +405,6 @@ export async function mixAudio(root: string, project: Project, opts: { loudnorm?
   const inputs = opts.inputs??await collectAudio(root, project);
   if (!inputs.length) return null;
   const total = totalDuration(project);
-  const speech = inputs.some((i) => i.duck) ? await speechSpans(root, inputs) : [];
   const dialogue=mergeSpans(inputs.filter(a=>a.is_speech_source&&!a.controls?.ducking)
     .map(a=>({start_ms:a.global_start_ms,end_ms:a.global_start_ms+a.out_duration_ms})),0);
   const warped = await Promise.all(inputs.map(a=>a.warp?renderRamp(root,a.file,a.warp):undefined));
@@ -436,8 +418,11 @@ export async function mixAudio(root: string, project: Project, opts: { loudnorm?
     const ctl=a.controls;
     if(warped[i]) args.push("-f","f32le","-ar","48000","-ac","2","-i",warped[i]!);
     else {
-      args.push("-i", a.file);
-      f.push(`atrim=start=${sec(a.trim_start_ms)}${a.trim_end_ms !== undefined ? `:end=${sec(a.trim_end_ms)}` : ""}`, "asetpts=PTS-STARTPTS");
+      // Seek to a short decoder preroll instead of demuxing the entire
+      // recording once for every excerpt. Trim the final samples precisely.
+      const seek=Math.max(0,a.trim_start_ms-500);
+      args.push("-vn","-sn","-dn",...(seek?["-ss",sec(seek)]:[]),"-i",a.file);
+      f.push(`atrim=start=${sec(a.trim_start_ms-seek)}${a.trim_end_ms !== undefined ? `:end=${sec(a.trim_end_ms-seek)}` : ""}`, "asetpts=PTS-STARTPTS");
       if (a.reversed) f.push("areverse");
       f.push(...atempoChain(a.speed));
     }
@@ -500,7 +485,7 @@ export async function mixAudio(root: string, project: Project, opts: { loudnorm?
       if(e){const o=lbl(g,"duck");g.chains.push(`[${cur}]aeval=exprs='val(ch)*(${e})':c=stereo[${o}]`);cur=o;}
     }
     if (a.duck && a.volume > 0) {
-      const e = duckExpr(speech, Math.min(1, a.duck.target_volume / a.volume), a.duck.attack_ms, a.duck.release_ms);
+      const e = duckExpr(dialogue, Math.min(1, a.duck.target_volume / a.volume), a.duck.attack_ms, a.duck.release_ms);
       if (e) { const d = lbl(g, "duck"); g.chains.push(`[${cur}]volume='${e}':eval=frame[${d}]`); cur = d; }
     }
     positioned.push(cur);
@@ -549,7 +534,7 @@ export async function mixAudio(root: string, project: Project, opts: { loudnorm?
   let post = `${mixIn}amix=inputs=${finalLabels.length}:duration=longest:dropout_transition=0:normalize=0,asetpts=N/SR/TB,apad=whole_dur=${sec(total)},atrim=end=${sec(total)}`;
   const rangeF = opts.range ? `,atrim=start=${sec(opts.range.start_ms)}:end=${sec(opts.range.end_ms)},asetpts=PTS-STARTPTS` : "";
   if (!opts.loudnorm) post += rangeF;
-  post += "[mix]";
+  post += opts.loudnorm?",aformat=sample_rates=48000:channel_layouts=stereo,asplit=2[mix][meter];[meter]ebur128=peak=true:framelog=verbose,anullsink":"[mix]";
   const filter = [...g.chains, post].join(";\n");
   const codec = opts.codec ?? "aac";
   const ext = codec === "pcm" ? "wav" : codec === "opus" ? "opus" : "m4a";
@@ -563,47 +548,37 @@ export async function mixAudio(root: string, project: Project, opts: { loudnorm?
       // two-pass EBU R128: render the raw mix (float), measure, then normalize linearly with the measured stats
       const pre = `${outPath}.pre.wav`;
       try {
-        await run("ffmpeg", [...args, ...(await filterScriptArgs(scriptPath)), "-map", "[mix]", "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "2", pre]);
-        await loudnormFile(pre, outPath, project.loudness_master?.target_lufs??-14, rangeF, enc,project.loudness_master?.true_peak_dbtp);
+        const measured=await run("ffmpeg", [...args, "-loglevel","info","-nostats",...(await filterScriptArgs(scriptPath)), "-map", "[mix]", "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "2", pre]);
+        await loudnormFile(pre, outPath, project.loudness_master?.target_lufs??-14, rangeF, enc,project.loudness_master?.true_peak_dbtp,readMeter(measured.stderr));
       } finally { fs.rmSync(pre, { force: true }); }
     }
   } finally {
     fs.rmSync(scriptPath, { force: true });
   }
-  return { path: outPath, inputs, duration_ms: opts.range ? opts.range.end_ms - opts.range.start_ms : total, filter, speech_spans: speech };
+  return { path: outPath, inputs, duration_ms: opts.range ? opts.range.end_ms - opts.range.start_ms : total, filter, speech_spans: dialogue };
 }
 
-/** Two-pass loudnorm (linear when the true-peak budget allows) to `target` LUFS / -1.5 dBTP, then a residual gain trim
- *  through a true-peak limiter if the result is still >0.5 LU off (short or very dynamic mixes). */
-export async function loudnormFile(input: string, out: string, target: number, tail: string, enc: string[], peak = -1): Promise<void> {
-  const ceiling=Math.max(-9,peak-.7);
-  const m = await run("ffmpeg", ["-hide_banner", "-nostats", "-i", input, "-af", `loudnorm=I=${target}:TP=${ceiling}:LRA=11:print_format=json`, "-f", "null", "-"], { allowFail: true });
-  const j = JSON.parse(m.stderr.slice(m.stderr.lastIndexOf("{"), m.stderr.lastIndexOf("}") + 1) || "{}") as Record<string, string>;
-  const ok = ["input_i", "input_tp", "input_lra", "input_thresh"].every((k) => Number.isFinite(Number(j[k])));
-  const ln = ok && Number(j.input_i) > -70
-    ? `loudnorm=I=${target}:TP=${ceiling}:LRA=11:measured_I=${j.input_i}:measured_TP=${j.input_tp}:measured_LRA=${j.input_lra}:measured_thresh=${j.input_thresh}:offset=${j.target_offset ?? 0}:linear=true`
-    : `loudnorm=I=${target}:TP=${ceiling}:LRA=11`;
-  const mid = `${out}.ln.wav`;
-  try {
-    await run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-i", input, "-af", `${ln},aresample=48000`, "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "2", mid]);
-    const got = await measureLoudness(mid);
-    const d = target - got.lufs;
-    const trim = Number.isFinite(d) && Math.abs(d) > 0.5 && got.lufs > -70 ? `volume=${d.toFixed(2)}dB,alimiter=limit=${(10 ** (ceiling / 20)).toFixed(4)}:level=false:attack=1:release=60,` : "";
-    // Measure the *encoded* signal. AAC and Opus may overshoot between samples.
-    // Always correct from float, so retries never transcode an earlier attempt.
-    let headroom=ceiling,gain=0;
-    for(let pass=0;pass<4;pass++){
-      const correction=pass?`volume=${gain}dB,aresample=192000,alimiter=limit=${lin(headroom)}:level=false:latency=1:attack=2:release=60,`:"";
-      await run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-i", mid, "-af", `${trim}${correction}aresample=48000${tail}`, ...enc, "-ar", "48000", "-ac", "2", out]);
-      const encoded=await measureLoudness(out);
-      if(!Number.isFinite(encoded.lufs)||encoded.lufs<=-70)break;
-      const delta=target-encoded.lufs;
-      if(encoded.true_peak_db<=peak&&(tail||Math.abs(delta)<=.65))break;
-      if(!tail)gain+=delta;
-      if(encoded.true_peak_db>peak)headroom-=encoded.true_peak_db-peak+.25;
-      if(pass===3 && (encoded.true_peak_db>peak||(!tail&&Math.abs(delta)>1))) throw new Error(`master missed target (${encoded.lufs} LUFS, ${encoded.true_peak_db} dBTP)`);
-    }
-  } finally { fs.rmSync(mid, { force: true }); }
+/** Measure the mix in the same graph that writes the float master. Use one
+ * constant gain to preserve pauses and dynamics. Only engage the 4x limiter
+ * on peaks that need it. Retry from float on AAC/Opus intersample overshoot. */
+export async function loudnormFile(input:string,out:string,target:number,tail:string,enc:string[],peak=-1,measurement?:ReturnType<typeof readMeter>){
+  const m=measurement??await measureLoudness(input);
+  if(!Number.isFinite(m.lufs))throw Error("missing mix loudness");
+  let gain=m.lufs<=-70?0:target-m.lufs,headroom=peak-.8;
+  for(let pass=0;pass<5;pass++){
+    const limit=m.true_peak_db+gain>headroom||pass>0?
+      ",aresample=192000,alimiter=limit="+lin(headroom)+":level=false:latency=1:attack=2:release=60":"";
+    await run("ffmpeg",["-hide_banner","-loglevel","error","-y","-i",input,"-af",
+      "volume="+gain+"dB"+limit+",aresample=48000"+tail,...enc,"-ar","48000","-ac","2",out]);
+    const encoded=await measureLoudness(out);
+    if(encoded.lufs<=-70)return;
+    const delta=target-encoded.lufs;
+    if(encoded.true_peak_db<=peak&&(tail||Math.abs(delta)<=.65))return;
+    if(!tail)gain+=delta;
+    if(encoded.true_peak_db>peak)headroom-=encoded.true_peak_db-peak+.25;
+    if(pass===4&&(encoded.true_peak_db>peak||(!tail&&!(Math.abs(delta)<=1))))
+      throw Error("master missed target ("+encoded.lufs+" LUFS, "+encoded.true_peak_db+" dBTP)");
+  }
 }
 
 /** Waveform PNG of an audio file via showwavespic. */
@@ -613,17 +588,14 @@ export async function waveformPng(audioFile: string, outPng: string, width = 160
   return outPng;
 }
 
-/** Spectrogram PNG (log frequency, 0–16 kHz). */
-export async function spectrogramPng(audioFile: string, outPng: string, width = 1600, height = 360): Promise<string> {
-  ensureDir(path.dirname(outPng));
-  await run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-i", audioFile, "-lavfi", `showspectrumpic=s=${width}x${height}:legend=0:fscale=log:color=intensity:scale=log:stop=16000`, "-frames:v", "1", outPng]);
-  return outPng;
-}
-
 /** Integrated loudness / true peak of a file (ebur128). */
 export async function measureLoudness(file: string): Promise<{ lufs: number; true_peak_db: number; lra: number }> {
   const r = await run("ffmpeg", ["-hide_banner", "-nostats", "-i", file, "-vn", "-af", "ebur128=peak=true", "-f", "null", "-"], { allowFail: true });
-  const tail = r.stderr.slice(r.stderr.lastIndexOf("Summary:"));
+  if(r.code)throw Error("audio decode failed: "+r.stderr.slice(-400));
+  return readMeter(r.stderr);
+}
+function readMeter(log:string){
+  const tail = log.slice(log.lastIndexOf("Summary:"));
   const num = (re: RegExp) => { const m = tail.match(re); return m ? Number(m[1]) : NaN; };
   return { lufs: num(/I:\s+(-?[\d.]+) LUFS/), true_peak_db: num(/Peak:\s+(-?[\d.]+) dBFS/), lra: num(/LRA:\s+(-?[\d.]+) LU/) };
 }

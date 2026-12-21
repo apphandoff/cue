@@ -242,10 +242,6 @@ function splitShotAt(ctx: OpCtx, shots: Shot[], shot: Shot, at: number, newId?: 
   shot.camera.moves = camHead;
   tail.camera.cuts = shot.camera.cuts.filter((c) => c.at_ms >= at).map((c) => ({ ...c, at_ms: c.at_ms - at }));
   shot.camera.cuts = shot.camera.cuts.filter((c) => c.at_ms < at);
-  if (shot.camera.auto) {
-    tail.camera.auto = { ...shot.camera.auto, points: shot.camera.auto.points.filter((p) => p.t >= at).map((p) => ({ ...p, t: p.t - at })) };
-    shot.camera.auto.points = shot.camera.auto.points.filter((p) => p.t < at);
-  }
   if (shot.moves) {
     tail.moves = shot.moves.filter((m) => m.start_ms >= at).map((m) => ({ ...m, id: ctx.fresh("anim"), start_ms: m.start_ms - at, end_ms: m.end_ms - at, keys: m.keys?.map((k) => ({ ...k, t: k.t - at })) }));
     shot.moves = shot.moves.filter((m) => m.start_ms < at);

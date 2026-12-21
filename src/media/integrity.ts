@@ -5,7 +5,7 @@ import {packetFields,visualEntry,readAt,type PacketReport,type Packet} from "./i
 
 export const set709="setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709";
 export const tag709=["-color_range","tv","-color_primaries","bt709","-color_trc","bt709","-colorspace","bt709"];
-export const vui709=(codec:string)=>["-bsf:v",codec+"_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0"];
+export const vui709=(codec:string)=>codec+"_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0";
 
 /** ITU-T H.264 ``7.3.2.1.1, E.1.1. Read the actual SPS, independently
  * of the demuxer's merged color fields. Includes embedded SPS at GOP starts. */
@@ -95,9 +95,25 @@ function bitstreamSps(fd:number,avcc:Buffer,packets:Packet[]){
   return out;
 }
 export async function packetReport(file:string,decode=false):Promise<PacketReport>{
-  const result=await run("ffprobe",["-v","error",...(decode?["-err_detect","explode","-count_frames"]:[]),"-show_packets","-show_streams","-show_format","-show_entries",packetFields+":stream:format","-of","json",file]);
-  if(decode&&result.stderr.trim())throw Error("stream decode failed: "+result.stderr.slice(-400));
-  return JSON.parse(result.stdout.toString());
+  const metadata=run("ffprobe",["-v","error","-show_packets","-show_streams","-show_format","-show_entries",packetFields+":stream:format","-of","json",file]);
+  const [info,frames]=await Promise.all([metadata,decode?decodeComplete(file):undefined]);
+  if(info.stderr.trim())throw Error("invalid packet structure: "+info.stderr.slice(-400));
+  const report=JSON.parse(info.stdout.toString()) as PacketReport;
+  const v=report.streams.find(s=>s.codec_type==="video");
+  if(v&&frames!==undefined)v.nb_read_frames=frames;
+  return report;
+}
+async function decodeComplete(file:string,hardware=process.platform==="win32"):Promise<number>{
+  const device=hardware?["-hwaccel","d3d11va","-hwaccel_output_format","d3d11"]:["-threads","8"];
+  const result=await run("ffmpeg",["-v","error","-nostats","-xerror","-err_detect","explode",...device,
+    "-i",file,"-map","0:v:0","-an","-fps_mode","passthrough","-progress","pipe:1","-f","null","-"],{allowFail:hardware});
+  if(hardware&&result.code&&/device creation failed|no device available|unsupported (format|codec)|failed setup for format|does not support|failed to create.*device/i.test(result.stderr))
+    return decodeComplete(file,false);
+  const report=result.stdout.toString();
+  const n=Number([...report.matchAll(/^frame=(\d+)/gm)].at(-1)?.[1]);
+  if(result.code||result.stderr.trim()||!report.includes("progress=end")||!n)
+    throw Error("full video decode failed: "+result.stderr.slice(-400));
+  return n;
 }
 const is709=(c:ColorTag)=>c.primaries===1&&c.transfer===1&&c.matrix===1&&!c.full_range;
 export async function colorTagAndPtsCheck(file:string,report?:PacketReport){

@@ -11,7 +11,6 @@ import "./ops/text.js";
 import "./ops/motion.js";
 import "./ops/fx.js";
 import "./ops/av.js";
-import "./ops/power.js";
 import "./macros.js";
 import "./ops/clips.js";
 import "./ops/optics.js";

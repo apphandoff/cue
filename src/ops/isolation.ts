@@ -1,8 +1,5 @@
-import { z } from "zod";
 import { defOp, idArg, mustItem, cloneWithFreshIds } from "../ops-core.js";
 import { isolationSchema } from "../schema.js";
-import { assetPath } from "../store.js";
-import { prepareMatte } from "../media/matte.js";
 
 defOp({
   name:"cut_out",group:"studio",
@@ -22,10 +19,6 @@ defOp({
     item.cutout=isolate;
     item.plane??="subject";
     const ids:string[]=[];
-    if(ctx.root&&item.type==="video"&&(a.mode==="person"||a.mode==="object")){
-      const result=await prepareMatte(ctx.root,item,ctx.p.stage.fps,assetPath(ctx.root,item.src));
-      ctx.info.matte=result;
-    }
     const n=isolate.clone_count;
     for(let i=1;i<n;i++){
       const c=cloneWithFreshIds(item,ctx.fresh) as typeof item;

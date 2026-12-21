@@ -49,6 +49,7 @@ export const room = z.strictObject({
 export const worldSchema = z.strictObject({
   tracks:z.array(entity).default([]),causes:z.array(cause).default([]),quiet:z.array(quiet).default([]),
   stacks:z.array(stack).default([]),camera:sampleLine.optional(),room:room.optional(),
+  aim:z.strictObject({item_id:id,anchor:landmark,screen:point.default([.5,.5])}).optional(),
 });
 export type World = z.infer<typeof worldSchema>;
 export type Entity = z.infer<typeof entity>;
@@ -69,6 +70,7 @@ export function worldErrors(p:Project) {
     if(keys?.some((k,i)=>i>0&&k.at_ms<=keys[i-1].at_ms))errors.push("world keys must increase strictly");
   };
   checkTimes(w.camera);
+  if(w.aim)check(w.aim.item_id);
   if(events.size!==w.causes.length||tracks.size!==w.tracks.length)errors.push("duplicate world track or cause");
   const seen=new Set<string>(),path=new Set<string>();
   const visit=(id:string)=>{

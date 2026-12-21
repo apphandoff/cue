@@ -1,5 +1,6 @@
 // Projected draw instructions. Node-side lowering is finished before the
 // command tape goes to the player. There is no runtime CSS classification.
+import {loadMatte} from "./packet.js";
 import {parseColor} from "../color.js";
 import {inv3} from "./mat.js";
 import {HEAD} from "./shaders.js";
@@ -28,7 +29,7 @@ export interface Draw {
 
   // The backing paper, ink, shadow and picture share one opacity.
   group?:Draw[];
-  pixels?:VideoFrame|ImageBitmap|HTMLImageElement|HTMLCanvasElement|OffscreenCanvas;
+  pixels?:Awaited<ReturnType<typeof loadMatte>>|VideoFrame|ImageBitmap|HTMLImageElement|HTMLCanvasElement|OffscreenCanvas;
 }
 
 export const PLANE=HEAD+`
@@ -61,6 +62,7 @@ void main(){
   if(u_rot==270)uv=vec2(uv.y,1.-uv.x);
   if(u_rot==180)uv=1.-uv;
   vec4 col=u_solid==1?u_color:S(uv);
+  if(u_solid==2){o=col*cover*step(.00001,h.z);return;}
   vec3 c=mix(vec3(luma(col.rgb)),col.rgb,u_adjust.y)*u_adjust.x;
   float alpha=col.a*cover*u_opacity*step(.00001,h.z);
   o=vec4(srgb2lin(c)*alpha,alpha);
@@ -283,6 +285,7 @@ export function prepareTape(commands:Command[]){
         if(mask)stills.push(async()=>{mask.image=await still(mask.url);});
         if(!url)return;
         if(url.startsWith("cue-frame://"))requests.push({url,apply:pic=>{d.pixels=pic.image;d.rotation=pic.rotation;}});
+        else if(url.startsWith("packet:"))stills.push(async()=>{d.pixels=await loadMatte(url.slice(7));d.stamp=url;});
         else stills.push(async()=>{d.pixels=await still(url);d.stamp=url;});
       });
     }

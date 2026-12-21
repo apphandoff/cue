@@ -61,3 +61,18 @@ it("resolves subframe tangents and acceleration independently of sample side",()
     expect(differential(t=>[(t/1000)**2],320,side).acceleration[0]).toBeCloseTo(2);
   }
 });
+
+it("keeps the actor's eye line in frame through a lens change without pixel pan keys",async()=>{
+  const {project}=await applyOps(p,[
+    {op:"entity",item_id:"one",path,anchors:{eye_line:[.47,.31]}},
+    {op:"world",aim:{item_id:"one",anchor:"eye_line",screen:[.5,.36]},
+      camera:[{at_ms:0,xy:[0,0],scale:1},{at_ms:950,xy:[0,0],scale:3.4,rotation:12}]},
+  ]);
+  for(const t of [0,255,686,948]){
+    const scene=sceneAtGlobal({project,media,direct:true},t);
+    const m=scene.shots[0].plates.find(p=>p.nodes[0].k==="one")!.nodes[0].projection!;
+    const at=(i:number)=>m[i]*47+m[i+3]*24.8+m[i+6];
+    expect(at(0)/at(2)).toBeCloseTo(320,3);
+    expect(at(1)/at(2)).toBeCloseTo(345.6,3);
+  }
+});

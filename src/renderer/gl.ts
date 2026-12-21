@@ -213,11 +213,9 @@ export class Compositor {
   }
 
   /** Run a fullscreen pass. */
-  passProf: Record<string, number> | null = null;
   /** present in studio-range-compensated RGB (set while a full-range hardware encoder consumes the canvas) */
   tvRange = false;
   dither = 1;
-  passT0 = 0;
   run(key: string, src: string, target: Tex | null, u: Record<string, UVal | undefined>, texs: Record<string, Tex | WebGLTexture | { t3: WebGLTexture } | undefined>): void {
     const gl = this.gl;
     const p = this.prog(key, src);
@@ -249,9 +247,7 @@ export class Compositor {
     }
     if (target) { gl.bindFramebuffer(gl.FRAMEBUFFER, target.fb); gl.viewport(0, 0, target.w, target.h); }
     else { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, this.canvas.width, this.canvas.height); }
-    if (this.passProf) { const px = new Uint8Array(16); const t = performance.now(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); this.passT0 = performance.now() - t; }
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    if (this.passProf) { const px = new Float32Array(4); const t = performance.now(); gl.readPixels(0, 0, 1, 1, gl.RGBA, target ? gl.FLOAT : gl.UNSIGNED_BYTE, target ? px : new Uint8Array(4)); this.passProf[key] = (this.passProf[key] ?? 0) + performance.now() - t; this.passProf["#" + key] = (this.passProf["#" + key] ?? 0) + 1; }
   }
 
   private setU(un: Uni, v: UVal): void {
@@ -318,8 +314,10 @@ export class Compositor {
       gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
     }
     gl.bindTexture(gl.TEXTURE_2D,cached.texture);
-    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,d.pixels);
-    cached.stamp=d.stamp;cached.image=d.pixels;
+    if("data" in d.pixels)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA16F,d.pixels.width,d.pixels.height,
+      0,gl.RGBA,gl.HALF_FLOAT,d.pixels.data);
+    else gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,d.pixels);
+    cached.stamp=d.stamp;cached.image=d.stamp?undefined:d.pixels;
     return cached.texture;
   }
   private blendInto(paint:()=>void){
@@ -346,7 +344,7 @@ export class Compositor {
     const paint=(dest:Tex)=>this.run("direct",PLANE,dest,{
       u_parent:d.parent?.inv??d.inv,u_parentSize:d.parent?.size??[0,0],u_maskSize:d.mask?.size??[0,0],
       u_inv:d.inv,u_rect:d.rect,u_clip:d.clip,u_color:d.color??[0,0,0,0],u_opacity:d.opacity,
-      u_shadow:d.shadow??0,u_radius:d.radius,u_rot:((d.rotation??0)+360)%360,u_solid:!!d.color,
+      u_shadow:d.shadow??0,u_radius:d.radius,u_rot:((d.rotation??0)+360)%360,u_solid:d.color?1:d.pixels&&"data" in d.pixels?2:0,
       u_adjust:[d.soft?.brightness??1,d.soft?.saturation??1],
     },{u_src:pixels,u_mask:mask});
     if(d.soft&&d.soft.amount>.3){
@@ -472,11 +470,10 @@ export class Compositor {
     const shade=u.u_shade as number[],wrap=u.u_wrap as number[],bloom=u.u_bloom as number[];
     if(!u.u_style&&!shade[3]&&!wrap[1]&&u.u_opacity===1&&!(u.u_tint as number[])[3])return layer;
     const shadow=shade[3]?this.blur(layer,shade[2]*.5):null;
-    const light=wrap[1]&&acc?this.blur(acc,wrap[0]*.5):null;
     const glow=u.u_style===1?this.blur(layer,bloom[0]*.5):null;
     const result=this.tex();
-    this.run("cut.material",MATERIAL,result,{...u,u_time:T},{u_src:layer,u_shadowMap:shadow??undefined,u_background:light??undefined,u_glowMap:glow??undefined});
-    this.rel(layer);this.rel(shadow);this.rel(light);this.rel(glow);
+    this.run("cut.material",MATERIAL,result,{...u,u_time:T},{u_src:layer,u_shadowMap:shadow??undefined,u_background:acc,u_glowMap:glow??undefined});
+    this.rel(layer);this.rel(shadow);this.rel(glow);
     return result;
   }
 
@@ -976,35 +973,6 @@ export class Compositor {
       }
     }
     if (this.live.size > 48) console.warn(`[cue gl] ${this.live.size} live textures (leak?)`);
-  }
-
-  /** Read the last frame as 16-bit sRGB RGBA (top row first). */
-  read16(alpha: boolean): Uint16Array {
-    const gl = this.gl;
-    if (!this.last) throw new Error("no frame");
-    const enc = this.tex();
-    this.run("core.encode", CORE.encode, enc, { u_dither:0,u_alpha: alpha ? 1 : 0 }, { u_src: this.last });
-    gl.bindFramebuffer(gl.FRAMEBUFFER, enc.fb);
-    const f = new Float32Array(this.W * this.H * 4);
-    gl.readPixels(0, 0, this.W, this.H, gl.RGBA, gl.FLOAT, f);
-    this.rel(enc);
-    const out = new Uint16Array(f.length);
-    for (let i = 0; i < f.length; i++) out[i] = Math.max(0, Math.min(65535, Math.round(f[i] * 65535)));
-    return out;
-  }
-
-  /** Read the presented 8-bit frame (top row first). */
-  read8(): Uint8Array {
-    const gl = this.gl;
-    const enc = this.tex();
-    this.run("core.encode", CORE.encode, enc, { u_dither:this.dither,u_alpha: 1 }, { u_src: this.last! });
-    gl.bindFramebuffer(gl.FRAMEBUFFER, enc.fb);
-    const f = new Float32Array(this.W * this.H * 4);
-    gl.readPixels(0, 0, this.W, this.H, gl.RGBA, gl.FLOAT, f);
-    this.rel(enc);
-    const out = new Uint8Array(f.length);
-    for (let i = 0; i < f.length; i++) out[i] = Math.max(0, Math.min(255, Math.round(f[i] * 255)));
-    return out;
   }
 
   private rt8: Tex | null = null;

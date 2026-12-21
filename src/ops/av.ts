@@ -1,7 +1,7 @@
 // cue v0.2 — §3.11 NLE video, FFmpeg audio DSP rack, captions + brand.
 import { z } from "zod";
 import { pieceDuration, pieceLayout, shotOffsets, videoSourceAt } from "../math.js";
-import { AudioFxSchema, AUDIO_AUTOMATION_LANES, BrandSchema, EasingSchema, SoundSchema, allShots, walkItems, type CaptionsItem, type Item, type Piece, type Shot, type Sound, type VideoItem } from "../schema.js";
+import { AudioFxSchema, AUDIO_AUTOMATION_LANES, BrandSchema, EasingSchema, SoundSchema, type CaptionsItem, type Item, type Piece, type Shot, type Sound, type VideoItem } from "../schema.js";
 import { defOp, findShot, mustItem, mustSound, mustType, idArg, msInt, refName, obj, insertItem, merge, type OpCtx } from "../ops-core.js";
 import { closePieces, fitPiecesToItem, cutMap, cutPieces, piecesDuration, remapShot, sliceItem, splitPieces } from "./time.js";
 import { strip } from "./layers.js";
@@ -183,22 +183,20 @@ defOp({
 });
 
 defOp({
-  name: "remove_silences", group: "nle", doc: "Cut silent stretches out of a talking video layer (speech-aware): sensitivity 0–1 (higher = cuts quieter pauses), min_pause_ms, padding_ms kept around speech. Atomic ripple of the shot, captions, shot-anchored sounds and later sounds/markers.",
-  schema: z.strictObject({ item_id: idArg, sensitivity: z.number().min(0).max(1).default(0.5), min_pause_ms: z.number().int().min(100).max(10000).default(450), padding_ms: z.number().int().min(0).max(1000).default(120) }),
-  async run(ctx, a) {
-    const l = mustType(ctx.p, a.item_id, "video");
-    const v = l.item as VideoItem;
-    const noise_db = -50 + a.sensitivity * 25;
-    const h = await ctx.oracle.hear(v.src, { noise_db, min_silence_ms: Math.max(100, a.min_pause_ms) });
-    const ranges: Array<[number, number]> = [];
-    for (const p of h.pauses) {
-      const s0 = p.start_ms + a.padding_ms, s1 = p.end_ms - a.padding_ms;
-      if (s1 - s0 < Math.max(60, a.min_pause_ms - 2 * a.padding_ms)) continue;
+  name: "cut_source_ranges", group: "nle", doc: "Remove authored [start,end] ranges in source ms, rippling visible pieces, captions, audio and markers.",
+  schema: z.strictObject({ item_id:idArg,ranges:z.array(z.tuple([msInt,msInt])).min(1) }),
+  async run(ctx,a){
+    const l=mustType(ctx.p,a.item_id,"video");
+    const v=l.item as VideoItem;
+    const {duration_ms}=await ctx.oracle.probe(v.src);
+    const ranges:Array<[number,number]>=[];
+    for(const [s0,s1] of a.ranges){
+      if(s0>=s1||s1>duration_ms)throw Error("invalid source cut range");
       // map the source range through every (non-held) piece that shows it
       for (const L of pieceLayout(v)) {
         const pc = L.piece;
         if (pc.hold_ms !== undefined) continue;
-        const out = pc.src_out_ms ?? Math.max(pc.src_in_ms, h.duration_ms);
+        const out = pc.src_out_ms ?? Math.max(pc.src_in_ms, duration_ms);
         const x0 = Math.max(s0, pc.src_in_ms), x1 = Math.min(s1, out);
         if (x1 <= x0) continue;
         const sp = pc.speed ?? 1;
@@ -360,12 +358,8 @@ function removeSound(ctx: OpCtx, id: string): void {
   if (i < 0) throw new Error(`sound "${id}" not found`);
   ctx.p.sounds.splice(i, 1);
   for (const s of ctx.p.sounds) if (s.effects?.compressor?.sidechain_asset_id === id) delete s.effects.compressor.sidechain_asset_id;
-  for (const { shot } of allShots(ctx.p)) {
-    shot.bindings = shot.bindings?.filter((b) => b.sound_id !== id);
-    walkItems(shot.items, (it) => { it.bindings = it.bindings?.filter((b) => b.sound_id !== id); if (it.layer_fx?.spectrum?.sound_id === id) delete it.layer_fx.spectrum.sound_id; });
-  }
 }
-defOp({ name: "remove_sound", group: "audio", doc: "Delete a sound (bindings/sidechains pointing at it are dropped).", schema: z.strictObject({ sound_id: idArg }), run(ctx, a) { removeSound(ctx, a.sound_id); } });
+defOp({ name: "remove_sound", group: "audio", doc: "Delete a sound (sidechains pointing at it are dropped).", schema: z.strictObject({ sound_id: idArg }), run(ctx, a) { removeSound(ctx, a.sound_id); } });
 defOp({ name: "delete_sound", group: "audio", doc: "Alias of remove_sound (v0.1 name).", schema: z.strictObject({ sound_id: idArg }), run(ctx, a) { removeSound(ctx, a.sound_id); } });
 
 defOp({
@@ -465,20 +459,17 @@ function capPatch(a: Record<string, unknown>): Record<string, unknown> {
 }
 
 defOp({
-  name: "add_captions", group: "captions", doc: "Word-timed captions from a video layer's speech (source_item_id; mapped through its pieces so cuts/speed stay in sync) or explicit words: style bold-pop|karaoke|subtitle + every set_captions dial.",
-  schema: z.strictObject({ ref: refName, id: z.string().optional(), shot_id: idArg, source_item_id: z.string().optional(), words: z.array(z.strictObject({ text: z.string().min(1), start_ms: msInt, end_ms: msInt })).optional(), x: z.number().optional(), y: z.number().optional(), w: z.number().positive().optional(), start_ms: msInt.optional(), end_ms: msInt.optional(), ...capStyle }),
+  name: "add_captions", group:"captions", doc:"Supply word timings in shot ms, or in source ms with source_item_id to follow cuts and speed.",
+  schema: z.strictObject({ ref: refName, id: z.string().optional(), shot_id: idArg, source_item_id: z.string().optional(), words: z.array(z.strictObject({ text: z.string().min(1), start_ms: msInt, end_ms: msInt })).min(1), x: z.number().optional(), y: z.number().optional(), w: z.number().positive().optional(), start_ms: msInt.optional(), end_ms: msInt.optional(), ...capStyle }),
   async run(ctx, a) {
     const shot = findShot(ctx.p, a.shot_id);
     let words = a.words;
-    if (!words) {
-      if (!a.source_item_id) throw new Error("give words or source_item_id (a video layer with speech)");
+    if (a.source_item_id) {
       const v = mustType(ctx.p, a.source_item_id, "video");
       if (v.shot !== shot) throw new Error("the source video must be in this shot");
       const vi = v.item as VideoItem;
-      const h = await ctx.oracle.hear(vi.src);
-      if (h.asr === "none" || !h.words.length) throw new Error("no transcript available for this video (ASR found no words)");
       words = [];
-      for (const w of h.words) {
+      for (const w of a.words) {
         const s = sourceToTimeline(vi, w.start_ms), e = sourceToTimeline(vi, w.end_ms);
         if (s === null) continue;
         words.push({ text: w.text, start_ms: s, end_ms: Math.max(s + 40, e ?? s + Math.round((w.end_ms - w.start_ms) / (vi.pieces[0].speed ?? 1))) });

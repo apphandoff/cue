@@ -1,10 +1,8 @@
 // v0.2 motion physics: springs, multi-knot Béziers with jumps, keyframe fitting, stagger, bindings, camera rig, pieces, signals.
 import { describe, expect, it } from "vitest";
 import {
-  applyBinding, cameraAt, ease, fitKeyframes, knotEase, laneAt, monotoneCubic, poseAt, shakeOffset, springEase, staggerOffsets,
-  type SignalSampler,
+  applyBinding, cameraAt, ease, fitKeyframes, knotEase, laneAt, monotoneCubic, shakeOffset, springEase, staggerOffsets,
 } from "../src/math.js";
-import { analyzePcm, processTrack } from "../src/media/signals.js";
 import { migrateProject, ProjectSchema, type Binding, type Item, type Shot } from "../src/schema.js";
 
 describe("springs", () => {
@@ -71,19 +69,11 @@ describe("stagger", () => {
 });
 
 describe("signal bindings", () => {
-  const b = (o: Partial<Binding>): Binding => ({ id: "b", prop: "scale", source: "rms", gain: 1, offset: 0, mode: "add", ...o }) as Binding;
+  const b = (o: Partial<Binding>): Binding => ({ id: "b", prop: "scale", source: "layer_prop", gain: 1, offset: 0, mode: "add", ...o }) as Binding;
   it("gain/offset/clamp and add|multiply|replace", () => {
     expect(applyBinding(1, b({ gain: 0.5 }), 0.4)).toBeCloseTo(1.2, 9);
     expect(applyBinding(2, b({ mode: "multiply", offset: 1 }), 0.5)).toBeCloseTo(3, 9);
     expect(applyBinding(9, b({ mode: "replace", clamp: [0, 0.3] }), 0.8)).toBeCloseTo(0.3, 9);
-  });
-  it("laneAt adds bound signals on top of the animated value (global clock)", () => {
-    const it = { id: "t", type: "shape", kind: "rectangle", start_ms: 0, end_ms: 2000, x: 0, y: 0, w: 10, h: 10, scale: 1,
-      bindings: [b({ id: "beat", prop: "scale", source: "beat_onsets", gain: 0.2 })] } as unknown as Item;
-    const signals: SignalSampler = { sample: (_b, tg) => (tg >= 1000 && tg < 1100 ? 1 : 0) };
-    expect(laneAt(it, "scale", 100, { signals, shotStart: 0 })).toBe(1);
-    expect(laneAt(it, "scale", 50, { signals, shotStart: 1000 })).toBeCloseTo(1.2, 9);
-    expect(poseAt(it, 50, { signals, shotStart: 1000 }).scale_x).toBeCloseTo(1.2, 9);
   });
   it("layer_prop bindings follow another layer", () => {
     const leader = { id: "lead", type: "shape", kind: "ellipse", start_ms: 0, end_ms: 1000, x: 100, y: 0, w: 10, h: 10,
@@ -91,25 +81,6 @@ describe("signal bindings", () => {
     const follower = { id: "f", type: "shape", kind: "ellipse", start_ms: 0, end_ms: 1000, x: 0, y: 0, w: 10, h: 10,
       bindings: [b({ prop: "x", source: "layer_prop", source_item_id: "lead", source_prop: "x", mode: "replace", gain: 1 })] } as unknown as Item;
     expect(laneAt(follower, "x", 500, { lookup: (id) => (id === "lead" ? leader : null) })).toBeCloseTo(150, 6);
-  });
-});
-
-describe("signal analysis", () => {
-  it("bands, rms, onsets from PCM; attack/release smoothing", () => {
-    const rate = 44100, n = rate * 2, pcm = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      const t = i / rate, beat = t % 0.5;
-      pcm[i] = Math.sin(2 * Math.PI * 50 * t) * Math.exp(-beat * 12) * 0.8 + Math.sin(2 * Math.PI * 6000 * t) * (t > 1 ? 0.2 : 0);
-    }
-    const a = analyzePcm(pcm, rate);
-    expect(a.onsets_ms.length).toBeGreaterThanOrEqual(3);
-    const mean = (arr: ArrayLike<number>, s: number, e: number) => { let x = 0; for (let i = s; i < e; i++) x += arr[i]; return x / (e - s); };
-    expect(mean(a.high, 120, 190)).toBeGreaterThan(mean(a.high, 10, 90) + 0.1);
-    expect(mean(a.sub, 0, 190)).toBeGreaterThan(0.1);
-    const step = new Float32Array(100); step.fill(1, 50);
-    const slow = processTrack(step, { smooth_ms: 0, attack_ms: 200, release_ms: 50 });
-    expect(slow[55]).toBeLessThan(0.5);
-    expect(slow[99]).toBeGreaterThan(0.9);
   });
 });
 

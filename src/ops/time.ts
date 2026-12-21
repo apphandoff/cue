@@ -54,7 +54,6 @@ export function remapShot(s: Shot, f: TimeMap, newDuration: number): void {
     else delete optics.spline_journey;
   }
   for(const hit of optics?.impact_shake??[])hit.at_ms=r(f(hit.at_ms));
-  if (s.camera.auto) s.camera.auto.points = s.camera.auto.points.map((p) => ({ ...p, t: r(f(p.t)) }));
   for (const e of s.effects ?? []) { if (e.start_ms !== undefined) e.start_ms = r(f(e.start_ms)); if (e.end_ms !== undefined) e.end_ms = r(f(e.end_ms)); }
   s.duration_ms = newDuration;
 }
