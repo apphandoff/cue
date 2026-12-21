@@ -4,6 +4,30 @@ import {
   poseAt, shotOffsets, totalDuration, videoSourceMs,
 } from "../src/math.js";
 import { ProjectSchema, type Item, type Move, type Shot } from "../src/schema.js";
+import {fitRect} from "../src/renderer/scene.js";
+import {apertures,sourceWindow} from "../src/media/decode.js";
+
+it("unions shared samples and keeps an even chroma apron at native density",()=>{
+  const key="a".repeat(64),url="cue-frame://"+key+"/0/";
+  const region=apertures([[{url:url+"left",size:3300,visible:[.25,.25,.5,.75]},
+    {url:url+"right",size:500,visible:[.5,.25,.75,.75]}]],1920).get(key)!;
+  expect(region.size).toBe(1920);
+  const win=sourceWindow(region.bounds,3840,2160)!;
+  expect(win.filter).toBe("crop=1928:1088:956:536,");
+  expect(win.crop).toEqual([956/3840,536/2160,1928/3840,1088/2160]);
+  expect(sourceWindow([0,0,1,1],3840,2160)).toBeUndefined();
+});
+
+it("matches a source landmark across apertures without revealing trimmed pixels",()=>{
+  for(const [w,h] of [[1080,1920],[1920,1080],[900,900]]){
+    const r=fitRect(2000,1000,w,h,"cover",{left:.1,right:.1},{focus_x:.375,focus_y:.5,screen:[.42,.36],zoom:2});
+    expect(r.left+.4*r.width).toBeCloseTo(.42*w);
+    expect(r.top+.5*r.height).toBeCloseTo(.36*h);
+  }
+  const edge=fitRect(2000,1000,500,1000,"cover",{left:.1},{focus_x:0,focus_y:.5,screen:[1,.5],zoom:1});
+  expect(edge.left).toBe(-200);
+  expect(fitRect(2000,1000,500,1000,"contain",{},{focus_x:.5,focus_y:1,screen:[0,0],zoom:1}).top).toBe(0);
+});
 
 const mv = (m: Partial<Move> & Pick<Move, "id" | "prop" | "start_ms" | "end_ms">): Move => ({ ease: "linear", ...m }) as Move;
 

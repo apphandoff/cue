@@ -4,6 +4,7 @@ import { BLEND_MODES, EasingSchema, stackFields, type Piece, type VideoItem, typ
 import { ease, clamp, shotOffsets, monotoneCubic } from "../math.js";
 import { closePieces, remapItem, remapShot, sliceItem, piecesDuration, splitPieces } from "./time.js";
 import { rippleCut } from "./av.js";
+import {ReframeSchema as crop} from "../optics.js";
 
 const speed = z.number().min(0.1).max(16);
 const unit = z.number().min(0).max(1);
@@ -12,7 +13,6 @@ const layout = {
   ...stackFields,opacity:unit.optional(),visible:z.boolean().optional(),
   blend_mode:z.enum([...BLEND_MODES,"soft_light","add"]).optional(),
 };
-const crop = z.strictObject({focus_x:unit.default(0.5),focus_y:unit.default(0.5),zoom:z.number().min(1).default(1)});
 const blur = z.strictObject({blur_radius:z.number().min(0).max(256).default(44),dim_brightness:z.number().min(0).max(2).default(0.56),desaturate:unit.default(0.28)});
 const timing = {
   in_point:msInt.optional(),out_point:msInt.optional(),speed:speed.optional(),reverse:z.boolean().optional(),

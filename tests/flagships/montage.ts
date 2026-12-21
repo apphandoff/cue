@@ -1,61 +1,56 @@
 import {Cut,type Desk,type Fields} from "./session.js";
 
-// The long way home. The orbit of a driveway becomes an arch and finally
-// a walking figure. All camera keys below live on the same 900-frame clock.
+// Elsewhere. Two glances in the same room, with a whole journey between them.
 export function montage(desk:Desk){
   const f=new Cut(desk,"showcase-1-montage");
-  const ms=(frames:number)=>Math.round(frames*1000/30);
-  f.add("swap_theme",{tokens:{ink:"#fffbea",accent:"#ecff38"}});
+  const ms=(frame:number)=>Math.round(frame*1000/30);
   f.add("world",{camera:[
-    [0,1.44,.028,.034,-3],[18,1.085,.013,.007,0],[60,1.13,-.025,0,0],[73,1.36,.02,.033,2],
-    [99,1.12,.012,-.01,0],[154,1.05,.01,0,0],[188,1.32,-.02,.04,-3],
-    [215,1.078,0,0,0],[313,1.16,.03,0,.6],[367,1.12,.02,.01,0],[411,1.31,-.032,-.04,2],
-    [455,1.05,0,0,0],[533,1.137,.012,.009,-1],[582,1.04,-.005,0,0],[620,1.22,0,-.04,0],
-    [678,1.1,0,0,0],[746,1.26,.02,.02,2],[770,1.086,.012,.003,0],[900,1.04,0,0,0],
-  ].map(([t,scale,x,y,rotation])=>({at_ms:ms(t),scale,xy:[x,y],rotation}))});
-  const take=(name:string,end:number,n:number,in_point:number,options:Fields={},throwAngle?:number)=>{
+    [0,1.04,0,0,0],[29,1.085,-.012,.002,0],[40,1.22,-.055,.02,-2],
+    [62,1.084,-.018,0,0],[138,1.12,.014,-.018,0],[170,1.34,.02,.04,3],
+    [200,1.06,0,0,0],[285,1.14,-.017,.015,-1],[343,1.065,0,0,0],
+    [378,1.29,.022,-.024,1.8],[399,1.04,0,0,0],[463,1.04,0,0,0],
+    [483,1.24,.055,0,1.5],[534,1.065,.01,0,0],[615,1.105,-.026,.01,-.4],
+    [663,1.31,0,-.055,-2],[688,1.09,0,0,0],[765,1.19,-.01,-.04,0],
+    [794,1.045,0,0,0],[840,1.015,0,0,0],
+  ].map(([frame,scale,x,y,rotation])=>({at_ms:ms(frame),scale,xy:[x,y],rotation}))});
+  function take(name:string,end:number,n:number,in_point:number,options:Fields={},throwAngle?:number){
     const t=f.length;
     f.view(name,ms(end)-t);
     f.take("v_"+name,n,{in_point,...options});
-    f.on("color_grade_and_looks",{look_preset:"teal_warm_skin",look_strength:.46,skin_protect:.95,
-      exposure:n===4?.23:n===6?.18:0,vibrance:.18,contrast:1.088,vignette:{intensity:.17}});
+    f.on("color_grade_and_looks",{look_preset:"teal_warm_skin",look_strength:.48,skin_protect:.97,
+      exposure:n===7?.34:n===6?.22:0,vibrance:.2,contrast:n===7?1.68:1.105,vignette:{intensity:.22},
+      ...(n===7?{temperature:.095,tint:.054,saturation:1.18,contrast_pivot:.425}:{})});
     if(throwAngle!==undefined){
       f.add("transitions",{to_shot_id:name,type:"whip_throw",carry_velocity:true,
-        straddle_bias:"-4f/+4f",duration_ms:267,direction_angle:throwAngle,blur_strength:.82});
+        straddle_bias:"-4f/+4f",duration_ms:267,direction_angle:throwAngle,blur_strength:.8});
       f.sound("whoosh",t,-16);
     }
-  };
-  function mark(content:string,start:number,land:number,exit:number,y:number,dx:number,size:number){
-    const id="word"+start,impact=id+"In",out=id+"Out";
-    f.on("text_and_captions",{id,content,font_family:"Anton",font_size:size,font_weight:400,x:0,y,
-      alignment:"center",max_width:1080,letter_spacing:"-0.025em",ink_bounds_align:true,
-      color:content==="THE"?"$ink":"$accent",auto_clear_stack:false});
-    f.cause(impact,"cut",ms(land),{lead_ms:ms(land-start),settle_ms:187,tail_ms:222,mass:2.2,direction:[dx,.35]});
-    f.cause(out,"camera",ms(exit),{lead_ms:60,settle_ms:145,tail_ms:125,mass:.3});
-    f.track(id,{start_ms:ms(start),end_ms:ms(exit+9),birth:{cause:impact,from_scale:.5,overshoot:.065},
-      release:{cause:out,travel:[dx,-.18],depth:.13}});
-    f.sound("tick",ms(land),-16);
   }
-  take("leave",71,4,240,{speed:1.12});
-  mark("TAKE",8,13,45,1240,-1.23,354);
-  take("drive",99,3,320,{reframe_crop:{focus_x:.494,zoom:1.11}},-83);
-  take("circle",112,1,3800);
-  take("roof",157,2,8240,{speed:1.31});
-  mark("THE",115,120,153,920,1.27,510);
-  take("horizon",211,6,4900,{speed_ramp:[{t:0,speed:1.1},{t:900,speed:2.44},{t:1800,speed:.91}]},6);
-  take("avenue",329,12,2700,{speed_ramp:[{t:0,speed:2.13},{t:2300,speed:.94},{t:3933,speed:1.45}]});
-  mark("LONG",214,220,294,267,-1.3,365);
-  take("walk",398,19,420,{speed:1.07},87);
-  take("arch",414,12,15130);
-  take("step",443,4,4090,{reframe_crop:{focus_x:.46,focus_y:.68,zoom:1.21}});
-  take("outside",580,16,813,{speed:1.09});
-  mark("WAY",451,456,512,1240,1.24,412);
-  take("through",641,12,16590,{speed:1.8},-3);
-  take("street",692,6,16210);
-  take("over",707,1,14890);
-  take("arrival",757,3,9540,{speed:1.53});
-  take("home",900,19,2550,{speed:.94},96);
-  f.quiet(ms(805),ms(900));
-  f.music("rush",-4,{hard_mute_drop:[{at_ms:ms(394),resume_ms:ms(443),ramp_ms:25}]});
+  const gaze={focus_x:.5,focus_y:.27,screen:[.46,.39],zoom:2.05};
+  take("look",36,7,4080,{reframe_crop:gaze});
+  take("portico",153,12,0,{speed_ramp:[{t:0,speed:2.8},{t:1450,speed:1.16},{t:3900,speed:2.6}]});
+  take("gate",167,12,12500,{reframe_crop:{zoom:1.4,focus_y:.37}});
+  take("road",261,6,9800,{speed_ramp:[{t:0,speed:2.4},{t:1010,speed:1.06},{t:3133,speed:1.47}]},-85);
+  f.cause("flight","cut",ms(182),{lead_ms:174,settle_ms:240,tail_ms:480,mass:1.8,direction:[0,-1]});
+  f.cause("vanish","camera",ms(249),{lead_ms:90,settle_ms:198,tail_ms:300,mass:.44});
+  f.on("text_and_captions",{id:"title",content:"Elsewhere",font_family:"Space Grotesk",font_size:"8%",
+    font_weight:700,letter_spacing:"-0.064em",alignment:"center",vertical_alignment:"center",color:"#fff3cb",
+    track:{attach:[.5,.52],start_ms:ms(176),end_ms:ms(265),birth:{cause:"flight",from_scale:.16,overshoot:.025},
+      release:{cause:"vanish",travel:[0,-.67],depth:.24}}});
+  f.sound("tick",ms(182),-14);
+  take("roofs",301,2,4300,{speed:1.9,reframe_crop:{focus_x:.59,screen:[.5,.5]}});
+  take("drive",358,1,2730,{speed:1.44});
+  take("door",378,3,1500,{reframe_crop:{focus_x:.545,zoom:1.36,screen:[.5,.4]}});
+  take("profile",394,5,800,{reframe_crop:{focus_x:.54,focus_y:.33,zoom:1.37,screen:[.46,.415]}});
+  take("back",479,7,5767,{reframe_crop:gaze});
+  f.quiet(ms(399),ms(463));
+  take("orbit",572,3,7400,{speed:1.71},177);
+  take("garden",638,2,14120,{speed:1.49});
+  take("street",660,1,14800,{speed:2});
+  take("runway",752,6,18670,{speed_ramp:[{t:0,speed:2.6},{t:1670,speed:.98},{t:3067,speed:2.1}]},-92);
+  take("otherSide",789,12,20210,{speed:1.96});
+  take("here",900,7,8960,{reframe_crop:{...gaze,screen:[.52,.39],zoom:1.62}});
+  f.quiet(ms(840),ms(900));
+  f.music("rush",-4,{hard_mute_drop:[{at_ms:ms(394),resume_ms:ms(478),ramp_ms:25}]});
   return f;
 }

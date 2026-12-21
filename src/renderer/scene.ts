@@ -709,15 +709,7 @@ class ShotBuilder {
     const W = pose.w ?? this.W, H = pose.h ?? this.H;
     const d = this.sc.media.dims(it.src);
     const crop = { top: this.num(it, "crop_top", t), right: this.num(it, "crop_right", t), bottom: this.num(it, "crop_bottom", t), left: this.num(it, "crop_left", t) };
-    const fit = fitRect(d.w, d.h, W, H, it.fit ?? "cover", crop);
-    if (it.type === "video" && it.reframe_crop) {
-      const {focus_x,focus_y,zoom} = it.reframe_crop;
-      fit.width *= zoom; fit.height *= zoom;
-      fit.left = (W-fit.width)*focus_x;
-      fit.top = (H-fit.height)*focus_y;
-      fit.clip_left = Math.max(0,fit.left); fit.clip_top = Math.max(0,fit.top);
-      fit.clip_w = Math.min(W,fit.width); fit.clip_h = Math.min(H,fit.height);
-    }
+    const fit = fitRect(d.w, d.h, W, H, it.fit ?? "cover", crop, it.type==="video"?it.reframe_crop:undefined);
     let url: string;
     if (it.type === "video") { const s = videoSourceAt(it, mediaClock(it,t,this.fps)); url = this.sc.media.videoFrame(it, s.src_ms, s.piece); }
     else url = this.sc.media.url(this.sc.media.asset(it.src));
@@ -1810,13 +1802,21 @@ export function sceneAtShot(sc: SceneCtx, shot: Shot, local: number): FrameScene
 
 // ───────────────────────────── shared pure helpers ─────────────────────────────
 
-export function fitRect(nw: number, nh: number, W: number, H: number, fit: "cover" | "contain" | "fill" = "cover", crop: { top?: number; right?: number; bottom?: number; left?: number } = {}) {
+export function fitRect(nw: number, nh: number, W: number, H: number, fit: "cover" | "contain" | "fill" = "cover", crop: { top?: number; right?: number; bottom?: number; left?: number } = {}, reframe?:VideoItem["reframe_crop"]) {
   const l = crop?.left ?? 0, r = crop?.right ?? 0, t = crop?.top ?? 0, b = crop?.bottom ?? 0;
   const cx = l * nw, cy = t * nh, cw = Math.max(1, nw * (1 - l - r)), ch = Math.max(1, nh * (1 - t - b));
   let sx: number, sy: number;
   if (fit === "fill") { sx = W / cw; sy = H / ch; }
   else { const s = fit === "cover" ? Math.max(W / cw, H / ch) : Math.min(W / cw, H / ch); sx = sy = s; }
-  const ox = (W - cw * sx) / 2, oy = (H - ch * sy) / 2;
+  const {focus_x=.5,focus_y=.5,zoom=1,screen}=reframe??{};
+  sx*=zoom; sy*=zoom;
+  // Solve in the retained source rectangle. Cover cannot reveal outside
+  // pixels, and contain cannot push its letterboxed axis off the stage.
+  function offset(view:number,span:number,focus:number,target?:number){
+    const gap=view-span;
+    return target===undefined?gap*focus:clamp(view*target-span*focus,Math.min(0,gap),Math.max(0,gap));
+  }
+  const ox=offset(W,cw*sx,focus_x,screen?.[0]),oy=offset(H,ch*sy,focus_y,screen?.[1]);
   return { left: ox - cx * sx, top: oy - cy * sy, width: nw * sx, height: nh * sy, clip_left: Math.max(0, ox), clip_top: Math.max(0, oy), clip_w: Math.min(W, cw * sx), clip_h: Math.min(H, ch * sy) };
 }
 

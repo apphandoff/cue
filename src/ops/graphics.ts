@@ -2,13 +2,14 @@ import { z } from "zod";
 import { cardSchema,diagramSchema } from "../graphics.js";
 import { defOp,idArg,insertItem,msInt,refName,findShot } from "../ops-core.js";
 import { stackFields } from "../schema.js";
+import type { ReframeSchema } from "../optics.js";
 import { IMAGE_EXT } from "../media/ffprobe.js";
 import path from "node:path";
 import {lookup,palette} from "../tokens.js";
 
 const place={...stackFields,id:idArg.optional(),ref:refName,shot_id:idArg,parent_id:idArg.optional(),x:z.number().default(0),y:z.number().default(0),
   width:z.number().positive().optional(),height:z.number().positive().optional(),start_ms:msInt.default(0),end_ms:msInt.optional()};
-type Source=string|{src:string;in_point:number;muted:boolean;reframe_crop?:{focus_x:number;focus_y:number;zoom:number}};
+type Source=string|{src:string;in_point:number;muted:boolean;reframe_crop?:z.infer<typeof ReframeSchema>};
 defOp({
   name:"cards_shapes_and_graphics",group:"studio",doc:"Build an editable card or vector graphic. Points use local pixels. Use duration_ms 0 for a fixed progress dial. Animated charts stagger in list order.",
   schema:z.strictObject({...place,graphic:z.union([cardSchema,diagramSchema])}),

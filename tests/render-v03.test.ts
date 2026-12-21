@@ -2,7 +2,8 @@ import {afterAll,describe,expect,it} from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import {callTool, shutdown} from "../src/tools.js";
-import type {exportVideo} from "../src/media/export.js";
+import {decodeWindows,type exportVideo} from "../src/media/export.js";
+import type {Segment} from "../src/media/chunks.js";
 import {colorTagAndPtsCheck,packetReport,tag709} from "../src/media/integrity.js";
 import {run} from "../src/media/ffprobe.js";
 import {sampleSelection} from "../src/media/sampling.js";
@@ -22,6 +23,15 @@ afterAll(async()=>{
 });
 
 describe("v0.3 public range, cache and review path",()=>{
+  it("never changes the decoded aperture when a neighbouring chunk hits cache",()=>{
+    const segment=(start:number,left:number,size:number)=>({
+      start,count:1,pre:0,samples:[[{url:"cue-frame://"+"a".repeat(64)+"/"+start*33+"/person",
+        size,visible:[left,0,.9,1]}]],
+    } as Segment);
+    const chunks=[segment(0,.2,3840),segment(1,.2,3500),segment(2,.4,3500),segment(3,.4,900)];
+    expect(decodeWindows(chunks,1920).map(w=>w.length)).toEqual([2,1,1]);
+  });
+
   it("keeps shared words and reveal slots fixed and separates stacked italic ink in Chromium",async()=>{
     const root=path.join(project,"lockup"),shot_id="caption";
     await callTool("project_init",{path:root,resolution:[960,720],fps:30});

@@ -166,7 +166,7 @@ export interface Command {
   scene:FrameScene;
   draws:Record<string,Draw[]>;
   ground:string[];
-  samples:{url:string;size:number}[];
+  samples:{url:string;size:number;visible?:Rect}[];
 }
 export function walkDraws(draws:Draw[],visit:(draw:Draw)=>void){
   for(const d of draws)if(d.group)walkDraws(d.group,visit);else visit(d);
@@ -198,7 +198,9 @@ export function compileCommand(scene:FrameScene):Command{
           if(!d.url?.startsWith("cue-frame://"))return;
           const size=Math.max(d.rect[2]/Math.max(.0001,Math.hypot(d.inv[0],d.inv[1])),
             d.rect[3]/Math.max(.0001,Math.hypot(d.inv[3],d.inv[4])));
-          command.samples.push({url:d.url,size});
+          const [x,y,w,h]=d.rect,[l,t,a,b]=d.clip;
+          const visible:Rect=[(l-x)/w,(t-y)/h,(l+a-x)/w,(t+b-y)/h];
+          command.samples.push({url:d.url,size,visible});
         });
       }
       pl.nodes=[];
@@ -284,7 +286,16 @@ export function prepareTape(commands:Command[]){
         });
         if(mask)stills.push(async()=>{mask.image=await still(mask.url);});
         if(!url)return;
-        if(url.startsWith("cue-frame://"))requests.push({url,apply:pic=>{d.pixels=pic.image;d.rotation=pic.rotation;}});
+        if(url.startsWith("cue-frame://")){
+          const [x,y,w,h]=d.rect;
+          requests.push({url,apply:pic=>{
+            d.pixels=pic.image;d.rotation=pic.rotation;
+            if(pic.crop){
+              const [u,v,a,b]=pic.crop;
+              d.rect=[x+w*u,y+h*v,w*a,h*b];
+            }
+          }});
+        }
         else if(url.startsWith("packet:"))mattes.push(async()=>{d.pixels=await loadMatte(url.slice(7));d.stamp=url;});
         else stills.push(async()=>{d.pixels=await still(url);d.stamp=url;});
       });

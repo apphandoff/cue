@@ -6,15 +6,38 @@ import {sampleClock,sampleSelection} from "./sampling.js";
 import {probe} from "./ffprobe.js";
 import type {FileServer} from "../renderer/browser.js";
 import type {DecodeJob} from "../renderer/types.js";
+import type {Command,Rect} from "../renderer/direct.js";
+export type Samples=Command["samples"][];
 
-export type Samples={url:string;size:number}[][];
+// Keep the visible source pixels before FFmpeg scales a wide source for a
+// narrow viewport. Align to chroma pairs and retain a filtering apron.
+export function sourceWindow(visible:Rect,w:number,h:number){
+  const [l,t,r,b]=visible;
+  if(!visible.every(Number.isFinite)||w%2||h%2)return;
+  const left=Math.max(0,2*Math.floor(l*w/2)-4),top=Math.max(0,2*Math.floor(t*h/2)-4);
+  const width=Math.min(w,2*Math.ceil(r*w/2)+4)-left,height=Math.min(h,2*Math.ceil(b*h/2)+4)-top;
+  if(width<=0||height<=0||width===w&&height===h)return;
+  const crop:Rect=[left/w,top/h,width/w,height/h];
+  return {crop,width,height,filter:`crop=${width}:${height}:${left}:${top},`};
+}
+export function apertures(frames:Samples,maxDim:number){
+  const map=new Map<string,{size:number;bounds:Rect}>();
+  for(const scene of frames)for(const {url,size,visible} of scene){
+    const source=url.slice(12,76),[l,t,r,b]=visible??[0,0,1,1];
+    const region=map.get(source)??{size:0,bounds:[1,1,0,0] as Rect};
+    const a=region.bounds;
+    a[0]=Math.min(l,a[0]);a[1]=Math.min(t,a[1]);
+    a[2]=Math.max(r,a[2]);a[3]=Math.max(b,a[3]);
+    region.size=Math.max(region.size,Math.min(maxDim,Math.ceil((size||Infinity)/64)*64));
+    map.set(source,region);
+  }
+  return map;
+}
 function requests(frames:Samples){
   const refs=new Map<string,Map<string,number[]>>();
-  const sizes=new Map<string,number>();
   for(const [i,scene] of frames.entries()){
-    for(const {url,size} of scene){
+    for(const {url} of scene){
       const key=url.slice(12,76)+"/"+url.split("/").at(-1);
-      sizes.set(key.slice(0,64),Math.max(sizes.get(key.slice(0,64))??0,size||Infinity));
       let entry=refs.get(key);
       if(!entry)refs.set(key,entry=new Map());
       let times=entry.get(url);
@@ -37,12 +60,14 @@ function requests(frames:Samples){
       for(const [u,indices] of entry)lane.entry.set(u,indices);
     }
   }
-  return lanes.map(l=>({...l,maxSize:sizes.get(l.key)!}));
+  return lanes;
 }
 export type SourceJob=Omit<DecodeJob,"raw">&{range:{args:string[];bytes:number}};
 export async function decodeJobs(files:FileServer,frames:Samples,sources:Map<string,string>,maxDim:number){
   const result:SourceJob[]=[];
-  for(const {key,entry,maxSize} of requests(frames)){
+  const regions=apertures(frames,maxDim);
+  for(const {key,entry} of requests(frames)){
+    const {size:limit,bounds}=regions.get(key)!;
     const file=sources.get(key);
     if(!file)throw new Error("unknown media reference "+key);
     const info=await probe(file);
@@ -85,9 +110,10 @@ export async function decodeJobs(files:FileServer,frames:Samples,sources:Map<str
       // FFmpeg is also the fallback for formats the platform decoder rejects
       // (e.g. 4:2:2 HEVC and ProRes 4444). Preserve straight alpha on import.
       const alpha=/^(yuva|gbrap|rgba|bgra|argb|abgr|ya|ayuv)/.test(info.pix_fmt??"");
-      const limit=Math.min(maxDim,Math.ceil(maxSize/64)*64);
-      const scale=Math.min(1,limit/Math.max(info.width!,info.height!));
-      const width=Math.max(2,Math.round(info.width!*scale/2)*2),height=Math.max(2,Math.round(info.height!*scale/2)*2);
+      const area=sourceWindow(bounds,info.width!,info.height!);
+      const w=area?.width??info.width!,h=area?.height??info.height!;
+      const scale=Math.min(1,limit/Math.max(w,h));
+      const width=Math.max(2,Math.round(w*scale/2)*2),height=Math.max(2,Math.round(h*scale/2)*2);
       // Preserve straight alpha for camera overlays. Opaque sources can be
       // uploaded as planar samples at 3/8 the cost of full RGBA.
       const format=alpha?"RGBA":"I420";
@@ -95,13 +121,13 @@ export async function decodeJobs(files:FileServer,frames:Samples,sources:Map<str
       // Skip unwanted native samples before scaling or passing pixels over
       // the pipe. This halves traffic for a 60 Hz overlay on a 30 Hz stage.
       const select=samples.length===last-first+1?"":sampleSelection(samples,first)+",";
-      const filter=`${select}scale=${width}:${height}:flags=bicubic${matrix},format=${alpha?"rgba":"yuv420p"}`;
+      const filter=`${select}${area?.filter??""}scale=${width}:${height}:flags=bicubic${matrix},format=${alpha?"rgba":"yuv420p"}`;
       const ff=["-v","error","-threads",s.codec_name==="hevc"?"6":"4","-ss",seek(first),"-i",file,"-an","-sn",
         "-filter_threads","3","-vf",filter,"-fps_mode","passthrough",
         "-frames:v",String(samples.length),"-f","rawvideo","pipe:1"];
       const range={args:ff,bytes:width*height*(alpha?4:1.5)*samples.length};
       result.push({key,url:files.url(file)+"?v="+key,config,offset,units,uses,
-        format,first,last,width,height,range});
+        format,first,last,width,height,range,crop:area?.crop});
     }
   }
   return result;

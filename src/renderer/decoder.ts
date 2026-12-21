@@ -4,6 +4,7 @@
 import type {DecodeJob} from "./types.js";
 
 export interface Picture {
+  crop?:DecodeJob["crop"];
   image: VideoFrame|ImageBitmap;
   rotation:number;
 }
@@ -93,7 +94,7 @@ class Decoder {
   private retain(i:number,frame:VideoFrame){
     if(this.seen.has(i)||this.closing||(this.releaseAt.get(i)??-1)<this.present){frame.close();return;}
     this.seen.add(i);
-    this.buffer.set(i,{image:frame,rotation:this.cropRotation});
+    this.buffer.set(i,{image:frame,rotation:this.cropRotation,crop:this.hw?undefined:this.job.crop});
     // With reverse, loop and delayed clone sources release the decoder
     // surface early. Avoid starving NVDEC while retaining the exact pixels.
     if(this.hw&&this.detachedSamples.has(i)){

@@ -6,7 +6,7 @@ import { diagramSchema } from "./graphics.js";
 import { studioMaterial,groundSchema } from "./materials.js";
 import { defaults, tokenSchema } from "./tokens.js";
 import { linkSchema, macroSchema, spaceSchema } from "./recipe.js";
-import { OpticsSchema, motionBase, revealBase } from "./optics.js";
+import { OpticsSchema, ReframeSchema, motionBase, revealBase } from "./optics.js";
 
 // ───────────────────────────── enums ─────────────────────────────
 
@@ -451,7 +451,7 @@ const FitSchema = z.enum(["cover", "contain", "fill"]);
 export const VideoItemSchema = z.strictObject({
   ...baseFields, cutout:isolationSchema.optional(), type: z.literal("video"), src: z.string().min(1),
   pieces: z.array(PieceSchema).min(1).max(8192),
-  reframe_crop:z.strictObject({focus_x:z.number().min(0).max(1),focus_y:z.number().min(0).max(1),zoom:z.number().min(1)}).optional(),
+  reframe_crop:ReframeSchema.optional(),
   blurred_bg_dials:z.strictObject({blur_radius:z.number().nonnegative(),dim_brightness:z.number().nonnegative(),desaturate:z.number().min(0).max(1)}).optional(),
   fit: FitSchema.optional(),
   audio: ClipAudioSchema.optional(),

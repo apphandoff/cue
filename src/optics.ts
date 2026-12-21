@@ -3,6 +3,10 @@ import * as M from "./renderer/mat.js";
 import type { CameraPose } from "./math.js";
 
 const px=z.number(),unit=z.number().min(0).max(1),ms=z.number().int().nonnegative();
+export const ReframeSchema=z.strictObject({
+  focus_x:unit.default(.5),focus_y:unit.default(.5),zoom:px.min(1).default(1),
+  screen:z.tuple([unit,unit]).optional().describe("Place the normalized source focus at this normalized screen point, limited by available image edges. Defaults to the same point."),
+});
 const point=z.strictObject({t:ms,pan_x:px,pan_y:px,zoom:px.positive(),rotation_deg:px.optional()});
 export const ShutterSchema=z.strictObject({
   shutter_angle:px.min(0).max(360).default(180),

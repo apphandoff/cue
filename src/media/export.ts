@@ -12,7 +12,7 @@ import {cueDir,ensureDir} from "../store.js";
 import {Renderer,type Stage} from "../renderer/browser.js";
 import type {DecodeJob,EncoderSettings} from "../renderer/types.js";
 import {collectAudio,measureLoudness} from "./audio.js";
-import {decodeJobs,type SourceJob} from "./decode.js";
+import {apertures,decodeJobs,type SourceJob} from "./decode.js";
 import {sampleClock} from "./sampling.js";
 import {audioCache,Fingerprints,planSegments,publish,type Plan,type Segment} from "./chunks.js";
 import {colorTagAndPtsCheck,packetReport,set709,tag709,vui709} from "./integrity.js";
@@ -176,10 +176,12 @@ export async function verifyVideo(file: string, expect: { width: number; height:
 // A GOP boundary is an encoder and cache boundary. Reuse decoder reference
 // pictures only for adjacent forward reads of the same source. Seeking an
 // individual missing GOP remains fully independent of the other tapes.
-export function decodeWindows(segments:Segment[]){
+export function decodeWindows(segments:Segment[],maxDim=Infinity){
   const windows:Segment[][]=[];
+  let active=apertures([],maxDim);
   for(const s of segments){
     const group=windows.at(-1),prev=group?.at(-1);
+    const next=apertures(s.samples,maxDim);
     let reuse=false;
     if(group&&prev&&prev.start+prev.count===s.start&&!s.pre&&group.length<4){
       for(const a of prev.samples.at(-1)??[])for(const b of s.samples[0]){
@@ -187,8 +189,18 @@ export function decodeWindows(segments:Segment[]){
         if(a.url.slice(0,77)===b.url.slice(0,77)&&dt>=0&&dt<160)reuse=true;
       }
     }
-    if(group&&reuse)group.push(s);
-    else windows.push([s]);
+    // A neighbouring chunk must never change a shared source's crop or
+    // sampling density. An isolated cache miss must draw the same pixels.
+    if(reuse)for(const [id,b] of next){
+      const a=active.get(id);
+      if(a&&(a.size!==b.size||a.bounds.some((x,i)=>x!==b.bounds[i])))reuse=false;
+    }
+    if(group&&reuse){
+      group.push(s);
+      for(const [id,b] of next)active.set(id,b);
+    }else{
+      windows.push([s]);active=next;
+    }
   }
   return windows;
 }
@@ -268,7 +280,7 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
   try{
     const setupStart=performance.now();
     let indexMs=0;
-    const windows=decodeWindows(misses);
+    const windows=decodeWindows(misses,Math.max(project.stage.width,project.stage.height));
     W=Math.min(windows.length,limit);
     const indexed=indexActive(r,plan,windows,Math.max(project.stage.width,project.stage.height))
       .finally(()=>{indexMs=performance.now()-setupStart;});

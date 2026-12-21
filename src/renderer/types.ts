@@ -125,6 +125,7 @@ export interface EncoderSettings {
   width:number;height:number;fps:number;codec:string;kind:"avc"|"hevc";q:number;gop:number;
 }
 export interface DecodeJob {
+  crop?:[number,number,number,number];
   key:string;url:string;offset:number;
   config?:{codec:string;description:string;width:number;height:number;rotation:number};
   units:{offset:number;size:number;key:boolean;index:number;pts:number}[];
