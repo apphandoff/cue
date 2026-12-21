@@ -9,10 +9,13 @@ export function stylized(desk:Desk){
   const f=new Cut(desk,"showcase-3-stylized",1920,1080);
   f.add("swap_theme",{tokens:dawn});
   f.add("world",{room:{light:[-.58,-.72],temperature:"$surface",recoil:.39},
-    camera:[[0,1.09,0],[1370,1.027,0],[4200,1.065,-.014],[6100,1.063,-.021],[6570,1.09,-.026],
+    camera:[[0,1.18,-.018,-.04],[790,1.036,0],[1680,1.06,0],[2100,1.115,-.022],
+      [3520,1.1,-.018],[4660,1.85,-.174,-.163],[5350,2.12,-.194,-.203],
+      [5840,2.18,-.189,-.205],[6500,1.09,-.026],
       [9150,1.08,0],[14000,1.041,.008],[15700,1.25,-.011],[20280,1.116,.022],
-      [24600,1.03,0],[28230,1.13,-.012],[32160,1.06,0],[33333,1.03,-.006],[35000,1.12,-.016],
-      [40000,1.025,0]].map(([at_ms,scale,x])=>({at_ms,scale,xy:[x,0]}))});
+      [24600,1.03,0],[28230,1.13,-.012],[32160,1.06,0],[33333,1.03,-.006],
+      [34150,2.08,-.187,-.199],[35200,2.12,-.194,-.203],[36190,1.075,-.014],
+      [36640,1.03,0],[40000,1.146,-.014,-.026]].map(([at_ms,scale,x,y=0])=>({at_ms,scale,xy:[x,y]}))});
   function paper(name:string,duration:number){
     f.view(name,duration);
     f.on("backgrounds_and_scrims",{ground:{type:"textured_color",color:"$surface",noise:.042,mottle:.27,speckle:.086}});
@@ -59,7 +62,7 @@ export function stylized(desk:Desk){
   type("noun","in streets.",886,596,174,966,"$accent");
   f.cause("begin","gesture",213,{lead_ms:173,mass:1.35,direction:[.55,.1]});
   f.cause("open","gesture",1917,{lead_ms:124,mass:3.4,direction:[-.58,-.68],settle_ms:257});
-  f.cause("inside","camera",5460,{lead_ms:86,mass:1.5,settle_ms:320,tail_ms:436});
+  f.cause("inside","camera",3460,{lead_ms:86,mass:1.5,settle_ms:320,tail_ms:436});
   f.track("verb",{material:"paper",birth:{cause:"begin",from_scale:.84,overshoot:.037},
     release:{cause:"inside",travel:[.91,0]}});
   f.track("noun",{birth:{cause:"open",from_scale:.65},release:{cause:"inside",travel:[.73,.29]}});
@@ -69,8 +72,8 @@ export function stylized(desk:Desk){
   paper("spine",8033);
   type("block","block",162,520,251,1512,"$surface");
   f.cause("row","camera",9580,{lead_ms:193,mass:.95});
-  f.track("block",{birth:{cause:"row",from_scale:.81},end_ms:15133,material:"paper",
-    path:[{at_ms:9233,xy:[.48,.62]},{at_ms:14650,xy:[.654,.61]},{at_ms:15133,xy:[1.55,.42]}]});
+  f.track("block",{birth:{cause:"row",from_scale:.81},end_ms:14533,material:"paper",
+    path:[{at_ms:9233,xy:[.48,.62]},{at_ms:14080,xy:[.654,.61]},{at_ms:14533,xy:[1.55,.42]}]});
   city("curve",2,4730,3967,"$glow");
   city("corner",3,6520,2267,"$accent");
   city("passage",12,2960,6433,"$bg");
