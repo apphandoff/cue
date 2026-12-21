@@ -1,4 +1,9 @@
 import {Cut,type Desk,type Fields} from "./session.js";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import {contentHash} from "../../src/media/frames.js";
+import type {exportVideo} from "../../src/media/export.js";
 
 // Elsewhere. Two glances in the same room, with a whole journey between them.
 export function montage(desk:Desk){
@@ -53,4 +58,35 @@ export function montage(desk:Desk){
   f.quiet(ms(840),ms(900));
   f.music("rush",-4,{hard_mute_drop:[{at_ms:ms(394),resume_ms:ms(478),ramp_ms:25}]});
   return f;
+}
+
+// The outgoing street ends at frame 660. Its velocity is sampled by the
+// four incoming handle frames even though its image stops at frame 659.
+export async function proveLocalEdit(f:Cut,master:Awaited<ReturnType<typeof exportVideo>>){
+  const name="before-throw",project=f.project;
+  const read=()=>JSON.parse(fs.readFileSync(path.join(project,"project.json"),"utf8"));
+  const snapshot=read();
+  const hashes=(v:typeof master)=>v.chunk_render_cache.segments.map(({key})=>
+    contentHash(path.join(project,".cue","cache","chunks",key+".h264")));
+  const before=hashes(master);
+  await f.request("save_checkpoint",{name});
+  try{
+    await f.request("apply_edits",{measure:false,ops:[
+      {op:"cause",id:"push",trigger:"camera",impact_ms:20000,lead_ms:0,settle_ms:550,tail_ms:1450,mass:3,direction:[0,-1]},
+      {op:"add_animation",item_id:"v_street",prop:"y",from_delta:0,to_delta:-58,start_ms:0,end_ms:733,ease:"linear"},
+    ]});
+    const start=performance.now();
+    const edited:typeof master=await f.request("export_video",{output_path:path.join(project,"local-edit.mp4")});
+    const elapsed_ms=performance.now()-start;
+    const after=hashes(edited),cache=edited.chunk_render_cache;
+    const changed=cache.segments.filter((_,i)=>before[i]!==after[i]).map(s=>s.start);
+    assert.equal(after.length,15);
+    assert.deepEqual(changed,[600,660]);
+    assert.deepEqual(cache.segments.filter(s=>!s.hit).map(s=>s.start),changed);
+    assert.ok(cache.audio_hit&&edited.verify.ok&&edited.verify.decoded_frames===900);
+    return {before,after,changed,elapsed_ms,sha256:contentHash(edited.path),cache};
+  }finally{
+    await f.request("revert_checkpoint",{name});
+    assert.deepEqual(read(),snapshot);
+  }
 }

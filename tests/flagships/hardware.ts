@@ -8,7 +8,7 @@ import {contentHash} from "../../src/media/frames.js";
 import {shaderRevision} from "../../src/media/graph.js";
 import {Desk,output,reel,roots} from "./session.js";
 import {editorial} from "./editorial.js";
-import {montage} from "./montage.js";
+import {montage,proveLocalEdit} from "./montage.js";
 import {stylized} from "./stylized.js";
 import {studio} from "./studio.js";
 
@@ -32,13 +32,15 @@ assert.match(provenance.gpu,/GTX 1050 Ti/);
 const stamp=commit.slice(0,8)+"-"+Date.now();
 const report=path.join(output,"v0.3-scoreboard-"+stamp+".json");
 const runs:unknown[]=[],failures:string[]=[];
+let incremental:unknown;
 function save(complete=false){
-  fs.writeFileSync(report,JSON.stringify({provenance,complete,runs,failures},null,2));
+  fs.writeFileSync(report,JSON.stringify({provenance,complete,runs,failures,incremental},null,2));
 }
 save();
 console.log(report);
 for(const make of [studio,montage,editorial,stylized]){
   let expected:string|undefined;
+  const copies=new Map<string,string>();
   for(let i=1;i<=3;i++){
     // Every pair starts a new MCP process with a brand new project directory.
     // The warm export shares the process but must encode every frame again.
@@ -78,9 +80,28 @@ for(const make of [studio,montage,editorial,stylized]){
           deterministic:sha256===expected,no_png:png.size===0,
         };
         for(const [key,ok] of Object.entries(checks))if(!ok)failures.push(label+" "+key);
-        runs.push({label,elapsed_ms,fps,sha256,checks,png:[...png],result});
+        // Measure and hash the independent export before sharing storage.
+        // Keep every distinct bitstream, including non-reproducible runs.
+        const identical=copies.get(sha256);
+        runs.push({label,elapsed_ms,fps,sha256,checks,png:[...png],result,identical});
         save();
         console.log(label,fps.toFixed(2),result.gpu_fps,st,checks);
+        if(identical){
+          const link=output_path+".link";
+          fs.linkSync(identical,link);
+          fs.renameSync(link,output_path);
+        }else copies.set(sha256,output_path);
+        if(condition==="warm"&&make===montage&&i===3){
+          const edit=await proveLocalEdit(film,result);
+          incremental={...edit,speedup:elapsed_ms/edit.elapsed_ms};
+          save();
+        }
+        if(condition==="warm")for(const {key} of c.segments){
+          assert.match(key,/^[a-f0-9]{64}$/);
+          const chunk=path.join(cache,"chunks",key+".h264");
+          fs.unlinkSync(chunk);
+          fs.unlinkSync(chunk+".sha256");
+        }
       }
     }finally{await desk.close();}
   }
