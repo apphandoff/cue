@@ -468,7 +468,12 @@ async function encodeFrame(c:Compositor): Promise<void> {
   });
   if(encErr)throw new Error(encErr);
   const us = 1e6 / encCfg.fps;
-  const vf = c.videoFrame(canvas.width,canvas.height,Math.round(encN*us),Math.round(us));
+  const {width,height}=canvas,stride=Math.ceil(width/4)*4,bytes=c.takePixels();
+  const timestamp=Math.round(encN*us),duration=Math.round(us);
+  const init:VideoFrameBufferInit & {transfer:ArrayBuffer[]}={format:"NV12",codedWidth:width,codedHeight:height,timestamp,duration,
+      layout:[{offset:0,stride},{offset:stride*height,stride}],transfer:[bytes.buffer],
+      colorSpace:{matrix:"bt709",primaries:"bt709",transfer:"bt709",fullRange:false}};
+  const vf=new VideoFrame(bytes,init);
   const opts: Record<string, unknown> = { keyFrame: encN % encCfg.gop === 0 };
   opts[encCfg.kind] = { quantizer: encCfg.q };
   try{enc!.encode(vf, opts as VideoEncoderEncodeOptions);}finally{vf.close();}
@@ -529,6 +534,17 @@ w.__cueBatch=async(url:string,encode:boolean)=>{
     const first=frames[0];
     if(!comp||comp.W!==first.w||comp.H!==first.h){document.body.innerHTML="";plates.clear();init(first.w,first.h);}
     const c=comp!;
+    const submit=async()=>{
+      if(encode)return encodeFrame(c);
+      while(sink!.bufferedAmount>8*1024*1024)await new Promise(r=>setTimeout(r,1));
+      const bytes=c.takePixels();
+      // FFmpeg receives tightly packed scanlines even for widths 2 mod 4.
+      if(raw===8&&size.width%4){
+        const w=size.width,h=size.height*1.5;
+        for(let y=1;y<h;y++)bytes.copyWithin(y*w,y*(w+2),y*(w+2)+w);
+        sink!.send(bytes.subarray(0,w*h));
+      }else sink!.send(bytes);
+    };
     c.resetTemporal();
     await Promise.all([base?undefined:decoder.open(),...frames.map(loadFonts)]);
     stats.decode_open=performance.now()-t0;
@@ -548,15 +564,7 @@ w.__cueBatch=async(url:string,encode:boolean)=>{
       const d=performance.now();
       c.render(scene,empty,empty,direct.bounds,false);
       const e=performance.now();
-      if(i>=pre){
-        if(encode){
-          if(c.stageVideo(canvas.width,canvas.height)>=4)await encodeFrame(c);
-        }
-        else{
-          while(sink!.bufferedAmount>8*1024*1024)await new Promise(r=>setTimeout(r,1));
-          sink!.send(c.readBytes(raw,size.width,size.height) as Uint8Array<ArrayBuffer>);
-        }
-      }
+      if(i>=pre&&c.stageVideo(size.width,size.height,raw)>=4)await submit();
       decoder.advance(base+i);
       // GPU textures own uploaded pixels after draw. Release per-frame CPU
       // surfaces so long exports do not retain every decoded VideoFrame and
@@ -566,7 +574,7 @@ w.__cueBatch=async(url:string,encode:boolean)=>{
       stats.decode_open+=d-a;stats.draw+=e-d;stats.submit+=performance.now()-e;
     }
     const drain=performance.now();
-    if(encode)while(c.queued)await encodeFrame(c);
+    while(c.queued)await submit();
     stats.submit+=performance.now()-drain;
     if(c.gl.isContextLost())throw new Error("GPU context lost during export");
     return {...stats,...(last?decoder.stats():{})};

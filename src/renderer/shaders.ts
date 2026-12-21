@@ -130,8 +130,6 @@ export const CORE: Record<string, string> = {
     s+=ditherNoise(gl_FragCoord.xy)*u_dither/255.;
     if (u_alpha == 1) o = vec4(s * a, a); else o = vec4(s * a + (1.0 - a) * vec3(0.0), 1.0);
   }`),
-  /** to 16-bit-friendly sRGB (non-flipped; rows top→bottom) for readPixels */
-  encode: fs(triangularNoise+`uniform int u_alpha; uniform float u_dither; void main(){ vec4 c = S(v_uv); float a = clamp(c.a, 0.0, 1.0); vec3 s = lin2srgb(unpm(vec4(c.rgb, max(c.a, 1e-5)))); o = u_alpha == 1 ? vec4(s, a) : vec4(s * a, 1.0); o.rgb=clamp(o.rgb+ditherNoise(gl_FragCoord.xy)*u_dither/255.,0.,1.); }`),
   solid: fs(`uniform vec4 u_color; void main(){ o = u_color; }`),
   noise: fs(`uniform vec4 u_color; uniform float u_intensity; uniform float u_seed; void main(){
     vec2 p = v_uv * u_res; float n = hash12(p + fract(u_time * 0.001) * 917.0 + u_seed * 13.0) - 0.5;

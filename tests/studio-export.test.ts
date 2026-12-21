@@ -23,6 +23,22 @@ beforeAll(async()=>{
 },60_000);
 afterAll(shutdown);
 describe("panoramic panels and studio exports",()=>{
+  it("removes NV12 row padding without shifting chroma on narrow panels",async()=>{
+    const root=path.join(project,"narrow");
+    await callTool("project_init",{path:root,overwrite:true,resolution:[322,242],fps:24});
+    await callTool("apply_edits",{project:root,measure:false,ops:[
+      {op:"add_shot",id:"red",duration_ms:375},
+      {op:"cards_shapes_and_graphics",shot_id:"red",x:0,y:0,width:322,height:242,
+        graphic:{type:"basic_shapes",shape:"rectangle",fill:"#e03040"}},
+    ]});
+    const result=await callTool("export_video",{project:root,output_path:"odd.mp4",hardware_accel:false}) as {path:string};
+    const {stdout}=await run("ffmpeg",["-v","error","-i",result.path,"-pix_fmt","rgb24","-f","rawvideo","-"]);
+    expect(stdout.length).toBe(322*242*3*9);
+    for(let i=0;i<9;i++)for(const y of [15,120,225]){
+      const offset=((i*242+y)*322+161)*3;
+      for(const [k,v] of [224,48,64].entries())expect(Math.abs(stdout[offset+k]-v)).toBeLessThan(8);
+    }
+  },60_000);
   it("reassembles all PNG pixels without a seam",async()=>{
     const png=await renderGlobalPng(project,readProject(project),450);
     const {panels}=await tool("export_slices",{format:"png",output_dir:"slices",count:3,time_ms:450}) as {panels:{path:string;x:number}[]};

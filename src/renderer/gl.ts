@@ -986,7 +986,6 @@ export class Compositor {
   }
 
   private rt8: Tex | null = null;
-  private buf8: Uint8Array | null = null;
   private byteTarget(w:number,height:number){
     const gl=this.gl;
     if(this.rt8&&(this.rt8.w!==w||this.rt8.h!==height)){
@@ -1003,7 +1002,6 @@ export class Compositor {
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
       if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw new Error("export frame exceeds GPU texture limit");
       this.rt8 = { t:tex, fb, w,h:height,key:"rt8" };
-      this.buf8=null;
     }
     return this.rt8;
   }
@@ -1012,12 +1010,13 @@ export class Compositor {
   // forcing ANGLE to allocate and zero a staging buffer for each frame.
   private transfers:{buffer:WebGLBuffer;bytes:number}[]=[];
   private pending:typeof this.transfers=[];
-  stageVideo(width:number,height:number){
+  stageVideo(width:number,height:number,bits:number){
     if(!this.last)throw Error("no frame");
-    const gl=this.gl,w=Math.ceil(width/4),h=height*1.5,target=this.byteTarget(w,h);
+    const gl=this.gl,w=bits===8?Math.ceil(width/4):width*bits/32,h=bits===8?height*1.5:height,target=this.byteTarget(w,h);
     const slot=this.transfers.pop()??{buffer:gl.createBuffer(),bytes:0};
     gl.disable(gl.DITHER);
-    this.run("core.nv12",CORE.nv12,target,{u_size:[width,height],u_dither:this.dither},{u_src:this.last});
+    if(bits===8)this.run("core.nv12",CORE.nv12,target,{u_size:[width,height],u_dither:this.dither},{u_src:this.last});
+    else this.run("core.pack16",CORE.pack16,target,{u_width:width,u_alpha:bits===64?1:0},{u_src:this.last});
     gl.enable(gl.DITHER);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER,slot.buffer);
     if(slot.bytes!==w*h*4){
@@ -1031,36 +1030,14 @@ export class Compositor {
   }
   get queued(){return this.pending.length;}
   discardVideo(){this.transfers.push(...this.pending.splice(0));}
-  videoFrame(width:number,height:number,timestamp:number,duration:number){
-    const gl=this.gl,stride=Math.ceil(width/4)*4;
-    const bytes=new Uint8Array(stride*height*1.5);
-    const slot=this.pending.shift()!;
+  takePixels(){
+    const gl=this.gl,slot=this.pending.shift()!;
+    const bytes=new Uint8Array(slot.bytes);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER,slot.buffer);
     gl.getBufferSubData(gl.PIXEL_PACK_BUFFER,0,bytes);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER,null);
     this.transfers.push(slot);
-    const init:VideoFrameBufferInit & {transfer:ArrayBuffer[]}={format:"NV12",codedWidth:width,codedHeight:height,timestamp,duration,
-      layout:[{offset:0,stride},{offset:stride*height,stride}],transfer:[bytes.buffer],
-      colorSpace:{matrix:"bt709",primaries:"bt709",transfer:"bt709",fullRange:false}};
-    return new VideoFrame(bytes,init);
-  }
-
-  readBytes(bits=8,width=this.W,height=this.H): Uint8Array {
-    const gl=this.gl;
-    if(!this.last)throw Error("no frame");
-    const w=bits===8?width:width*bits/32;
-    this.byteTarget(w,height);
-    this.buf8??=new Uint8Array(w*height*4);
-    if(bits===8)this.run("core.encode", CORE.encode, this.rt8, { u_alpha: 0, u_dither:this.dither }, { u_src: this.last });
-    else{
-      const dither=gl.isEnabled(gl.DITHER);
-      gl.disable(gl.DITHER);
-      this.run("core.pack16",CORE.pack16,this.rt8,{u_width:width,u_alpha:bits===64?1:0},{u_src:this.last});
-      if(dither)gl.enable(gl.DITHER);
-    }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.rt8!.fb);
-    gl.readPixels(0, 0, w, height, gl.RGBA, gl.UNSIGNED_BYTE, this.buf8!);
-    return this.buf8!;
+    return bytes;
   }
 
   async loadImage(key:string){

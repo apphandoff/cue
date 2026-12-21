@@ -87,9 +87,9 @@ async function encodePipe(st:Stage,url:string,count:number,spec:CodecSpec,qualit
   const W=size.width,H=size.height;
   const input = spec.deep
     ? ["-f", "rawvideo", "-pix_fmt", spec.alpha ? "rgba64le" : "rgb48le", "-s", `${W}x${H}`, "-framerate", String(fps), "-i", "pipe:0"]
-    : ["-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${W}x${H}`, "-framerate", String(fps), "-i", "pipe:0"];
-  // RGB → Y'CbCr with the BT.709 matrix in studio range (swscale defaults to BT.601 otherwise)
-  const yuv = spec.pix.startsWith("yuv");
+    : ["-f", "rawvideo", "-pix_fmt", "nv12", "-s", `${W}x${H}`, "-framerate", String(fps), "-i", "pipe:0"];
+  // Only deep profiles still carry RGB. NV12 is already limited BT.709.
+  const yuv = spec.deep&&spec.pix.startsWith("yuv");
   const sc = yuv ? "out_color_matrix=bt709:out_range=tv" : "";
   const vf = [sc ? `scale=${sc}` : "", `format=${spec.pix}`,set709].filter(Boolean).join(",");
   const scale = ["-vf", vf];
