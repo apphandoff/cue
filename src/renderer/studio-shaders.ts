@@ -62,10 +62,10 @@ void main(){
     s.rgb*=mix(vec3(1.),srgb2lin(u_tint.rgb)*(.9+ambient*.32),.32*gain);
     float shadow=0.;
     if(u_contact.y>=0.){
-      vec2 q=(px-u_contact)/u_res.x;
-      vec2 f=q/vec2(.173,.018);
-      vec2 castOffset=(q+dir*vec2(.086,.026))/vec2(.24,.046);
-      shadow=.37*exp(-dot(f,f))+.19*exp(-dot(castOffset,castOffset));
+      vec2 q=(px-u_contact)/max(1.,min(extent.x,extent.y));
+      vec2 f=q/vec2(.081,.010);
+      vec2 castOffset=(q+dir*vec2(.047,.043))/vec2(.177,.033);
+      shadow=.43*exp(-dot(f,f))+.15*exp(-dot(castOffset,castOffset));
     }else if(u_reflect<=2.){
       for(int i=0;i<8;i++){
         float t=PI*.25*float(i);

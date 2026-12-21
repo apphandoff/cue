@@ -21,7 +21,7 @@ function angle(keys:Isolation["open_angle"],ms:number,ctx:EvalCtx){
   const a=keys[i-1],b=keys[i],d=b.t-a.t;
   return lerp(a.v,b.v,ease(a.ease??"settle",(ms-a.t)/d,d,ctx.presets));
 }
-export function isolate(it:Media,t:number,fps:number,media:MediaCtx,ctx:EvalCtx,mat:M4,vis:NodeScene[],prefix:string,W:number,H:number) {
+export function isolate(it:Media,t:number,fps:number,media:MediaCtx,ctx:EvalCtx,mat:M4,vis:NodeScene[],prefix:string,W:number,H:number,light?:FxScene) {
   const c=it.cutout!;
   const tc=mediaClock(it,t,fps),source=it.type==="video"?videoSourceAt(it,tc).src_ms:0;
   const range=c.time_range;
@@ -57,6 +57,7 @@ export function isolate(it:Media,t:number,fps:number,media:MediaCtx,ctx:EvalCtx,
   const hinge=c.hinge_pivot??[0,.5],echo=c.echo_index??0;
   const fx:FxScene={key:"isolate",type:"studioCut",p:refs,u:{
     mode:index, style:isolationStyles.indexOf(c.style),
+    light:light?.u?.light??[-.5,-.7],contact:light?.u?.contact??[-1,-1],extent:light?.u?.extent??[W,H],
     keyColor:parseColor(c.key_color??"#00ff00"),threshold:c.threshold??[0,0,.602,.10,.45,.22][index],
     softness:c.softness,invert:+c.invert,smooth:refs.prev?c.temporal_smooth:0,
     edge:[c.edge_choke,c.edge_feather,+c.halo_clean,0],

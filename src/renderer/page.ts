@@ -2,7 +2,7 @@
 // plate inside an HTML-in-Canvas <canvas>, patches only what changed each frame, waits for fonts/images, lays out
 // line-mode kinetic text, then hands the plates to the WebGL2 compositor. Also measures layout for lint.
 import {DecodeBatch} from "./decoder.js";
-import {bindAssets,prepareTape,compileCommand,type Command} from "./direct.js";
+import {bindAssets,prepareTape,compileCommand,walkDraws,type Command} from "./direct.js";
 import {unpack} from "./pack.js";
 import type {DecodeJob,EncoderSettings} from "./types.js";
 import { Compositor } from "./gl.js";
@@ -556,6 +556,10 @@ w.__cueBatch=async(url:string,encode:boolean)=>{
         }
       }
       decoder.advance(base+i);
+      // GPU textures own uploaded pixels after draw. Release per-frame CPU
+      // surfaces so long exports do not retain every decoded VideoFrame and
+      // relight packet in the page heap.
+      for(const list of direct.draws.values())walkDraws(list,d=>{d.pixels=undefined;if(d.mask)d.mask.image=undefined;});
       c.direct=undefined;
       stats.decode_open+=d-a;stats.draw+=e-d;stats.submit+=performance.now()-e;
     }

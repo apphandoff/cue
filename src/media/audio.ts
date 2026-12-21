@@ -533,7 +533,8 @@ export async function mixAudio(root: string, project: Project, opts: { loudnorm?
   const mixIn = finalLabels.map((l) => `[${l}]`).join("");
   let post = `${mixIn}amix=inputs=${finalLabels.length}:duration=longest:dropout_transition=0:normalize=0,asetpts=N/SR/TB,apad=whole_dur=${sec(total)},atrim=end=${sec(total)}`;
   const rangeF = opts.range ? `,atrim=start=${sec(opts.range.start_ms)}:end=${sec(opts.range.end_ms)},asetpts=PTS-STARTPTS` : "";
-  if (!opts.loudnorm) post += rangeF;
+  // Preserve side-chain context but measure exactly the samples being delivered.
+  post += rangeF;
   post += opts.loudnorm?",aformat=sample_rates=48000:channel_layouts=stereo,asplit=2[mix][meter];[meter]ebur128=peak=true:framelog=verbose,anullsink":"[mix]";
   const filter = [...g.chains, post].join(";\n");
   const codec = opts.codec ?? "aac";
@@ -549,7 +550,7 @@ export async function mixAudio(root: string, project: Project, opts: { loudnorm?
       const pre = `${outPath}.pre.wav`;
       try {
         const measured=await run("ffmpeg", [...args, "-loglevel","info","-nostats",...(await filterScriptArgs(scriptPath)), "-map", "[mix]", "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "2", pre]);
-        await loudnormFile(pre, outPath, project.loudness_master?.target_lufs??-14, rangeF, enc,project.loudness_master?.true_peak_dbtp,readMeter(measured.stderr));
+        await loudnormFile(pre, outPath, project.loudness_master?.target_lufs??-14,enc,readMeter(measured.stderr),project.loudness_master?.true_peak_dbtp);
       } finally { fs.rmSync(pre, { force: true }); }
     }
   } finally {
@@ -561,22 +562,21 @@ export async function mixAudio(root: string, project: Project, opts: { loudnorm?
 /** Measure the mix in the same graph that writes the float master. Use one
  * constant gain to preserve pauses and dynamics. Only engage the 4x limiter
  * on peaks that need it. Retry from float on AAC/Opus intersample overshoot. */
-export async function loudnormFile(input:string,out:string,target:number,tail:string,enc:string[],peak=-1,measurement?:ReturnType<typeof readMeter>){
-  const m=measurement??await measureLoudness(input);
+async function loudnormFile(input:string,out:string,target:number,enc:string[],m:ReturnType<typeof readMeter>,peak=-1){
   if(!Number.isFinite(m.lufs))throw Error("missing mix loudness");
   let gain=m.lufs<=-70?0:target-m.lufs,headroom=peak-.8;
   for(let pass=0;pass<5;pass++){
     const limit=m.true_peak_db+gain>headroom||pass>0?
       ",aresample=192000,alimiter=limit="+lin(headroom)+":level=false:latency=1:attack=2:release=60":"";
     await run("ffmpeg",["-hide_banner","-loglevel","error","-y","-i",input,"-af",
-      "volume="+gain+"dB"+limit+",aresample=48000"+tail,...enc,"-ar","48000","-ac","2",out]);
+      "volume="+gain+"dB"+limit+",aresample=48000",...enc,"-ar","48000","-ac","2",out]);
     const encoded=await measureLoudness(out);
     if(encoded.lufs<=-70)return;
     const delta=target-encoded.lufs;
-    if(encoded.true_peak_db<=peak&&(tail||Math.abs(delta)<=.65))return;
-    if(!tail)gain+=delta;
+    if(encoded.true_peak_db<=peak&&Math.abs(delta)<=.65)return;
+    gain+=delta;
     if(encoded.true_peak_db>peak)headroom-=encoded.true_peak_db-peak+.25;
-    if(pass===4&&(encoded.true_peak_db>peak||(!tail&&!(Math.abs(delta)<=1))))
+    if(pass===4&&(encoded.true_peak_db>peak||Math.abs(delta)>1))
       throw Error("master missed target ("+encoded.lufs+" LUFS, "+encoded.true_peak_db+" dBTP)");
   }
 }

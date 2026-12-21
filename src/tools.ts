@@ -405,9 +405,9 @@ export const TOOLS: ToolDef[] = [
     long_running:true,async run(a){const root=projectRoot(a.project);return renderCutJoins(root,readProject(root),a);}}),
   def({name:"export_slices",description:"Split a panoramic stage into seamless PNG stills or full MP4 panels with shared audio.",input:sliceInput,long_running:true,
     async run(a){const root=projectRoot(a.project);return exportSlices(root,readProject(root),a);}}),
-  def({name:"render_range",description:"Render a frame-aligned [start_ms,end_ms) draft MP4 on the global clock.",
-    input:z.strictObject({project:projectArg,start_ms:msArg,end_ms:msArg,quality:z.literal("draft").optional(),output_path:z.string().optional(),workers:z.number().int().min(1).max(8).optional()}),long_running:true,
-    async run(a){const root=projectRoot(a.project);return exportVideo(root,readProject(root),{...a,output_path:a.output_path??cueDir(root,"renders",`range-${a.start_ms}-${a.end_ms}.mp4`),codec:"h264",quality:"draft"});}}),
+  def({name:"render_range",description:"Render a frame-aligned [start_ms,end_ms) MP4 on the global clock. Defaults to draft. Choose final for native-resolution crops.",
+    input:z.strictObject({project:projectArg,start_ms:msArg,end_ms:msArg,quality:z.enum(["draft","final"]).default("draft"),output_path:z.string().optional(),workers:z.number().int().min(1).max(8).optional()}),long_running:true,
+    async run(a){const root=projectRoot(a.project);return exportVideo(root,readProject(root),{...a,output_path:a.output_path??cueDir(root,"renders",`range-${a.start_ms}-${a.end_ms}.mp4`),codec:"h264"});}}),
   def({
     name: "export_video",
     aliases: ["export_mp4"],

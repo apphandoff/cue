@@ -1361,13 +1361,12 @@ class ShotBuilder {
     const lf = it.layer_fx ?? {};
     const fx: FxScene[] = this.effects(it, it.effects, t, (p) => this.lane(it, p, t));
     fx.push(...studioFx(it,t-it.start_ms,this.ref.shot.id));
-    {
-      const light = this.clock.lighting(it, pose, this.tg,rt.pinned?rt.m:M.mul(this.camM,rt.m));
-      if (light) fx.push(light);
-    }
+    const model=rt.pinned?rt.m:M.mul(this.camM,rt.m);
+    const light=this.clock.lighting(it,pose,this.tg,model);
+    if(light)fx.push(light);
     if(!this.sc.layoutOnly&&(it.type==="video"||it.type==="image")&&it.cutout){
-      const mask=isolate(it,t,this.fps,this.sc.media,this.ectx,rt.pinned?rt.m:M.mul(this.camM,rt.m),rt.vis,
-        this.ref.shot.id+":aux:"+rt.key,this.W,this.H);
+      const mask=isolate(it,t,this.fps,this.sc.media,this.ectx,model,rt.vis,
+        this.ref.shot.id+":aux:"+rt.key,this.W,this.H,light);
       if(mask){rt.aux=mask.aux;fx.unshift(mask.fx);}
     }
     if(it.reveal||it.motions?.length) {

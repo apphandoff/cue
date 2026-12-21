@@ -77,7 +77,7 @@ void main(){
 
 export const CLEAN=HEAD+`
 uniform sampler2D u_main,u_holes;
-uniform int u_mode;
+uniform int u_mode,u_style;
 uniform float u_invert;
 uniform vec4 u_edge;
 float alpha(vec2 p){return S(p).a;}
@@ -141,13 +141,20 @@ void main(){
     a=max(a,infill);
     if(infill>.5)src.rgb=S(v_uv).rgb;
   }
+  // Ink belongs to the uncut stock. The socket, lining and reflected
+  // light have their own albedo and must never inherit this transfer.
+  if(u_style==2){
+    float y=dot(lin2srgb(src.rgb),vec3(.26,.63,.11));
+    float print=.012+.968*mix(y,log(1.+4.*y)/log(5.),.32);
+    src.rgb=srgb2lin(vec3(print));
+  }
   a*=texture(u_main,v_uv).a;
   o=vec4(src.rgb*a,a);
 }`;
 
 export const HINGE=HEAD+`
 uniform mat3 u_inv,u_forward;
-uniform vec2 u_size,u_pivot,u_open,u_ao,u_wave,u_gradient;
+uniform vec2 u_size,u_pivot,u_open,u_ao,u_wave,u_gradient,u_light;
 uniform int u_line,u_textureFill;
 uniform vec4 u_seam,u_innerA,u_innerB;
 uniform sampler2D u_inside;
@@ -158,6 +165,12 @@ float seam(vec2 p){
   if(u_line==2)d-=u_wave.x*u_size.y*(1.-4.*x*x);
   if(u_line==3)d-=u_wave.x*u_size.y*(abs(fract(x*u_wave.y)-.5)*4.-1.);
   return d;
+}
+// A cavity needs solid material on BOTH sides of the cut. A stray
+// strand or the frame of a pair of glasses cannot extrude a full wall.
+float stock(vec2 p,vec2 n){
+  vec3 a=u_forward*vec3(p+n,1.),b=u_forward*vec3(p-n,1.);
+  return smoothstep(.18,.88,min(S(a.xy/a.z/u_res).a,S(b.xy/b.z/u_res).a));
 }
 void main(){
   vec3 pt=u_inv*vec3(v_uv*u_res,1.);
@@ -173,54 +186,85 @@ void main(){
   // A projected elliptical socket on the actual cross-section. Its
   // width follows the silhouette (including an off-centre moving subject).
   float aa=max(.6,fwidth(d));
-  float depth=min(u_size.x,u_size.y)*.051*open;
+  float depth=max(.001,min(u_size.x,u_size.y)*.054*open);
   float rim=max(1.5,.105*depth);
   float radius=max(.001,u_ao.x);
   float ao=u_ao.y*open;
   vec4 body=base*smoothstep(-aa,aa,d);
+  vec2 normal=vec2(-u_seam.w,u_seam.z);
+  vec2 key=normalize(u_light+vec2(1.e-6));
+  vec2 light=vec2(dot(key,u_seam.zw),dot(key,normal));
   if(abs(d)<depth+aa){
-    vec2 normal=vec2(-u_seam.w,u_seam.z);
     vec2 axis=p-normal*d;
     vec3 m=u_forward*vec3(axis,1.);
     vec2 mid=m.xy/m.z/u_res;
-    vec3 unit=u_forward*vec3(axis+u_seam.zw,1.);
-    vec2 dx=unit.xy/unit.z/u_res-mid;
-    float left=0.,right=0.;
-    float span=min(u_size.x,u_size.y)*.009;
-    for(int i=1;i<=64;i++){
-      float r=span*float(i);
-      if(left==0.&&S(mid-dx*r).a<.43)left=r;
-      if(right==0.&&S(mid+dx*r).a<.43)right=r;
-      if(left*right>0.)break;
+    vec2 thick=normal*max(aa,rim*1.6);
+    float coverage=S(mid).a*stock(axis,thick);
+    if(coverage>.001){
+      // Refine both contour crossings. A fixed stride alone makes the rim
+      // walk sideways by a whole probe interval on each frame of a push.
+      vec2 side=vec2(0.);
+      float span=max(1.,min(u_size.x,u_size.y)*.009);
+      for(int signIndex=0;signIndex<2;signIndex++){
+        vec2 stepBy=u_seam.zw*(signIndex==0?-1.:1.);
+        float reach=span;
+        for(int i=1;i<64;i++){
+          if(stock(axis+stepBy*reach,thick)<.43)break;
+          reach+=span;
+        }
+        float lo=reach-span;
+        for(int i=0;i<5;i++){
+          float at=(lo+reach)*.5;
+          if(stock(axis+stepBy*at,thick)<.43)reach=at;else lo=at;
+        }
+        side[signIndex]=reach;
+      }
+      float hw=max(1.,.5*(side.x+side.y));
+      vec2 crossSection=vec2(.5*(side.x-side.y)/hw,d/depth);
+      float rho=length(crossSection);
+      float edgeAA=min(.35,aa/depth);
+      float mask=coverage*(1.-smoothstep(1.-edgeAA,1.+edgeAA,rho));
+      float inset=clamp(rim/depth,.055,.24);
+      float lip=smoothstep(1.-inset-edgeAA,1.-inset+edgeAA,rho);
+      // The lower ellipse is displaced behind the near lip. Its exposed
+      // wall faces inward. Grazing light catches the bevel, not the well.
+      vec2 floorP=crossSection-vec2(0.,.245);
+      float wall=smoothstep(.68-edgeAA,.68+edgeAA,length(floorP));
+      vec2 n=crossSection/max(.001,rho);
+      float facing=dot(-n,light);
+      float diffuse=.42+.46*facing;
+      vec2 coord=.5+.5*crossSection;
+      vec4 color=mix(u_innerA,u_innerB,clamp(dot(.5*crossSection,u_gradient)+.5,0.,1.));
+      vec3 albedo=u_textureFill!=0?unpm(texture(u_inside,coord)):srgb2lin(color.rgb);
+      float bevel=exp(-pow(abs(rho-1.+inset*.52)/max(.005,inset*.32),2.));
+      float occlusion=exp(-abs(length(floorP)-.68)*depth/radius);
+      float well=(.12+.24*max(0.,1.-length(floorP)))*(1.-ao*occlusion);
+      float sideLight=(.22+.86*diffuse)*(1.-.74*ao*occlusion);
+      vec3 interior=albedo*mix(well,sideLight,wall);
+      vec3 rimColor=mix(unpm(S(mid)),albedo,.38)*(.72+.4*diffuse)+(.06+.45*max(facing,0.))*bevel;
+      body=mix(body,vec4(mix(interior,rimColor,lip),1.),mask);
     }
-    left=left==0.?64.*span:left;right=right==0.?64.*span:right;
-    float hw=.5*(left+right);
-    vec2 q=vec2((left-right)*.5/max(1.,hw),d/max(depth,1.));
-    float rho=length(q);
-    float mask=S(mid).a*(1.-smoothstep(1.-aa/depth,1.+aa/depth,rho));
-    float r=clamp(rim/depth,.06,.26);
-    float wall=smoothstep(1.-2.7*r,1.-2.1*r,rho);
-    float lip=smoothstep(1.-r,1.-.55*r,rho);
-    float diffuse=clamp(.52+dot(q,vec2(.25,.46)),0.,1.);
-    vec2 coord=.5+.5*q;
-    vec4 color=mix(u_innerA,u_innerB,clamp(dot(.5*q,u_gradient)+.5,0.,1.));
-    vec3 albedo=u_textureFill!=0?unpm(texture(u_inside,coord)):srgb2lin(color.rgb);
-    float light=mix(.12+.1*diffuse,.21+.68*diffuse,wall);
-    vec3 interior=albedo*light*(1.-ao*exp(-abs(rho-.78)*depth/radius));
-    vec3 edge=unpm(S(mid))*(.72+.39*diffuse)+.11*pow(1.-diffuse,3.);
-    body=mix(body,vec4(mix(interior,edge,lip),1.),mask);
   }
   body.rgb*=1.-ao*exp(-abs(d)/radius)*(.32+.48*lid.a);
   lid*=1.-smoothstep(-aa,aa,e);
   lid.rgb*=1.-ao*.65*exp(-abs(e)/radius);
+  // Give the moving half a real cut edge in its own rotating coordinates.
+  float thickness=rim*1.5*open;
+  if(e> -aa&&e<thickness+aa){
+    vec3 under=u_forward*vec3(q-normal*(e+aa),1.);
+    float coverage=stock(q-normal*e,normal*max(aa,rim*1.6))*S(under.xy/under.z/u_res).a*(1.-smoothstep(thickness-aa,thickness+aa,e));
+    float illumination=.24+.48*max(0.,dot(light,u_open))+.14*e/max(.01,thickness);
+    vec3 lining=u_textureFill!=0?unpm(texture(u_inside,vec2(.5,.05))):srgb2lin(u_innerA.rgb);
+    lid+=vec4(lining*illumination,1.)*(1.-lid.a)*coverage;
+  }
   o=mix(base,lid+body*(1.-lid.a),open);
 }`;
 
 export const MATERIAL=HEAD+`
-uniform int u_style;
+uniform int u_style,u_mode;
 uniform vec4 u_fill,u_glow,u_halo,u_tint,u_shade,u_shadow;
-uniform vec2 u_wrap,u_bloom,u_brush;
-uniform sampler2D u_shadowMap,u_background,u_glowMap;
+uniform vec2 u_wrap,u_bloom,u_brush,u_light,u_contact,u_extent;
+uniform sampler2D u_shadowMap,u_background,u_glowMap,u_main;
 uniform float u_opacity;
 vec4 paint(vec4 c,float a){return vec4(srgb2lin(c.rgb)*a*c.a,a*c.a);}
 void main(){
@@ -231,6 +275,7 @@ void main(){
   float edge=0.,dilate=0.,energy=0.;
   vec2 outward=vec2(0.);
   vec3 bounce=vec3(0.);
+  vec2 key=normalize(u_light+vec2(1.e-6));
   if(u_style==3||(a>0.&&(u_style==4||u_wrap.y>0.))){
     float brush=u_style==3?u_brush.x*(1.+u_brush.y*(noise2(p*.14)-.5)*.9):0.;
     for(int i=0;i<12;i++){
@@ -241,7 +286,7 @@ void main(){
       edge+=exposure/6.;
       outward+=d*u_res*exposure;
       if(exposure>0.&&u_wrap.y>0.){
-        float w=exposure*(.35+.65*max(0.,dot(d*u_res,normalize(vec2(-.55,-.83)))));
+        float w=exposure*(.35+.65*max(0.,dot(d*u_res,key)));
         vec4 bg=texture(u_background,v_uv+d*max(u_wrap.x,2.));
         bounce+=bg.rgb*w;energy+=w*bg.a;
       }
@@ -249,11 +294,6 @@ void main(){
     }
   }
   if(u_style==1){c=srgb2lin(u_fill.rgb);a*=u_fill.a;}
-  if(u_style==2){
-    float y=dot(lin2srgb(c),vec3(.26,.63,.11));
-    float tone=.023+.96*(.66*y+.34*smoothstep(.025,.98,y));
-    c=srgb2lin(vec3(tone));
-  }
   if(u_style==4){
     // Thin curved interface, displace the receiving plane in the local
     // silhouette normal. Thickness tapers towards the contact line.
@@ -270,7 +310,9 @@ void main(){
     vec3 incident=bounce/energy;
     float power=clamp(energy/5.*u_wrap.y,0.,.8);
     vec3 adapted=c*clamp((incident+.04)/(luma(incident)+.04),.55,1.5);
-    c=mix(c,mix(adapted,incident,.46),power);
+    // A dark edge receives diffuse spill, not a bright strip of backdrop.
+    float response=.09+.32*sqrt(clamp(luma(c),0.,1.));
+    c=mix(c,mix(adapted,incident,response),power);
   }
   c=mix(c,srgb2lin(u_tint.rgb),u_tint.a);
   vec4 outp=vec4(c*a,a);
@@ -279,6 +321,28 @@ void main(){
     float glowAlpha=texture(u_glowMap,v_uv).a*u_bloom.y;
     outp+=paint(u_glow,min(1.,glowAlpha))*(1.-a);
     outp.rgb+=srgb2lin(u_glow.rgb)*glowAlpha*a*.25;
+  }
+  // A white plate records the floor illumination *times* the subject's
+  // visibility to the source. Transfer that ratio onto the new receiver.
+  // Lateral same-height probes reject the cyclorama's vertical falloff.
+  if(u_contact.y>=0.&&u_mode==2&&a<.999){
+    float span=max(1.,min(u_extent.x,u_extent.y));
+    vec2 q=(p-u_contact)/span;
+    float plane=smoothstep(-.26,-.12,q.y)*(1.-smoothstep(.035,.14,q.y))*(1.-smoothstep(.28,.52,abs(q.x)));
+    if(plane>.0){
+      vec4 plate=texture(u_main,v_uv);
+      vec3 floorRGB=unpm(plate);
+      float y=luma(floorRGB);
+      float clear=y;
+      for(int i=0;i<4;i++){
+        float dx=(float(i)-1.5)*.255;
+        vec4 ref=texture(u_main,v_uv+vec2(dx*span/u_res.x,0.));
+        clear=max(clear,luma(ref.rgb));
+      }
+      float loss=clamp(1.-y/max(.01,clear),0.,.66);
+      float neutral=1.-smoothstep(.025,.16,length(floorRGB-y));
+      outp.a+=(1.-outp.a)*plane*plate.a*loss*smoothstep(.045,.19,loss)*neutral;
+    }
   }
   if(u_shade.w>0.){
     float shadow=texture(u_shadowMap,v_uv-u_shade.xy/u_res).a*u_shade.w;

@@ -463,16 +463,16 @@ export class Compositor {
     this.run("cut.clean",CLEAN,layer,u,{u_src:raw,u_main:src,u_holes:holes??undefined});this.rel(raw);this.rel(holes);
     const sigma=(u.u_edge as number[])[1];
     if(sigma>=.3){const blur=this.blur(layer,sigma);this.rel(layer);layer=blur;}
-      if(u.u_line&&(u.u_open as number[])[0]!==1){
+    if(u.u_line&&(u.u_open as number[])[0]!==1){
       const rig=this.tex();this.run("cut.pivot",HINGE,rig,u,{u_src:layer,u_inside:get("inside")});
       this.rel(layer);layer=rig;
     }
     const shade=u.u_shade as number[],wrap=u.u_wrap as number[],bloom=u.u_bloom as number[];
-    if(!u.u_style&&!shade[3]&&!wrap[1]&&u.u_opacity===1&&!(u.u_tint as number[])[3])return layer;
+    if((u.u_contact as number[])[1]<0&&!u.u_style&&!shade[3]&&!wrap[1]&&u.u_opacity===1&&!(u.u_tint as number[])[3])return layer;
     const shadow=shade[3]?this.blur(layer,shade[2]*.5):null;
     const glow=u.u_style===1?this.blur(layer,bloom[0]*.5):null;
     const result=this.tex();
-    this.run("cut.material",MATERIAL,result,{...u,u_time:T},{u_src:layer,u_shadowMap:shadow??undefined,u_background:acc,u_glowMap:glow??undefined});
+    this.run("cut.material",MATERIAL,result,{...u,u_time:T},{u_src:layer,u_main:src,u_shadowMap:shadow??undefined,u_background:acc,u_glowMap:glow??undefined});
     this.rel(layer);this.rel(shadow);this.rel(glow);
     return result;
   }

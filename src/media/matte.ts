@@ -67,19 +67,24 @@ function bodyConfidence(logits: Float32Array, dims: number[], w: number, h: numb
 function refineEdges(p: Float32Array, rgb: Uint8Array, w: number, h: number) {
   const n = w * h, fg = new Float32Array(n), bg = new Float32Array(n);
   for (let i = 0; i < n; i++) {
-    // Require local support across one logit cell to avoid pinholes at class boundaries.
-    const x = i % w, y = Math.floor(i / w);
-    const l = p[i - Math.min(x, 4)], r = p[i + Math.min(w - 1 - x, 4)];
-    const u = p[i - w * Math.min(y, 4)], d = p[i + w * Math.min(h - 1 - y, 4)];
-    const lo = Math.min(p[i], l, r, u, d), hi = Math.max(p[i], l, r, u, d);
-    fg[i] = 500 * Math.max(0, 0.62 - 0.9 * p[i] - 0.1 * lo);
-    bg[i] = 500 * Math.max(0, 0.78 * p[i] + 0.22 * hi - 0.09);
+    // Interpolated logits can fill a gap with near-certain foreground.
+    // In the boundary band a short *uninterrupted* route from background
+    // is stronger evidence than that guess. Keep thin features across
+    // actual chromatic jumps, where the competing route costs more.
+    const x=i%w,y=Math.floor(i/w);
+    const span=Math.ceil(Math.max(w,h)/53);
+    const lo=Math.min(p[i-Math.min(x,span)],p[i+Math.min(w-1-x,span)],
+      p[i-w*Math.min(y,span)],p[i+w*Math.min(h-1-y,span)]);
+    const hi=Math.max(p[i-Math.min(x,4)],p[i+Math.min(w-1-x,4)],
+      p[i-w*Math.min(y,4)],p[i+w*Math.min(h-1-y,4)]);
+    fg[i]=Math.max(0,.72-p[i])*420+Math.max(0,.94-lo)*span*2;
+    bg[i]=Math.max(0,p[i]-.05)*430+Math.max(0,hi-.12)*7;
   }
   const visit = (i: number, j: number) => {
     const dr = rgb[3 * i] - rgb[3 * j], dg = rgb[3 * i + 1] - rgb[3 * j + 1], db = rgb[3 * i + 2] - rgb[3 * j + 2];
     // A blurred finger can have the same brightness as the wall. Preserve chroma edges too.
     const chroma = (dr - dg) ** 2 + (dg - db) ** 2 + (db - dr) ** 2;
-    const cost = 1 + Math.min(50, (dr * dr + dg * dg + db * db + 2 * chroma) / 70);
+    const cost = 1 + Math.min(180, (dr * dr + dg * dg + db * db + 2 * chroma) / 68);
     fg[i] = Math.min(fg[i], fg[j] + cost);
     bg[i] = Math.min(bg[i], bg[j] + cost);
   };
@@ -95,9 +100,9 @@ function refineEdges(p: Float32Array, rgb: Uint8Array, w: number, h: number) {
     }
   }
   for (let i = 0; i < n; i++) {
-    // Choke the uncertain band slightly towards the subject to suppress background spill.
-    const confidence = (bg[i] - fg[i]) / (bg[i] + fg[i]);
-    fg[i] = Math.min(1, Math.max(0, 0.5 + (confidence - 0.23) / 0.6));
+    // An opaque edge remains opaque regardless of how far it lies from
+    // both seeds. Only the difference of the costs is evidence.
+    fg[i]=Math.min(1,Math.max(0,.5+(bg[i]-fg[i]-1)/14));
   }
   return fg;
 }
@@ -116,7 +121,7 @@ function subjectWindow(p:Float32Array,w:number,h:number){
     return [a,b+1];
   };
   const [l,r]=support(x),[t,b]=support(y);
-  const pad=Math.ceil(Math.max(r-l,b-t)*.092);
+  const pad=Math.ceil(Math.max(r-l,b-t)*.128);
   const left=Math.max(0,l-pad),top=Math.max(0,t-pad);
   const width=Math.min(w,r+pad)-left,height=Math.min(h,b+pad)-top;
   if(width*height<w*h*.79)return {left,top,width,height};
@@ -124,7 +129,7 @@ function subjectWindow(p:Float32Array,w:number,h:number){
 
 export class LocalPortrait implements MatteBackend {
   readonly name = "local";
-  readonly id = `${portraitModel}@${revision}:q8:aspect2`;
+  readonly id = `${portraitModel}@${revision}:q8:dual-scale-v3`;
   private loaded?: ReturnType<typeof loadPortraitModel>;
 
   private async infer(rgb: Uint8Array, w: number, h: number,region?:{left:number;top:number;width:number;height:number}) {
@@ -136,7 +141,7 @@ export class LocalPortrait implements MatteBackend {
     // halos and drifting hands after the matte was composited back.
     const rw=region?.width??w,rh=region?.height??h;
     const limit=512;
-    const scale=Math.min(1,limit/Math.max(rw,rh));
+    const scale=limit/Math.max(rw,rh);
     const rounded=(v:number)=>Math.max(32,Math.round(v*scale/32)*32);
     const width=rounded(rw),height=rounded(rh);
     const image=sharp(rgb,{raw:{width:w,height:h,channels:3}});
@@ -163,7 +168,11 @@ export class LocalPortrait implements MatteBackend {
       const detail=await this.infer(rgb,w,h,box);
       for(let y=0;y<box.height;y++)for(let x=0;x<box.width;x++){
         const i=(box.top+y)*w+box.left+x;
-        p[i]=p[i]*.17+detail[y*box.width+x]*.83;
+        // A tight crop may lose the context of an arm or crossed legs.
+        // Let the full view keep a confident interior, and use the higher
+        // resolution opinion to resolve ambiguous edges and appendages.
+        const prior=p[i],close=detail[y*box.width+x];
+        p[i]=Math.max(prior*prior*.7,.15*prior+.85*close);
       }
     }
     return refineEdges(p,rgb,w,h);
@@ -182,7 +191,7 @@ export class LocalObject implements MatteBackend {
   readonly name="object";
   readonly id:string;
   constructor(readonly box:[number,number,number,number]=[.03,.03,.94,.94]){
-    this.id="box-geodesic-v1:"+box.join(",");
+    this.id="box-geodesic-v3:"+box.join(",");
     if(box[2]<=0||box[3]<=0||box[0]+box[2]>1||box[1]+box[3]>1)throw new Error("object_box uses normalized x,y,width,height");
   }
   async segment(rgb:Uint8Array,w:number,h:number){
@@ -277,10 +286,12 @@ export class MatteFilter {
   }
 }
 
-function workingSize(width: number, height: number) {
-  const scale = Math.min(1, 512 / Math.max(width, height));
+function workingSize(width:number,height:number,detail:boolean) {
+  // The second view must sample more source pixels than the proposal.
+  // Cropping an already 512px thumbnail made small limbs disappear.
+  const scale=Math.min(1,(detail?1024:512)/Math.max(width,height));
   const round32 = (x: number) => 32 * Math.max(1, Math.round(x * scale / 32));
-  return { w: round32(width), h: round32(height), scale };
+  return { w: round32(width), h: round32(height) };
 }
 
 function ffmpeg(args: string[]) {
@@ -442,7 +453,7 @@ export class MatteQueue{
       const c=item.cutout!,file=asset(item.src),hash=digest(file);
       const backend:MatteBackend=model??(c.mode==="object"?new LocalObject(c.object_box):new LocalPortrait());
       const info=await probe(file),clock=await sampleClock(file,{dir:cueDir(root,"cache","indexes"),digest:hash});
-      const width=info.width!,height=info.height!,{w,h}=workingSize(width,height);
+      const width=info.width!,height=info.height!,{w,h}=workingSize(width,height,backend instanceof LocalPortrait);
       const addresses=new Map<number,string[]>();
       for(const [key,{ms}] of group){
         const index=clock.nearest(ms);
