@@ -320,7 +320,9 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
     ...(spec.vcodec==="hevc"?["-tag:v","hvc1"]:[])]:[];
   await run("ffmpeg", ["-v","error","-y", ...input,
     ...(mix ? ["-i", mix.path] : []), "-map", "0:v:0", ...(mix ? ["-map", "1:a:0"] : []), "-c", "copy",
-    ...flags, "-t", (total / 1000).toFixed(6),
+    // Both inputs are finite files. Buffer until each stream has a packet,
+    // so scheduling cannot change MP4 chunk offsets on a fast stream copy.
+    ...flags, "-max_interleave_delta","0","-t", (total / 1000).toFixed(6),
     ...(spec.ext === ".mp4" || spec.ext === ".mov" ? ["-movflags","+write_colr",
       ...(args.faststart===false?[]:["-moov_size",String(8192+Math.ceil(total/1000*48+nFrames)*64)])] : []), tmp]);
 

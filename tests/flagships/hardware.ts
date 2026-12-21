@@ -46,14 +46,15 @@ for(const make of [studio,montage,editorial,stylized]){
     film.project=path.join(roots,stamp+"-"+film.name+"-"+i);
     assert.ok(!fs.existsSync(film.project));
     await desk.open();
+    try{await film.build();}finally{await desk.close();}
+    const project=film.project;
+    // indexMedia solves coverage samples during editing. A still image may
+    // need just one sample, so even that tiny cache can hide the full solve.
+    const cache=path.join(project,".cue","cache");
+    if(fs.existsSync(cache))fs.renameSync(cache,path.join(project,".cue","authoring-cache"));
+    assert.ok(!fs.existsSync(cache));
+    await desk.open();
     try{
-      await film.build();
-      const project=film.project;
-      const cache=path.join(project,".cue","cache");
-      for(const dir of ["graphs","states","chunks","relight","indexes","audio","hashes"]){
-        const p=path.join(cache,dir);
-        assert.ok(!fs.existsSync(p)||!fs.readdirSync(p).length,"nonempty "+p);
-      }
       for(const condition of ["cold","warm"]){
         const png=new Set<string>();
         const watcher=fs.watch(project,{recursive:true},(_,name)=>{if(name?.endsWith(".png"))png.add(name);});
