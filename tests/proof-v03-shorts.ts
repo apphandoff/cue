@@ -140,17 +140,21 @@ export const surface=[{type:"halftone",angle_deg:45,dot_pitch_px:5.6,strength:.3
 const crt={type:"crt_screen",barrel_warp:.07,scanline_opacity:.18,scanline_pitch:3,phosphor_glow:.18};
 export async function twins(){
   const f=new Film("contact-print","post");
-  f.scene("negative",3000,{grade:{look_preset:"cinema_kodak",skin_protect:.85,look_strength:.48},effects:surface});
+  f.add("world",{camera:[{at_ms:0,scale:1.14,xy:[-.03,0]},{at_ms:2200,scale:1.05,xy:[0,0]},
+    {at_ms:3740,scale:1.09,xy:[.014,0]},{at_ms:6000,scale:1.16,xy:[.022,0]}]});
+  f.scene("negative",2633,{grade:{look_preset:"cinema_kodak",skin_protect:.85,look_strength:.48}});
   f.video(23,{in_point:580},"roll_a");
-  f.scrim(.78,58);
-  f.enter(f.type("morning",1255,182,{italic:true,font_family:"$font_accent",color:"$ink",letter_spacing:"-0.057em"},"title"),"slide");
-  f.kicker("ON FILM   /   01",1518,{color:"$accent"});
-  f.scene("positive",3000,{effects:[crt],grade:{look_preset:"split_tone_film",skin_protect:.9,look_strength:.56}});
-  f.video(12,{in_point:3230,reframe_crop:{focus_x:.617}},"roll_b");
-  f.scrim(.91,56);
-  f.splice("whip_throw",{direction_angle:8});
-  f.enter(f.type("in transit",1370,132,{font_weight:720,color:"$ink",drop_shadow:{offset_x:0,offset_y:6,color:"#130d12",opacity:.74,blur_px:20}},"caption"),"wipe");
-  f.kicker("ON FILM   /   02",1560,{color:"$accent"});
+  f.scrim(.87,56,"bottom","$bg");
+  f.add("cause",{id:"turn",impact_ms:2633,trigger:"time",lead_ms:184,settle_ms:242,tail_ms:530,mass:.63});
+  f.on("text_and_captions",{id:"title",content:"First",font_size:"8%",color:"$ink",alignment:"center",
+    font_family:"Fraunces",font_weight:550,italic:true,vertical_alignment:"center",
+    track:{end_ms:6000,attach:[.5,.676],material:"paper"}});
+  f.scene("positive",3367,{grade:{look_preset:"cinema_kodak",skin_protect:.85,look_strength:.48}});
+  f.video(12,{in_point:3230},"roll_b");
+  f.scrim(.87,56,"bottom","$bg");
+  f.on("text_and_captions",{id:"caption",content:"light",font_size:"9%",color:"$accent",alignment:"center",
+    font_family:"Fraunces",font_weight:800,vertical_alignment:"center",
+    track:{attach:{item_id:"title",anchor:"baseline",offset:[0,.068]},birth:{cause:"turn",from_scale:.77}}});
   await f.build();
   const saved=await cue<{path:string}>(f.project,"save_space",{name:"two_rolls",overwrite:true,slots:[
     {name:"reels",type:"video[]",bind:["roll_a","roll_b"].map(item_id=>({item_id,field:"src"}))},
@@ -161,9 +165,10 @@ export async function twins(){
   assert.ok(!json.includes("test-onto"));
   fs.mkdirSync(shorts,{recursive:true});
   fs.copyFileSync(saved.path,path.join(shorts,"two-rolls.space.json"));
+  let structure:string|undefined;
   for(const [name,clips,titles,tone] of [
-    ["05-space-am",[23,12],["morning","in transit"],"#f7d855"],
-    ["06-space-pm",[20,21],["evening","on the air"],"#a0ffea"],
+    ["05-space-am",[23,12],["First","light"],"#f7d855"],
+    ["06-space-pm",[20,21],["Last","orders"],"#a0ffea"],
   ] as const){
     const copy=new Film(name,"post");
     copy.length=f.length;
@@ -175,7 +180,18 @@ export async function twins(){
     copy.score();
     await cue(root,"apply_edits",{measure:false,ops:copy.ops});
     await cue(root,"save_checkpoint",{name:"master"});
-    if(!process.argv.includes("--build"))await deliver(copy);
+    let normalized=fs.readFileSync(path.join(root,"project.json"),"utf8");
+    for(const [index,value] of [...reels,...titles,tone].entries()){
+      assert.ok(normalized.includes(JSON.stringify(value)));
+      normalized=normalized.replaceAll(JSON.stringify(value),JSON.stringify("slot-"+index));
+    }
+    if(structure)assert.deepEqual(JSON.parse(normalized),JSON.parse(structure));
+    structure=normalized;
+    if(!process.argv.includes("--build")){
+      await deliver(copy);
+      if(clips[0]===20)await client.compareTheme(root,"positive",1200,
+        {accent:"#ffae63",bg:"#52162a",ink:"#fff0d4"},path.join(shorts,name+"-theme-ab.png"));
+    }
   }
 }
 export function wide(){
@@ -189,7 +205,7 @@ export function wide(){
   f.hero("BREAK",289,306,{x:1788,max_width:694,color:"$ink"});
   f.video(11,{in_point:520,plane:"subject",fit_mode:"contain",x:660,y:90,w:1290,h:731});
   f.hit("shimmer",185,-15);
-  f.scene("turn",3000,{ground:dark,effects:[...surface]});
+  f.scene("turn",3000,{ground:dark,effects:[...surface,crt]});
   f.video(2,{in_point:3060,opacity:.49});
   f.scrim(.72,84,"bottom","$bg");
   f.kicker("THE ROAD",175,{x:110,max_width:694});

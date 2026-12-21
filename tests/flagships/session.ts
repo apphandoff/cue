@@ -2,6 +2,7 @@
 // transport available to an external operator. Paths are repo relative.
 import path from "node:path";
 import fs from "node:fs";
+import assert from "node:assert/strict";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 import {record,type Score} from "../proof-v03-score.js";
@@ -14,6 +15,7 @@ export const reel=(i:number)=>"assets/test-onto/"+(i>19?
   ["clip (1).mp4","clip (2).mp4","IBl0wFSfAHpIyb7P.mp4","Man_working_in_coffee_shop_c2b7a449.mp4"][i-20]:
   "practice-clip-"+String(i).padStart(2,"0")+([4,5,7,8,10,11,12,15,19].includes(i)?".mov":".mp4"));
 export class Desk{
+  private traces=new Map<string,{name:string;arguments:Fields}[]>();
   client=new Client({name:"cue-projection",version:"0.3"});
   async open(){
     await this.client.connect(new StdioClientTransport({command:process.execPath,args:["bin/cue-mcp.js"],
@@ -23,7 +25,31 @@ export class Desk{
     const result=await this.client.callTool({name,arguments:args},undefined,{timeout:1800000});
     const text=(result.content as {text:string}[])[0].text;
     if(result.isError)throw Error(name+" "+text);
-    return JSON.parse(text);
+    const value=JSON.parse(text);
+    const init=name==="project_init"||name==="clone_space";
+    const root=String(init?args.path:args.project);
+    if(init&&[roots,path.join(output,"v0.3-projects")].includes(path.dirname(root)))this.traces.set(root,[]);
+    const trace=this.traces.get(root);
+    if(trace){
+      trace.push({name,arguments:structuredClone(args)});
+      fs.writeFileSync(path.join(root,"operations.json"),JSON.stringify(trace,null,2));
+    }
+    return value;
+  }
+  async compareTheme(project:string,shot_id:string,time_ms:number,tokens:Fields,output_path:string){
+    const read=()=>JSON.parse(fs.readFileSync(path.join(project,"project.json"),"utf8"));
+    const before=read(),name="theme-a";
+    await this.call("save_checkpoint",{project,name});
+    try{
+      await this.call("swap_theme",{project,tokens});
+      assert.deepEqual({...read(),tokens:before.tokens},before);
+      const ab=await this.call("render_ab",{project,checkpoint_a:name,shot_id,time_ms,output_path});
+      assert.ok(ab.changed_fraction>0&&ab.mean_abs_diff>0);
+      console.log(output_path,ab.changed_fraction,ab.mean_abs_diff);
+    }finally{
+      await this.call("revert_checkpoint",{project,name});
+      assert.deepEqual(read(),before);
+    }
   }
   close(){return this.client.close();}
 }
@@ -31,7 +57,6 @@ export class Desk{
 export class Cut{
   ops:Edit[]=[];
   project:string;
-  trace:{name:string;arguments:Fields}[]=[];
   duration=0;
   shot="";
   length=0;
@@ -67,10 +92,7 @@ export class Cut{
   }
   async request(name:string,fields:Fields={}){
     const args=name==="project_init"||name==="clone_space"?fields:{project:this.project,...fields};
-    const value=await this.desk.call(name,args);
-    this.trace.push({name,arguments:args});
-    fs.writeFileSync(path.join(this.project,"operations.json"),JSON.stringify(this.trace,null,2));
-    return value;
+    return this.desk.call(name,args);
   }
   async build(){
     this.add("audio_and_sfx",{action:"loudness_master",target_lufs:-14,true_peak_dbtp:-1});
