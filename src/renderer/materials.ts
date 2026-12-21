@@ -39,7 +39,7 @@ export function lookFx(l:Look,t:number):FxScene{
     wind:window?["ellipse","rectangle","linear_gradient"].indexOf(window.shape)+1:0,
     win:[at(window?.x),at(window?.y),window?.width??1,window?.height??1],windFx:[window?.angle_deg??0,window?.feather??0,window?.invert?1:0],
     vignette:[v?.intensity??0,v?.size??.5,v?.softness??.25,v?.roundness??1],
-    corner:parseColor(v?.color??"#000"),center:[v?.center_x??.5,v?.center_y??.5],
+    corner:parseColor(v?.color??"#000"),center:[v?.center_x??.5,v?.center_y??.5],screen:[1,0,0,0],
     hal:[hal?.amount??0,hal?.radius??0,hal?.threshold??1],
   };
   return {type:"studioGrade",key:"look",u,p:{curves:l.tone_curve,lut:l.custom_cube_lut}};
@@ -53,7 +53,13 @@ export function studioFx(o:Item|Shot,t:number,shotId:string){
   for(const s of o.surfaces??[]){
     switch(s.type){
       case "film_grain":legacy("filmGrain",{stock:s.stock,size:s.size,intensity:s.intensity,rate:s.fps_rate,chroma:s.monochrome?0:.58,seed:s.seed});break;
-      case "halftone":add("studioHalftone",{pitch:s.dot_pitch_px,angle:s.angle_deg,strength:s.strength,line:+(s.shape==="line")});break;
+      case "halftone":{
+        const screen=[s.dot_pitch_px,s.angle_deg,s.strength,+(s.shape==="line")];
+        const last=fx.at(-1);
+        if(last?.type==="studioGrade"&&!(last.u!.screen as number[])[2])last.u!.screen=screen;
+        else add("studioHalftone",{screen});
+        break;
+      }
       case "texture_overlay":add("studioTexture",{kind:["cloth_weave","paper_fiber","film_dust","custom"].indexOf(s.texture),
         opacity:s.opacity,overlay:+(s.blend_mode==="overlay"),scale:s.scale,rate:s.fps_cycle,seed:s.seed},{image:s.texture_image});break;
       case "gaussian_blur":legacy("blur",{radius:s.radius_px});break;

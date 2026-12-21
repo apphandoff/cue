@@ -456,8 +456,8 @@ export class MatteQueue{
       const item=group.values().next().value!.item;
       const c=item.cutout!,file=asset(item.src),hash=digest(file);
       const backend:MatteBackend=model??(c.mode==="object"?new LocalObject(c.object_box):new LocalPortrait());
-      const info=await probe(file),clock=await sampleClock(file,{dir:cueDir(root,"cache","indexes"),digest:hash});
-      const width=info.width!,height=info.height!,{w,h}=workingSize(width,height,backend instanceof LocalPortrait);
+      const clock=await sampleClock(file,{dir:cueDir(root,"cache","indexes"),digest:hash});
+      const {w:width,h:height}=clock,{w,h}=workingSize(width,height,backend instanceof LocalPortrait);
       const addresses=new Map<number,string[]>();
       for(const [key,{ms}] of group){
         const index=clock.nearest(ms);

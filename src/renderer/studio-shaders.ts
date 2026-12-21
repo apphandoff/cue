@@ -1,5 +1,5 @@
 import { HEAD } from "./shaders.js";
-import { GROUND } from "./material-shaders.js";
+import { GROUND,SCREEN } from "./material-shaders.js";
 
 export const STUDIO_FS:Record<string,string>={
   studioGround:GROUND,
@@ -95,19 +95,10 @@ void main(){
   }
   o=s;
 }`,
-  studioHalftone:HEAD+`
-uniform float u_pitch,u_angle,u_strength,u_line;
+  studioHalftone:HEAD+SCREEN+`
 void main(){
-  vec4 s=S(v_uv);vec3 c=lin2srgb(unpm(s));float y=clamp(luma(c),0.,1.);
-  vec2 p=rot2(radians(u_angle))*(v_uv*u_res)/u_pitch;
-  vec2 cell=fract(p)-.5;
-  float d=u_line>.5?abs(cell.y):length(cell);
-  float r=u_line>.5?(1.-y)*.5:sqrt((1.-y)/PI);
-  float aa=.52/max(1.,u_pitch);
-  float paper=smoothstep(r-aa,r+aa,d);
-  vec3 ink=mix(c,vec3(.018),.82);
-  vec3 screen=mix(ink,vec3(.98,.965,.925),paper);
-  o=vec4(srgb2lin(mix(c,screen,u_strength))*s.a,s.a);
+  vec4 s=S(v_uv);
+  o=vec4(screenInk(unpm(s))*s.a,s.a);
 }`,
   studioTexture:HEAD+`
 uniform int u_kind,u_overlay;uniform sampler2D u_map;

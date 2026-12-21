@@ -492,8 +492,9 @@ export class Compositor {
     return result;
   }
 
-  private fx(src: Tex, f: FxScene, ctx: { time: number; named: Map<string, Tex>; acc?:Tex; depth?: Tex; bounds?: [number, number, number, number]; progress?: number }): Tex {
+  private fx(src: Tex, f: FxScene, ctx: { time: number; named: Map<string, Tex>; acc?:Tex; depth?: Tex; bounds?: [number, number, number, number]; progress?: number }, over?:Tex): Tex {
     const u = Object.fromEntries(Object.entries(f.u ?? {}).map(([k, v]) => [`u_${k}`, v]));
+    if(u.u_screen)u.u_printSpace??=[1,0,0,0,1,0,0,0,1];
     let out: Tex;
     const T = ctx.time;
     if(f.type==="studioCut")return this.cutout(src,f,ctx.named,ctx.acc,T);
@@ -509,13 +510,16 @@ export class Compositor {
         this.run("core.bright",CORE.bright,bright,{u_threshold:s2l(hal[2]),u_knee:.15,u_tint:[1,1,1,1]},{u_src:src});
         glow=this.blur(bright,hal[1]/4);this.rel(bright);
       }
-      out=this.tex();this.run(f.type,GRADE,out,{...u,u_hasCurves:!!curves,u_lutSize:cube?.size??0},
+      out=over??this.tex();
+      const paint=()=>this.run(f.type,GRADE,out,{...u,u_hasCurves:!!curves,u_lutSize:cube?.size??0},
         {u_src:src,u_curves:curves??undefined,u_cube:cube?{t3:cube.t}:undefined,u_bleed:glow??undefined});
+      if(over)this.blendInto(paint);else paint();
       this.rel(glow);return out;
     }
     if(Object.hasOwn(STUDIO_FS,f.type)) {
-      out=this.tex();
-      this.run(f.type,STUDIO_FS[f.type],out,{u_time:T,...u},{u_src:src,u_map:f.p.name?ctx.named.get(String(f.p.name)):this.imgTex.get(String(f.p.image))});
+      out=over??this.tex();
+      const paint=()=>this.run(f.type,STUDIO_FS[f.type],out,{u_time:T,...u},{u_src:src,u_map:f.p.name?ctx.named.get(String(f.p.name)):this.imgTex.get(String(f.p.image))});
+      if(over)this.blendInto(paint);else paint();
       return out;
     }
     switch (f.type) {
@@ -845,7 +849,8 @@ export class Compositor {
       }
       let L = this.source(p,el);
       if(p.fx[0]?.type==="studioCut"){const n=this.fx(L,p.fx[0],{time:T,named,acc});this.rel(L);L=n;}
-      if(p.mb&&!depth&&!p.dof&&!p.trails&&!p.amask&&!p.matte&&!p.backdrop&&p.opacity===1&&p.blend==="normal"&&
+      const directOver=!depth&&!p.amask&&!p.matte&&!p.backdrop&&p.opacity===1&&p.blend==="normal";
+      if(p.mb&&directOver&&!p.dof&&!p.trails&&
          (!p.fx.length||(p.fx.length===1&&p.fx[0].type==="studioCut"))){
         const shutter=p.mb;
         this.blendInto(()=>this.expose(L,shutter,acc));
@@ -889,7 +894,13 @@ export class Compositor {
           this.rel(L);L=o;
         }
       }
-      for (const f of p.fx) { if(f.type==="studioCut"||(ground&&f.type==="studioGround"))continue; const n = this.fx(L, f, { time: T, named, acc,bounds: b }); this.rel(L); L = n; }
+      for (const f of p.fx) {
+        if(f.type==="studioCut"||(ground&&f.type==="studioGround"))continue;
+        const target=directOver&&f===p.fx.at(-1)?acc:undefined;
+        const next=this.fx(L,f,{time:T,named,acc,bounds:b},target);
+        this.rel(L);L=next;
+      }
+      if(L===acc)continue;
       if (p.amask) {
         const m = named.get(p.amask.src);
         if (m) { const o = this.tex(); this.run("core.matte", CORE.matte, o, { u_mode: p.amask.inverted ? 1 : 0, u_op: p.amask.opacity }, { u_src: L, u_m: m }); this.rel(L); L = o; }

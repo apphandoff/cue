@@ -9,8 +9,11 @@ import {apertures,sourceWindow} from "../src/media/decode.js";
 
 it("unions shared samples and keeps an even chroma apron at native density",()=>{
   const key="a".repeat(64),url="cue-frame://"+key+"/0/";
-  const region=apertures([[{url:url+"left",size:3300,visible:[.25,.25,.5,.75]},
-    {url:url+"right",size:500,visible:[.5,.25,.75,.75]}]],1920).get(key)!;
+    const windows=apertures([[{url:url+"left",size:3300,visible:[.25,.25,.5,.75]},
+      {url:url+"right",size:500,visible:[.5,.25,.75,.75]},
+      {url:url+"hold:print",size:600,visible:[0,0,1,1]}]],1920);
+    expect(windows.get(key+"/hold")!.bounds).toEqual([0,0,1,1]);
+    const region=windows.get(key)!;
   expect(region.size).toBe(1920);
   const win=sourceWindow(region.bounds,3840,2160)!;
   expect(win.filter).toBe("crop=1928:1088:956:536,");

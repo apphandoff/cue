@@ -20,7 +20,26 @@ vec4 ramp(float p){
   return vec4(srgb2lin(a.rgb),a.a);
 }`;
 
-export const GRADE=HEAD+palette+`
+// Pitch, angle, strength and line/dot form. The screen samples only the
+// current exposure, so it can consume the grade before a texture roundtrip.
+export const SCREEN=`
+uniform vec4 u_screen;
+uniform mat3 u_printSpace;
+vec3 screenInk(vec3 rgb){
+  vec3 c=lin2srgb(rgb);
+  float ink=1.-clamp(luma(c),0.,1.);
+  vec3 h=u_printSpace*vec3(v_uv*u_res,1.);
+  vec2 p=rot2(radians(u_screen.y))*(h.xy/max(h.z,.00001))/u_screen.x;
+  float footprint=max(length(dFdx(p)),length(dFdy(p)));
+  vec2 cell=fract(p)-.5;
+  float d=u_screen.w>.5?abs(cell.y):length(cell);
+  float r=u_screen.w>.5?ink*.5:sqrt(ink/PI);
+  float aa=max(.0001,.58*footprint);
+  vec3 paper=mix(mix(c,vec3(.018),.82),vec3(.98,.965,.925),smoothstep(r-aa,r+aa,d));
+  return srgb2lin(mix(c,paper,u_screen.z*(1.-smoothstep(.22,.5,footprint))));
+}`;
+
+export const GRADE=HEAD+palette+SCREEN+`
 uniform int u_preset,u_hasCurves,u_wind,u_qualifier;
 uniform sampler2D u_curves,u_bleed;
 uniform sampler3D u_cube;
@@ -101,7 +120,9 @@ void main(){
     float w=smoothstep(u_vignette.y,u_vignette.y+max(.001,u_vignette.z),d);
     lin=mix(lin,srgb2lin(u_corner.rgb),w*u_vignette.x*u_corner.a);
   }
-  o=vec4(mix(raw,lin,mask)*src.a,src.a);
+  lin=mix(raw,lin,mask);
+  if(u_screen.z>0.)lin=screenInk(lin);
+  o=vec4(lin*src.a,src.a);
 }`;
 
 export const GROUND=HEAD+palette+`

@@ -339,7 +339,7 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
       .finally(()=>{indexMs=performance.now()-setupStart;});
     indexed.catch(()=>{}); // stage creation may still be pending
     if(W)await r.withStages(W,project.stage.width,project.stage.height,async stages=>{
-      const [{runs,ready}]=await Promise.all([indexed,...stages.map(async st=>devices.add(await st.prepare(plan.effects,hw?size:project.stage,hardware)))]);
+      const [{runs,ready}]=await Promise.all([indexed,plan.matte,...stages.map(async st=>devices.add(await st.prepare(plan.effects,hw?size:project.stage,hardware)))]);
       const tr=performance.now();
       setupMs=tr-setupStart;
       const queue=stream?runs:runs.sort((a,b)=>b.cost-a.cost);
@@ -386,7 +386,7 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
   const totalS = (Date.now() - t0) / 1000;
   const end=performance.now();
   const stage_ms={
-    compile:Math.round(tb-t0+buildMs-plan.matteMs+(timings.layout??0)),
+    compile:Math.round(tb-t0+buildMs+(timings.layout??0)),
     decode:Math.round(indexMs+(timings.decode_open??0)),
     matte:Math.round(plan.matteMs),
     gpu:Math.round(renderMs),

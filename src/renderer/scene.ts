@@ -1363,6 +1363,12 @@ class ShotBuilder {
     const fx: FxScene[] = this.effects(it, it.effects, t, (p) => this.lane(it, p, t));
     fx.push(...studioFx(it,t-it.start_ms,this.ref.shot.id));
     const model=rt.pinned?rt.m:M.mul(this.camM,rt.m);
+    // Item screens belong to the travelling print. Shot screens stay on
+    // the lens. Feed column-major WebGL from the row-major homography.
+    for(const f of fx)if(Array.isArray(f.u?.screen)&&f.u.screen[2]){
+      const m=M.inv3(M.plane(model));
+      f.u.printSpace=[m[0],m[3],m[6],m[1],m[4],m[7],m[2],m[5],m[8]];
+    }
     const light=this.clock.lighting(it,pose,this.tg,model);
     if(light)fx.push(light);
     if(!this.sc.layoutOnly&&(it.type==="video"||it.type==="image")&&it.cutout){

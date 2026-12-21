@@ -67,7 +67,9 @@ async function load(file:string,store?:IndexStore){
     return l;
   };
   const seek=(index:number)=>Math.max(0,order[index].t/1000-.0001).toFixed(6);
-  return {packets,s,order,nearest,seek};
+  const rotation=(s.side_data_list as {rotation:number}[]|undefined)?.find(s=>s.rotation)?.rotation??0;
+  const [w,h]=rotation%180?[Number(s.height),Number(s.width)]:[Number(s.width),Number(s.height)];
+  return {packets,s,order,nearest,seek,rotation,w,h};
 }
 const indexes=new Map<string,ReturnType<typeof load>>();
 export function sampleClock(file:string,store?:IndexStore){

@@ -36,10 +36,12 @@ export function stylized(desk:Desk){
     f.add("effects_and_surfaces",{item_id:id,effects:[{type:"halftone",dot_pitch_px:5.7,angle_deg:45,strength:.29}]});
     f.track(id,{material:"matte",receive:.48});
   }
-  function develop(item_id:string,mid:string){
+  function develop(item_id:string,mid:string,print=false){
     f.add("color_grade_and_looks",{item_id,color_ramp_lut:["$ink","$bg",mid,"$surface"],
       skin_protect:.93,contrast:1.06});
-    f.add("effects_and_surfaces",{item_id,effects:[{type:"halftone",angle_deg:45,dot_pitch_px:6.4,strength:.16}]});
+    // Screen the two physical prints. Through the aperture, continuous
+    // colour takes over until we pull back out through the paper.
+    if(print)f.add("effects_and_surfaces",{item_id,effects:[{type:"halftone",angle_deg:45,dot_pitch_px:9,strength:.15}]});
   }
   function city(id:string,i:number,from:number,duration:number,mid:string){
     f.view(id,duration);
@@ -54,7 +56,7 @@ export function stylized(desk:Desk){
     const path=arc.map(([dt,x,y,scale,rotation])=>({at_ms:reverse?end-dt:start+dt,xy:[x,y],scale,rotation}));
     f.take(id,6,{in_point:reverse?20500:9940,start_ms:from,duration_ms:end-start,plane:"front",
       track:{end_ms:end,material:"paper",path:reverse?path.reverse():path}});
-    develop(id,"$accent");
+    develop(id,"$accent",true);
   }
   paper("thought",6500);
   print("portrait",true);

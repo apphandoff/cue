@@ -23,7 +23,9 @@ export function sourceWindow(visible:Rect,w:number,h:number){
 export function apertures(frames:Samples,maxDim:number){
   const map=new Map<string,{size:number;bounds:Rect}>();
   for(const scene of frames)for(const {url,size,visible} of scene){
-    const source=url.slice(12,76),[l,t,r,b]=visible??[0,0,1,1];
+    // Live and frozen exposures never share a decoder. In particular a
+    // moving insert must not recrop a held print at a chunk boundary.
+    const source=url.slice(12,76)+(url.includes("/hold:")?"/hold":""),[l,t,r,b]=visible??[0,0,1,1];
     const region=map.get(source)??{size:0,bounds:[1,1,0,0] as Rect};
     const a=region.bounds;
     a[0]=Math.min(l,a[0]);a[1]=Math.min(t,a[1]);
@@ -67,10 +69,10 @@ export async function decodeJobs(files:FileServer,frames:Samples,sources:Map<str
   const result:SourceJob[]=[];
   const regions=apertures(frames,maxDim);
   for(const {key,entry,hold} of requests(frames)){
-    const {size:limit,bounds}=regions.get(key)!;
+    const {size:limit,bounds}=regions.get(hold?key+"/hold":key)!;
     const file=sources.get(key);
     if(!file)throw new Error("unknown media reference "+key);
-    const {packets,s,order,nearest,seek}=await sampleClock(file);
+    const {packets,s,order,nearest,seek,rotation,w:displayW,h:displayH}=await sampleClock(file);
     const native=new Map<number,Array<{url:string;first:number;last:number}>>();
     for(const [url,indices] of entry){
       const ms=parseInt(url.slice(77),10);
@@ -80,7 +82,6 @@ export async function decodeJobs(files:FileServer,frames:Samples,sources:Map<str
       uses.push({url,first:indices[0],last:indices.at(-1)!});
     }
     let config:DecodeJob["config"];
-    const rotation=(s.side_data_list as {rotation:number}[]|undefined)?.find(s=>s.rotation)?.rotation??0;
     if(!hold&&!process.env.CUE_NO_HWDEC&&s.codec_name==="h264"&&s.pix_fmt==="yuv420p"&&/\.(mp4|mov|m4v)$/i.test(file)){
       const fd=fs.openSync(file,"r");
       try{
@@ -93,7 +94,6 @@ export async function decodeJobs(files:FileServer,frames:Samples,sources:Map<str
     // decoding the unused minutes in between them.
     const idx=[...native.keys()].sort((a,b)=>a-b);
     const fps=parseRate(String(s.avg_frame_rate))||30;
-    const [displayW,displayH]=rotation%180?[Number(s.height),Number(s.width)]:[Number(s.width),Number(s.height)];
     for(let a=0,b;a<idx.length;a=b){
       b=a+1;
       while(b<idx.length&&idx[b]-idx[b-1]<fps*.65)b++;

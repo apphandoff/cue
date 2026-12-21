@@ -94,6 +94,9 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
   const indexed=new Set<string>();
   const lanes=Array.from({length:3},()=>Promise.resolve());
   const indexDir=cueDir(root,"cache","indexes");
+  function bind(files:Iterable<[string,string]>){
+    for(const [id,file] of files)assets.set(id,r.files.url(file)+"?sha="+id);
+  }
   function register(index:Index){
     for(const [id,file] of index.sources){
       sources.set(id,file);
@@ -103,7 +106,7 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
       lanes[lane]=lanes[lane].then(async()=>{await sampleClock(file,{dir:indexDir,digest:id});});
       lanes[lane].catch(()=>{}); // joined before decode
     }
-    for(const [id,file] of index.assets)assets.set(id,r.files.url(file)+"?sha="+id);
+    bind(index.assets);
     for(const e of index.effects)effects.add(e);
   }
   const build=new Set<Segment>();
@@ -127,9 +130,12 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
 
     }
   }
-  let matteMs=0;
+  let matteMs=0,matte=Promise.resolve();
   if(build.size){
-    const base=await baseMedia(r,root,p);
+    // The packet index already has the rotated display aperture. For
+    // partial exports keep the lightweight probe for out-of-range sources.
+    const full=start===0&&end===Math.round(totalDuration(p)*p.stage.fps/1000)&&build.size===segments.length;
+    const base=await baseMedia(r,root,p,full?file=>sampleClock(file,{dir:indexDir,digest:hash.of(file)}):undefined);
     const {MatteQueue}=await import("./matte.js");
     for(const segment of build){
       // Let Chromium startup and the audio decoder advance between GOPs.
@@ -146,7 +152,7 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
       };
       const queue=new MatteQueue();
       const sc={project:p,direct:true,media:{...base,url,videoFrame,matteFrame:queue.request},alpha};
-      const commands=[];
+      const commands:ReturnType<typeof compileCommand>[]=[];
       for(let i=segment.start-segment.pre;i<segment.start+segment.count;i++){
         const scene=sceneAtGlobal(sc,i*1000/p.stage.fps);
         if(scene.splice)programs.add("splice");
@@ -171,25 +177,34 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
         command.samples=[];
         commands.push(command);
       }
-      if(queue.size){
+      const index:Index={assets:[],sources:[...clips],effects:[...programs],samples:segment.samples,checksum:""};
+      register(index);
+      const seal=()=>{
+        segment.tape=Buffer.from(pack(commands));
+        const file=path.join(stateDir,segment.state),tmp=file+"."+randomUUID();
+        index.assets=[...files];
+        bind(files);
+        index.checksum=createHash("sha256").update(segment.tape).digest("hex");
+        fs.writeFileSync(tmp,segment.tape);
+        fs.writeFileSync(tmp+".json",JSON.stringify(index));
+        fs.renameSync(tmp,file);fs.renameSync(tmp+".json",file+".json");
+      };
+      if(!queue.size){seal();continue;}
+      // One inference lane owns the model and packet writes. Other tapes,
+      // shader preparation and decode indexing need no alpha pixels yet.
+      matte=matte.then(async()=>{
         const t=performance.now();
         const packets=await queue.prepare(root,base.asset,f=>hash.of(f));
         for(const command of commands)for(const list of Object.values(command.draws))walkDraws(list,d=>{
           if(d.url?.startsWith("matte:"))d.url="packet:"+url(packets.get(d.url)!.file);
         });
         matteMs+=performance.now()-t;
-      }
-      segment.tape=Buffer.from(pack(commands));
-      const file=path.join(stateDir,segment.state),tmp=file+"."+randomUUID();
-      const index:Index={assets:[...files],sources:[...clips],effects:[...programs],samples:segment.samples,
-        checksum:createHash("sha256").update(segment.tape).digest("hex")};
-      fs.writeFileSync(tmp,segment.tape);
-      fs.writeFileSync(tmp+".json",JSON.stringify(index));
-      fs.renameSync(tmp,file);fs.renameSync(tmp+".json",file+".json");
-      register(index);
+        seal();
+      });
+      matte.catch(()=>{}); // joined before rendering
     }
   }
-  return {segments,assets,sources,effects:[...effects],graph_hit:graph.hit,matteMs,lanes};
+  return {segments,assets,sources,effects:[...effects],graph_hit:graph.hit,matte,lanes,get matteMs(){return matteMs;}};
 }
 export type Plan=Awaited<ReturnType<typeof planSegments>>;
 

@@ -256,8 +256,7 @@ export class Renderer {
   reserve(count:number,w:number,h:number,encoder?:EncoderSettings){
     if(this.pool.length||this.warming)return;
     this.warming=this.withStages(count,w,h,async stages=>{
-      if(encoder)await Promise.all(stages.map(st=>st.page.evaluate(c=>
-        (window as unknown as {__cueProbe:(c:EncoderSettings)=>void}).__cueProbe(c),encoder)));
+      await Promise.all(stages.map(st=>st.prepare([],encoder??{width:w,height:h},encoder)));
     }).finally(()=>{this.warming=undefined;});
     this.warming.catch(()=>{}); // withStages discards failed pages and retries at use
   }
@@ -364,12 +363,15 @@ export class Renderer {
 // ───────────────────────────── media context ─────────────────────────────
 
 /** The probe cache owns both file identity and natural dimensions. */
-export async function mediaDims(root: string, project: Project): Promise<Map<string, { w: number; h: number }>> {
+type VideoSize=(file:string)=>Promise<{w:number;h:number}>;
+export async function mediaDims(root: string, project: Project,videoSize?:VideoSize): Promise<Map<string, { w: number; h: number }>> {
   const out = new Map<string, { w: number; h: number }>();
+  const videos=new Set<string>();
   const srcs = new Set<string>();
   const add = (s?: string) => { if (s && !/^https?:/.test(s)) srcs.add(s); };
   const visit = (items: Project["shots"][number]["items"]) => walkItems(items, (it) => {
     if (it.type === "video" || it.type === "image") add(it.src);
+    if(it.type==="video")videos.add(it.src);
     for (const f of it.fills ?? []) if (f.type === "image") add(f.image?.src);
   });
   for (const s of project.shots) { visit(s.items); if (typeof s.background === "object" && s.background.mode === "image") add(s.background.src); }
@@ -381,6 +383,10 @@ export async function mediaDims(root: string, project: Project): Promise<Map<str
     for(let src=queue.shift();src;src=queue.shift()){
       const f=assetPath(root,src);
       if(!fs.existsSync(f))continue;
+      if(videoSize&&videos.has(src)){
+        const {w,h}=await videoSize(f);
+        out.set(src,{w,h});continue;
+      }
       const info=await probe(f);
       out.set(src,{w:info.width??1,h:info.height??1});
     }
@@ -389,9 +395,9 @@ export async function mediaDims(root: string, project: Project): Promise<Map<str
 }
 
 /** Base media context (no video frames prepared). */
-export async function baseMedia(r: Renderer, root: string, project: Project): Promise<MediaCtx> {
+export async function baseMedia(r: Renderer, root: string, project: Project,videoSize?:VideoSize): Promise<MediaCtx> {
   await r.files.start();
-  const dims = await mediaDims(root, project);
+  const dims = await mediaDims(root, project,videoSize);
   return {
     url: (abs) => r.files.url(abs)+"?v="+fileKey(abs),
     asset: (src) => assetPath(root, src),

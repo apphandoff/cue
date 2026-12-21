@@ -493,7 +493,6 @@ function encoderConfig(c:EncoderSettings){
   }
   return capability.result;
 }
-w.__cueProbe=(c:EncoderSettings)=>{encoderConfig(c).catch(()=>{});}; // joined in prepare
 w.__cueEncStart = async (c: EncoderSettings) => {
   encCfg = c; encN = 0; encSent = 0; encErr = null;
   const cfg=await encoderConfig(c);
