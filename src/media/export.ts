@@ -192,7 +192,8 @@ export function decodeWindows(segments:Segment[]){
   }
   return windows;
 }
-async function indexActive(r:Renderer,plan:Plan,segments:Segment[],maxDim:number){
+async function indexActive(r:Renderer,plan:Plan,windows:Segment[][],maxDim:number){
+  const segments=windows.flat();
   const unique=new Map<string,string>();
   for(const s of segments)for(const frame of s.samples)
     for(const sample of frame)unique.set(plan.sources.get(sample.url.slice(12,76))!,sample.url.slice(12,76));
@@ -201,7 +202,7 @@ async function indexActive(r:Renderer,plan:Plan,segments:Segment[],maxDim:number
     for(let file=queue.shift();file;file=queue.shift())await sampleClock(file,{dir:path.resolve(segments[0].path,"../../indexes"),digest:unique.get(file)!});
   }));
   const runs:{segments:Segment[];inputs:SourceJob[];cost:number}[]=[];
-  for(const group of decodeWindows(segments)){
+  for(const group of windows){
     const inputs=await decodeJobs(r.files,group.flatMap(c=>c.samples),plan.sources,maxDim);
     const cost=inputs.reduce((n,j)=>n+j.units.length*(j.config?.width??j.width)*(j.config?.height??j.height)/8e6,
       group.reduce((n,s)=>n+s.count,0));
@@ -267,11 +268,13 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
   try{
     const setupStart=performance.now();
     let indexMs=0;
-    const runs=await indexActive(r,plan,misses,Math.max(project.stage.width,project.stage.height));
-    indexMs=performance.now()-setupStart;
-    W=Math.min(runs.length,limit);
+    const windows=decodeWindows(misses);
+    W=Math.min(windows.length,limit);
+    const indexed=indexActive(r,plan,windows,Math.max(project.stage.width,project.stage.height))
+      .finally(()=>{indexMs=performance.now()-setupStart;});
+    indexed.catch(()=>{}); // stage creation may still be pending
     if(W)await r.withStages(W,project.stage.width,project.stage.height,async stages=>{
-      await Promise.all(stages.map(async st=>devices.add(await st.prepare(plan.effects,hw?size:project.stage,hardware))));
+      const [runs]=await Promise.all([indexed,...stages.map(async st=>devices.add(await st.prepare(plan.effects,hw?size:project.stage,hardware)))]);
       const tr=performance.now();
       setupMs=tr-setupStart;
       const queue=runs.slice();

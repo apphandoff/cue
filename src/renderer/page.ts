@@ -429,7 +429,6 @@ async function frame(scene: FrameScene): Promise<{ ms: number; plates: number }>
       await entry.load(decoder);
       c.direct=entry.direct;
       c.resetTemporal();
-      c.tvRange=false;
       c.render(scene,new Map(),new Map(),entry.direct.bounds);
       return {ms:performance.now()-t0,plates:entry.direct.draws.size};
     }finally{decoder.close();c.direct=undefined;}
@@ -437,7 +436,6 @@ async function frame(scene: FrameScene): Promise<{ ms: number; plates: number }>
   const { els, bgEls, bounds } = await layout(scene);
   await previewPaint();
   comp!.direct=undefined;
-  comp!.tvRange=false;
   comp!.render(scene, els, bgEls, bounds);
   return { ms: performance.now() - t0, plates: els.size };
 }
@@ -456,13 +454,13 @@ w.__cueMeasure = async()=>{
   if(inspection)await layoutOnly(inspection);
   return measure();
 };
-// ── in-page hardware encode (WebCodecs): the presented canvas goes straight to the GPU encoder, only the bitstream leaves
+// ── in-page hardware encode (WebCodecs): GPU-packed NV12 is submitted in presentation order, only the bitstream leaves
 let enc: VideoEncoder | null = null;
 let encCfg = { fps: 30, q: 18, kind: "avc" as "avc" | "hevc", gop: 60 };
 let encN = 0, encSent = 0;
 let encErr: string | null = null;
 let wakeEncoder:(()=>void)|undefined;
-async function encodeCanvas(): Promise<void> {
+async function encodeFrame(c:Compositor): Promise<void> {
   while(!encErr&&enc!.encodeQueueSize>3)await new Promise<void>(resolve=>{
     const timeout=setTimeout(()=>{encErr="encoder queue stalled";wakeEncoder?.();},15000);
     wakeEncoder=()=>{clearTimeout(timeout);wakeEncoder=undefined;resolve();};
@@ -470,7 +468,7 @@ async function encodeCanvas(): Promise<void> {
   });
   if(encErr)throw new Error(encErr);
   const us = 1e6 / encCfg.fps;
-  const vf = new VideoFrame(canvas, { timestamp: Math.round(encN * us), duration: Math.round(us), alpha: "discard" });
+  const vf = c.videoFrame(canvas.width,canvas.height,Math.round(encN*us),Math.round(us));
   const opts: Record<string, unknown> = { keyFrame: encN % encCfg.gop === 0 };
   opts[encCfg.kind] = { quantizer: encCfg.q };
   try{enc!.encode(vf, opts as VideoEncoderEncodeOptions);}finally{vf.close();}
@@ -548,11 +546,12 @@ w.__cueBatch=async(url:string,encode:boolean)=>{
       sequence[i+1]?.prefetch()?.catch(()=>{}); // joined by entry.load
       c.direct=direct;
       const d=performance.now();
-      c.tvRange=encode;
-      c.render(scene,empty,empty,direct.bounds);
+      c.render(scene,empty,empty,direct.bounds,false);
       const e=performance.now();
       if(i>=pre){
-        if(encode)await encodeCanvas();
+        if(encode){
+          if(c.stageVideo(canvas.width,canvas.height)>=4)await encodeFrame(c);
+        }
         else{
           while(sink!.bufferedAmount>8*1024*1024)await new Promise(r=>setTimeout(r,1));
           sink!.send(c.readBytes(raw,size.width,size.height) as Uint8Array<ArrayBuffer>);
@@ -566,9 +565,12 @@ w.__cueBatch=async(url:string,encode:boolean)=>{
       c.direct=undefined;
       stats.decode_open+=d-a;stats.draw+=e-d;stats.submit+=performance.now()-e;
     }
+    const drain=performance.now();
+    if(encode)while(c.queued)await encodeFrame(c);
+    stats.submit+=performance.now()-drain;
     if(c.gl.isContextLost())throw new Error("GPU context lost during export");
     return {...stats,...(last?decoder.stats():{})};
-  }finally{if(last){decoder.close();lane=undefined;}if(comp)comp.direct=undefined;}
+  }finally{if(last){decoder.close();lane=undefined;}if(comp){comp.discardVideo();comp.direct=undefined;}}
 };
 w.__cueEncEnd = async () => {
   try{

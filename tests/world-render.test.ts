@@ -23,6 +23,9 @@ it("keeps a kinetic title over a camera cut and delivers a responsive lit stage"
   const result=await callTool("export_video",{project,output_path:"world.mp4",workers:1,refresh_cache:true}) as Awaited<ReturnType<typeof exportVideo>>;
   expect(result.verify.ok).toBe(true);
   expect(fs.statSync(result.path).size).toBeGreaterThan(1000);
+  const repeat=await callTool("export_video",{project,output_path:"repeat.mp4",workers:1,refresh_cache:true}) as Awaited<ReturnType<typeof exportVideo>>;
+  expect(repeat.chunk_render_cache.hits).toBe(0);
+  expect(fs.readFileSync(repeat.path).equals(fs.readFileSync(result.path))).toBe(true);
   const {stdout}=await run("ffmpeg",["-v","error","-i",result.path,"-vf","scale=90:160:flags=area,format=gray","-f","rawvideo","-"]);
   const pixels=(i:number)=>stdout.subarray(i*14400,(i+1)*14400);
   const ink=(i:number)=>pixels(i).filter(v=>v<95).length;

@@ -97,19 +97,36 @@ export const CORE: Record<string, string> = {
       o=vec4(mod(n.x,256.),floor(n.x/256.),mod(n.y,256.),floor(n.y/256.))/255.;
     }`),
   /** linear premultiplied → sRGB canvas (flipped), optional straight alpha, ordered dither */
-  present: fs(triangularNoise+`uniform int u_alpha; uniform int u_tv; uniform float u_dither; void main(){
+  // Four luma samples per texel above two interleaved CbCr pairs.
+  // Downsample chroma in nonlinear RGB before the only quantization.
+  nv12: fs(triangularNoise+`
+    uniform vec2 u_size;
+    uniform float u_dither;
+    const vec3 weights=vec3(.2126,.7152,.0722);
+    vec3 rgb(vec2 p){
+      vec4 c=S((p+.5)/u_size);
+      return clamp(lin2srgb(unpm(c)),0.,1.)*clamp(c.a,0.,1.);
+    }
+    float y(vec2 p){
+      return 16.+219.*dot(rgb(p),weights)+ditherNoise(p)*u_dither;
+    }
+    vec2 uv(vec2 p){
+      vec3 c=.25*(rgb(p)+rgb(p+vec2(1,0))+rgb(p+vec2(0,1))+rgb(p+1.));
+      return 128.+224.*(c.br-dot(c,weights))/vec2(1.8556,1.5748);
+    }
+    void main(){
+      vec2 p=floor(gl_FragCoord.xy)*vec2(4.,1.);
+      if(p.y<u_size.y){
+        o=clamp(vec4(y(p),y(p+vec2(1,0)),y(p+vec2(2,0)),y(p+vec2(3,0))),16.,235.)/255.;
+      }else{
+        p.y=2.*(p.y-u_size.y);
+        o=clamp(vec4(uv(p),uv(p+vec2(2,0))),16.,240.)/255.;
+      }
+    }`),
+  present: fs(triangularNoise+`uniform int u_alpha; uniform float u_dither; void main(){
     vec4 c = texture(u_src, vec2(v_uv.x, 1.0 - v_uv.y));
     float a = clamp(c.a, 0.0, 1.0);
     vec3 s = lin2srgb(unpm(vec4(c.rgb, max(c.a, 1e-5))));
-    if (u_tv == 1) {
-      // pre-compensate a full-range BT.709 RGB→Y'CbCr encoder so its output lands in studio range (Y 16–235, C 16–240)
-      s = clamp(s, 0.0, 1.0);
-      float y = dot(s, vec3(0.2126, 0.7152, 0.0722));
-      float cb = (s.b - y) / 1.8556 * (224.0 / 255.0), cr = (s.r - y) / 1.5748 * (224.0 / 255.0);
-      y = 16.0 / 255.0 + y * (219.0 / 255.0);
-      float r = y + 1.5748 * cr, b = y + 1.8556 * cb;
-      s = vec3(r, (y - 0.2126 * r - 0.0722 * b) / 0.7152, b);
-    }
     s+=ditherNoise(gl_FragCoord.xy)*u_dither/255.;
     if (u_alpha == 1) o = vec4(s * a, a); else o = vec4(s * a + (1.0 - a) * vec3(0.0), 1.0);
   }`),

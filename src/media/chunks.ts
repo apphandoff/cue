@@ -73,6 +73,14 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
   alpha:boolean,ext:string,settings:unknown,refresh=false,reserve?:()=>void){
   const dir=ensureDir(cueDir(root,"cache","chunks"));
   const stateDir=ensureDir(cueDir(root,"cache","states"));
+  // A new project or a forced encode cannot hit the chunk cache. Launch
+  // Chromium while we hash the media instead of waiting on the first tape.
+  const cold=refresh||!fs.readdirSync(dir).length;
+  if(cold){
+    await r.files.start();
+    reserve?.();
+    await new Promise<void>(resolve=>setImmediate(resolve));
+  }
   const graph=compileGraph(root,p,hash,start,end,alpha);
   const sources=new Map(graph.sources),assets=new Map<string,string>(),effects=new Set<string>();
   const segments:Segment[]=graph.windows.map(({state,start,count,pre})=>{
@@ -89,7 +97,7 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
   // A fully cached tape bypasses baseMedia. Bind even those asset URLs to
   // a listening server, before registering any fonts or matte packets.
   const misses=segments.filter(s=>!s.hit);
-  if(misses.length){
+  if(!cold&&misses.length){
     await r.files.start();
     reserve?.();
   }

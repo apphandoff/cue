@@ -127,7 +127,7 @@ export class Compositor {
   async prepare(effects:string[]){
     const gl=this.gl;
     const ext=gl.getExtension("KHR_parallel_shader_compile");
-    const programs:Record<string,string>={direct:PLANE,"core.present":CORE.present,"core.copy":CORE.copy,
+    const programs:Record<string,string>={direct:PLANE,"core.nv12":CORE.nv12,"core.copy":CORE.copy,
       "core.upload":CORE.upload,"core.composite":CORE.composite};
     const core=(...keys:string[])=>{for(const k of keys)programs["core."+k]=CORE[k];};
     for(const name of effects){
@@ -216,7 +216,7 @@ export class Compositor {
 
   /** Run a fullscreen pass. */
   /** present in studio-range-compensated RGB (set while a full-range hardware encoder consumes the canvas) */
-  tvRange = false;
+
   dither = 1;
   run(key: string, src: string, target: Tex | null, u: Record<string, UVal | undefined>, texs: Record<string, Tex | WebGLTexture | { t3: WebGLTexture } | undefined>): void {
     const gl = this.gl;
@@ -908,7 +908,7 @@ export class Compositor {
   }
 
   /** Render a full frame to the canvas (and keep the float result in `last`). */
-  render(scene: FrameScene, els: Map<string, HTMLElement>, bgEls: Map<string, HTMLElement>, bounds: Map<string, [number, number, number, number]>): void {
+  render(scene: FrameScene, els: Map<string, HTMLElement>, bgEls: Map<string, HTMLElement>, bounds: Map<string, [number, number, number, number]>,present=true): void {
 
     this.customs = scene.customs;
     const frameMs = 1000 / (scene.fps??30);
@@ -963,7 +963,7 @@ export class Compositor {
       this.rel(frame); frame = o;
     }
     this.dither=scene.shots[scene.splice?.after?scene.shots.length-1:0]?.dither??.75;
-    this.run("core.present", CORE.present, null, { u_dither:this.dither,u_alpha: scene.alpha ? 1 : 0, u_tv: this.tvRange ? 1 : 0 }, { u_src: frame });
+    if(present)this.run("core.present", CORE.present, null, { u_dither:this.dither,u_alpha: scene.alpha ? 1 : 0 }, { u_src: frame });
     if (this.last) this.rel(this.last);
     this.last = frame;
     // drop trail history of plates that are gone
@@ -979,11 +979,8 @@ export class Compositor {
 
   private rt8: Tex | null = null;
   private buf8: Uint8Array | null = null;
-  /** The presented frame as RGBA8 bytes (top row first), encoded on the GPU into an RGBA8 target: no CPU conversion. */
-  readBytes(bits=8,width=this.W,height=this.H): Uint8Array {
-    const gl = this.gl;
-    if (!this.last) throw new Error("no frame");
-    const w=bits===8?width:width*bits/32;
+  private byteTarget(w:number,height:number){
+    const gl=this.gl;
     if(this.rt8&&(this.rt8.w!==w||this.rt8.h!==height)){
       gl.deleteTexture(this.rt8.t);
       gl.deleteFramebuffer(this.rt8.fb);
@@ -998,8 +995,54 @@ export class Compositor {
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
       if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw new Error("export frame exceeds GPU texture limit");
       this.rt8 = { t:tex, fb, w,h:height,key:"rt8" };
-      this.buf8 = new Uint8Array(w * height * 4);
+      this.buf8=null;
     }
+    return this.rt8;
+  }
+
+  // Read three draws behind the compositor. Reusing storage avoids
+  // forcing ANGLE to allocate and zero a staging buffer for each frame.
+  private transfers:{buffer:WebGLBuffer;bytes:number}[]=[];
+  private pending:typeof this.transfers=[];
+  stageVideo(width:number,height:number){
+    if(!this.last)throw Error("no frame");
+    const gl=this.gl,w=Math.ceil(width/4),h=height*1.5,target=this.byteTarget(w,h);
+    const slot=this.transfers.pop()??{buffer:gl.createBuffer(),bytes:0};
+    gl.disable(gl.DITHER);
+    this.run("core.nv12",CORE.nv12,target,{u_size:[width,height],u_dither:this.dither},{u_src:this.last});
+    gl.enable(gl.DITHER);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER,slot.buffer);
+    if(slot.bytes!==w*h*4){
+      slot.bytes=w*h*4;
+      gl.bufferData(gl.PIXEL_PACK_BUFFER,slot.bytes,gl.STREAM_READ);
+    }
+    gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER,null);
+    this.pending.push(slot);
+    return this.pending.length;
+  }
+  get queued(){return this.pending.length;}
+  discardVideo(){this.transfers.push(...this.pending.splice(0));}
+  videoFrame(width:number,height:number,timestamp:number,duration:number){
+    const gl=this.gl,stride=Math.ceil(width/4)*4;
+    const bytes=new Uint8Array(stride*height*1.5);
+    const slot=this.pending.shift()!;
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER,slot.buffer);
+    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER,0,bytes);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER,null);
+    this.transfers.push(slot);
+    const init:VideoFrameBufferInit & {transfer:ArrayBuffer[]}={format:"NV12",codedWidth:width,codedHeight:height,timestamp,duration,
+      layout:[{offset:0,stride},{offset:stride*height,stride}],transfer:[bytes.buffer],
+      colorSpace:{matrix:"bt709",primaries:"bt709",transfer:"bt709",fullRange:false}};
+    return new VideoFrame(bytes,init);
+  }
+
+  readBytes(bits=8,width=this.W,height=this.H): Uint8Array {
+    const gl=this.gl;
+    if(!this.last)throw Error("no frame");
+    const w=bits===8?width:width*bits/32;
+    this.byteTarget(w,height);
+    this.buf8??=new Uint8Array(w*height*4);
     if(bits===8)this.run("core.encode", CORE.encode, this.rt8, { u_alpha: 0, u_dither:this.dither }, { u_src: this.last });
     else{
       const dither=gl.isEnabled(gl.DITHER);
@@ -1007,7 +1050,7 @@ export class Compositor {
       this.run("core.pack16",CORE.pack16,this.rt8,{u_width:width,u_alpha:bits===64?1:0},{u_src:this.last});
       if(dither)gl.enable(gl.DITHER);
     }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.rt8.fb);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.rt8!.fb);
     gl.readPixels(0, 0, w, height, gl.RGBA, gl.UNSIGNED_BYTE, this.buf8!);
     return this.buf8!;
   }
