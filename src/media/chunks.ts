@@ -140,6 +140,7 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
           for(const fx of shot.post)programs.add(fx.type);
           for(const pl of shot.plates){
             if(pl.mb)programs.add("core.mb");
+            if(pl.blend!=="normal")programs.add("core.composite");
             if(pl.dof)programs.add("core.dof");
             if(pl.trails)programs.add("core.trails");
             if(pl.matte||pl.amask)programs.add("core.matte");

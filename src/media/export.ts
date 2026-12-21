@@ -265,7 +265,7 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
   const limit=args.workers||process.env.CUE_WORKERS?workerCount(args.workers):hw?2:Math.min(3,workerCount());
   const plan=await planSegments(r,root,project,fingerprints,startFrame,endFrame,spec.alpha,chunkExt,
     {quality,codec,size,crf:args.crf,hw,accel:args.hardware_accel,software_decode:!!process.env.CUE_NO_HWDEC},args.refresh_cache,
-    ()=>r.reserve(1,project.stage.width,project.stage.height));
+    ()=>r.reserve(Math.min(2,limit,Math.ceil(nFrames/(2*fps))),project.stage.width,project.stage.height));
   const buildMs=Date.now()-tb;
   const misses=plan.segments.filter(c=>!c.hit);
   const rendered=misses.reduce((n,c)=>n+c.count,0);

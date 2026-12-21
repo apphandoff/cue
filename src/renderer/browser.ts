@@ -125,17 +125,18 @@ export class FileServer {
   }
 }
 
-let bundle: string | null = null;
+let bundle:Promise<string>|undefined;
 /** Bundle the page runtime (page.ts + gl.ts + shaders) once per process. */
-export async function pageBundle(): Promise<string> {
-  if (bundle) return bundle;
+export function pageBundle(){
+  return bundle??=buildPage().catch(err=>{bundle=undefined;throw err;});
+}
+async function buildPage(){
   const prebuilt = path.join(HERE, "page.bundle.js");
   const src = fs.existsSync(path.join(HERE, "page.ts")) ? path.join(HERE, "page.ts") : null;
-  if (!src && fs.existsSync(prebuilt)) return (bundle = fs.readFileSync(prebuilt, "utf8"));
+  if (!src && fs.existsSync(prebuilt)) return fs.readFileSync(prebuilt, "utf8");
   const esbuild = await import("esbuild");
   const r = await esbuild.build({ entryPoints: [src ?? path.join(HERE, "page.js")], bundle: true, write: false, format: "iife", platform: "browser", target: "chrome120", external: ["playwright", "node:*"], logLevel: "silent", minify: false });
-  bundle = r.outputFiles[0].text;
-  return bundle;
+  return r.outputFiles[0].text;
 }
 
 /** Leave native backend selection to Chromium except on platforms with a preferred ANGLE path. */
@@ -152,7 +153,8 @@ export const CHROMIUM_ARGS = [
 
 /** One stage page (viewport = stage size) running the cue page runtime. */
 export class Stage {
-  cdp!: CDPSession;
+  private session?:Promise<CDPSession>;
+  cdp(){return this.session??=this.page.context().newCDPSession(this.page);}
   constructor(public page: Page, public w: number, public h: number) {}
   async frame(scene: FrameScene): Promise<{ ms: number; plates: number }> {
     return this.page.evaluate((s) => (window as unknown as { __cueFrame: (x: unknown) => Promise<{ ms: number; plates: number }> }).__cueFrame(s), scene as unknown as Record<string, unknown>);
@@ -164,11 +166,11 @@ export class Stage {
     return this.page.evaluate(() => (window as unknown as { __cueMeasure: () => MeasuredNode[] }).__cueMeasure());
   }
   async jpeg(quality = 92): Promise<Buffer> {
-    const s = await this.cdp.send("Page.captureScreenshot", { format: "jpeg", quality, optimizeForSpeed: true, clip: { x: 0, y: 0, width: this.w, height: this.h, scale: 1 } });
+    const s = await (await this.cdp()).send("Page.captureScreenshot", { format: "jpeg", quality, optimizeForSpeed: true, clip: { x: 0, y: 0, width: this.w, height: this.h, scale: 1 } });
     return Buffer.from(s.data, "base64");
   }
   async png(): Promise<Buffer> {
-    const s = await this.cdp.send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: this.w, height: this.h, scale: 1 } });
+    const s = await (await this.cdp()).send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: this.w, height: this.h, scale: 1 } });
     return Buffer.from(s.data, "base64");
   }
   /** stream the last frame's pixels over the binary sink: 8-bit RGBA, or 16-bit RGB(A) little-endian */
@@ -305,15 +307,13 @@ export class Renderer {
     const page = await ctx.newPage();
     page.on("pageerror", (e) => process.stderr.write(`[stage] ${e.message}\n`));
     page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") process.stderr.write(`[stage ${m.type()}] ${m.text()}${m.location()?.url ? ` (${m.location().url})` : ""}\n`); });
-    await page.goto(htmlUrl);
-    await page.waitForFunction(() => (window as unknown as { __cueReady?: boolean }).__cueReady === true);
+    await page.goto(htmlUrl,{waitUntil:"domcontentloaded"});
     const st = new Stage(page, w, h);
     st.sinkId = crypto.randomBytes(8).toString("hex");
     this.files.sinks.set(st.sinkId, (b) => st.onSink(b));
     page.once("close",()=>this.files.sinks.delete(st.sinkId));
     await page.evaluate(([url]) => (window as unknown as { __cueSink: (u: string) => Promise<void> }).__cueSink(url), [`ws://127.0.0.1:${this.files.port}/sink?id=${st.sinkId}`] as const);
-    st.cdp = await ctx.newCDPSession(page);
-    if (transparent) await st.cdp.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } });
+    if (transparent) await (await st.cdp()).send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } });
     return st;
   }
 

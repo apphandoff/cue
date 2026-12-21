@@ -584,4 +584,3 @@ w.__cueEncEnd = async () => {
 };
 let sink: WebSocket | null = null;
 w.__cueSink = (url: string) => new Promise<void>((res, rej) => { sink = new WebSocket(url); w.__sinkWs = sink; sink.binaryType = "arraybuffer"; sink.onopen = () => res(); sink.onerror = () => rej(new Error("sink connect failed")); });
-w.__cueReady = true;

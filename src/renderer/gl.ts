@@ -127,8 +127,7 @@ export class Compositor {
   async prepare(effects:string[]){
     const gl=this.gl;
     const ext=gl.getExtension("KHR_parallel_shader_compile");
-    const programs:Record<string,string>={direct:PLANE,"core.nv12":CORE.nv12,"core.copy":CORE.copy,
-      "core.upload":CORE.upload,"core.composite":CORE.composite};
+    const programs:Record<string,string>={direct:PLANE,"core.nv12":CORE.nv12,"core.copy":CORE.copy};
     const core=(...keys:string[])=>{for(const k of keys)programs["core."+k]=CORE[k];};
     for(const name of effects){
       if(["studioCut","studioGrade","splice","blur","glow","bloom","colorGrade","core.dof"].includes(name))
@@ -784,8 +783,15 @@ export class Compositor {
 
   private copyInto(src: Tex, dst: Tex): void { this.run("core.copy", CORE.copy, dst, { u_op: 1 }, { u_src: src }); }
 
-  private expose(src:Tex,mb:NonNullable<PlateScene["mb"]>){
-    const o=this.tex(),{velocity:m,exposure,samples,adaptive}=mb;
+  // Both inputs are linear premultiplied. Normal over can keep the receiver
+  // in its framebuffer instead of sampling it into a third full-size texture.
+  private over(dst:Tex,src:Tex,opacity=1){
+    this.blendInto(()=>this.run("core.copy",CORE.copy,dst,{u_op:opacity},{u_src:src}));
+    this.rel(src);
+    return dst;
+  }
+  private expose(src:Tex,mb:NonNullable<PlateScene["mb"]>,o=this.tex()){
+    const {velocity:m,exposure,samples,adaptive}=mb;
     this.run("core.mb",CORE.mb,o,{u_velocity:[m[0],m[3],m[6],m[1],m[4],m[7],m[2],m[5],m[8]],
       u_exposure:exposure,u_samples:samples,u_adaptive:+adaptive},{u_src:src});
     this.rel(src);
@@ -826,6 +832,12 @@ export class Compositor {
       }
       let L = this.source(p,el);
       if(p.fx[0]?.type==="studioCut"){const n=this.fx(L,p.fx[0],{time:T,named,acc});this.rel(L);L=n;}
+      if(p.mb&&!depth&&!p.dof&&!p.trails&&!p.amask&&!p.matte&&!p.backdrop&&p.opacity===1&&p.blend==="normal"&&
+         (!p.fx.length||(p.fx.length===1&&p.fx[0].type==="studioCut"))){
+        const shutter=p.mb;
+        this.blendInto(()=>this.expose(L,shutter,acc));
+        continue;
+      }
       if(p.mb)L=this.expose(L,p.mb);
       if (p.dof && p.dof.r > 0.3) {
         const o = this.tex();
@@ -892,11 +904,11 @@ export class Compositor {
             u_bright: ft.brightness ?? 1, u_contrast: ft.contrast ?? 1, u_sat: ft.saturation ?? 1, u_hue: ft.hue_deg ?? 0, u_gray: ft.grayscale ?? 0, u_inv: ft.invert ?? 0, u_sepia: ft.sepia ?? 0,
           }, { u_src: bl, u_shape: shape, u_h: h ?? undefined });
           this.rel(bl); this.rel(h);
-          const o = this.tex(); this.run("core.composite", CORE.composite, o, { u_mode: 0, u_op: 1 }, { u_dst: acc, u_src: bd });
-          this.rel(bd); this.rel(acc); acc = o;
+          this.over(acc,bd);
         }
       }
       if (depth) { const d2 = this.tex(); this.run("core.depth", CORE.depth, d2, { u_z: p.z }, { u_src: L, u_d: depth }); this.rel(depth); depth = d2; }
+      if(p.blend==="normal"){this.over(acc,L,p.opacity);continue;}
       const o = this.tex();
       this.run("core.composite", CORE.composite, o, { u_mode: BLEND_INDEX[p.blend] ?? 0, u_op: p.opacity }, { u_dst: acc, u_src: L });
       this.rel(L); this.rel(acc); acc = o;
@@ -938,10 +950,7 @@ export class Compositor {
       this.rel(a);this.rel(b);
       if(track!=="all"){
         const held=renderPart(after?1:0,track==="foreground"?"background":"foreground");
-        const result=this.tex();
-        this.run("core.composite",CORE.composite,result,{u_mode:0,u_op:1},
-          track==="background"?{u_src:held,u_dst:frame}:{u_src:frame,u_dst:held});
-        this.rel(frame);this.rel(held);frame=result;
+        frame=track==="background"?this.over(frame,held):this.over(held,frame);
       }
     }
     for (const s of scene.splice?[]:scene.shots) {
@@ -953,8 +962,7 @@ export class Compositor {
       this.run("core.shotout", CORE.shotout, placed, { u_tr: [tr.tx, tr.ty, tr.scale, tr.opacity], u_clip: tr.clip ? [tr.clip[0], tr.clip[1], tr.clip[2], tr.clip[3]] : [0, 0, this.W, this.H], u_hasclip: tr.clip ? 1 : 0 }, { u_src: sa });
       this.rel(sa);
       if (!frame) { frame = placed; continue; }
-      const o = this.tex(); this.run("core.composite", CORE.composite, o, { u_mode: 0, u_op: 1 }, { u_dst: frame, u_src: placed });
-      this.rel(frame); this.rel(placed); frame = o;
+      this.over(frame,placed);
     }
     if (!frame) { frame = this.tex(); this.clear(frame, [0, 0, 0, scene.alpha ? 0 : 1]); }
     if (scene.overlay && scene.overlay.opacity > 0) {
