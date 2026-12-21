@@ -253,9 +253,12 @@ export class Renderer {
   private warming?:Promise<void>;
   // Start unused pages as soon as the graph identifies misses. Warm cache
   // hits never need a browser. The pool lock still owns all stage mutation.
-  reserve(count:number,w:number,h:number){
+  reserve(count:number,w:number,h:number,encoder?:EncoderSettings){
     if(this.pool.length||this.warming)return;
-    this.warming=this.withStages(count,w,h,async()=>{}).finally(()=>{this.warming=undefined;});
+    this.warming=this.withStages(count,w,h,async stages=>{
+      if(encoder)await Promise.all(stages.map(st=>st.page.evaluate(c=>
+        (window as unknown as {__cueProbe:(c:EncoderSettings)=>void}).__cueProbe(c),encoder)));
+    }).finally(()=>{this.warming=undefined;});
     this.warming.catch(()=>{}); // withStages discards failed pages and retries at use
   }
   /** Exports serialize access to the encoder pool. Preview has its own page. */

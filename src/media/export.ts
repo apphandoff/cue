@@ -204,6 +204,9 @@ export function decodeWindows(segments:Segment[],maxDim=Infinity){
   }
   return windows;
 }
+// A frozen source is an immutable plate, shared between windows and seeks
+// in this process. Include the content digest AND the sampling transform.
+const plates=new Map<string,Promise<Buffer>>();
 async function indexActive(r:Renderer,plan:Plan,windows:Segment[][],maxDim:number){
   const segments=windows.flat();
   const unique=new Map<string,string>();
@@ -220,7 +223,25 @@ async function indexActive(r:Renderer,plan:Plan,windows:Segment[][],maxDim:numbe
       group.reduce((n,s)=>n+s.count,0));
     runs.push({segments:group,inputs,cost});
   }
-  return runs.sort((a,b)=>b.cost-a.cost);
+  // Frozen video plates need a single native sample, often on both sides
+  // of a GOP boundary. Resolve them once while Chromium links programs.
+  const ready=new Map<string,Promise<Buffer>>();
+  for(const {inputs} of runs)for(const job of inputs){
+    if(!job.range.plate||job.range.bytes>12*1024*1024||ready.size>=4)continue;
+    const key=job.range.plate;
+    if(!plates.has(key)){
+      if(plates.size===4)plates.delete(plates.keys().next().value!);
+      const frame=run("ffmpeg",job.range.args).then(({stdout})=>{
+        if(stdout.length!==job.range.bytes)throw Error("incomplete frozen source sample");
+        return stdout;
+      });
+      plates.set(key,frame);
+      frame.catch(()=>{if(plates.get(key)===frame)plates.delete(key);});
+    }
+    ready.set(key,plates.get(key)!);
+  }
+  await Promise.all(ready.values());
+  return {runs:runs.sort((a,b)=>b.cost-a.cost),ready};
 }
 
 export async function exportVideo(root: string, project: Project, args: ExportArgs) {
@@ -265,7 +286,7 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
   const limit=args.workers||process.env.CUE_WORKERS?workerCount(args.workers):hw?2:Math.min(3,workerCount());
   const plan=await planSegments(r,root,project,fingerprints,startFrame,endFrame,spec.alpha,chunkExt,
     {quality,codec,size,crf:args.crf,hw,accel:args.hardware_accel,software_decode:!!process.env.CUE_NO_HWDEC},args.refresh_cache,
-    ()=>r.reserve(Math.min(2,limit,Math.ceil(nFrames/(2*fps))),project.stage.width,project.stage.height));
+    ()=>r.reserve(Math.min(2,limit,Math.ceil(nFrames/(2*fps))),project.stage.width,project.stage.height,hardware));
   const buildMs=Date.now()-tb;
   const misses=plan.segments.filter(c=>!c.hit);
   const rendered=misses.reduce((n,c)=>n+c.count,0);
@@ -286,13 +307,16 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
       .finally(()=>{indexMs=performance.now()-setupStart;});
     indexed.catch(()=>{}); // stage creation may still be pending
     if(W)await r.withStages(W,project.stage.width,project.stage.height,async stages=>{
-      const [runs]=await Promise.all([indexed,...stages.map(async st=>devices.add(await st.prepare(plan.effects,hw?size:project.stage,hardware)))]);
+      const [{runs,ready}]=await Promise.all([indexed,...stages.map(async st=>devices.add(await st.prepare(plan.effects,hw?size:project.stage,hardware)))]);
       const tr=performance.now();
       setupMs=tr-setupStart;
       const queue=runs.slice();
       const workers=await Promise.allSettled(stages.map(async (st,worker)=>{
         for(let run=queue.shift();run;run=queue.shift()){
-          const jobs=run.inputs.map(({range,...job})=>({...job,raw:r.files.mediaStream(range)}));
+          const jobs=await Promise.all(run.inputs.map(async source=>{
+            const {range,...job}=source,frame=range.plate&&ready.get(range.plate);
+            return {...job,raw:frame?r.files.serve("/hold/"+crypto.randomUUID(),await frame,"application/octet-stream"):r.files.mediaStream(range)};
+          }));
           let base=0;
           try{
             for(const c of run.segments){

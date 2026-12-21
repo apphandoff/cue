@@ -48,13 +48,13 @@ function requests(frames:Samples){
   // Intercut snippets, stacked duplicates and short echoes frequently ask
   // for the same GOP. Share their decode lane unless both clocks are far
   // apart on the same output frame (independent offsets in a split screen).
-  const lanes:{key:string;times:Map<number,number>;entry:Map<string,number[]>}[]=[];
+  const lanes:{key:string;hold:boolean;times:Map<number,number>;entry:Map<string,number[]>}[]=[];
   for(const [id,entry] of refs){
-    const key=id.slice(0,64);
+    const key=id.slice(0,64),hold=id.startsWith("hold:",65);
     const times=new Map<number,number>();
     for(const [u,indices] of entry)for(const i of indices)times.set(i,parseInt(u.slice(77),10));
-    const lane=lanes.find(l=>l.key===key&&[...times].every(([i,t])=>Math.abs((l.times.get(i)??t)-t)<155));
-    if(!lane)lanes.push({key,times,entry});
+    const lane=lanes.find(l=>l.key===key&&l.hold===hold&&[...times].every(([i,t])=>Math.abs((l.times.get(i)??t)-t)<155));
+    if(!lane)lanes.push({key,hold,times,entry});
     else{
       for(const [i,t] of times)if(!lane.times.has(i))lane.times.set(i,t);
       for(const [u,indices] of entry)lane.entry.set(u,indices);
@@ -62,11 +62,11 @@ function requests(frames:Samples){
   }
   return lanes;
 }
-export type SourceJob=Omit<DecodeJob,"raw">&{range:{args:string[];bytes:number}};
+export type SourceJob=Omit<DecodeJob,"raw">&{range:{args:string[];bytes:number;plate?:string}};
 export async function decodeJobs(files:FileServer,frames:Samples,sources:Map<string,string>,maxDim:number){
   const result:SourceJob[]=[];
   const regions=apertures(frames,maxDim);
-  for(const {key,entry} of requests(frames)){
+  for(const {key,entry,hold} of requests(frames)){
     const {size:limit,bounds}=regions.get(key)!;
     const file=sources.get(key);
     if(!file)throw new Error("unknown media reference "+key);
@@ -82,7 +82,7 @@ export async function decodeJobs(files:FileServer,frames:Samples,sources:Map<str
     }
     let config:DecodeJob["config"];
     const rotation=(s.side_data_list as {rotation:number}[]|undefined)?.find(s=>s.rotation)?.rotation??0;
-    if(!process.env.CUE_NO_HWDEC&&s.codec_name==="h264"&&s.pix_fmt==="yuv420p"&&/\.(mp4|mov|m4v)$/i.test(file)){
+    if(!hold&&!process.env.CUE_NO_HWDEC&&s.codec_name==="h264"&&s.pix_fmt==="yuv420p"&&/\.(mp4|mov|m4v)$/i.test(file)){
       const fd=fs.openSync(file,"r");
       try{
         const {description}=visualEntry(fd);
@@ -112,7 +112,9 @@ export async function decodeJobs(files:FileServer,frames:Samples,sources:Map<str
       const alpha=/^(yuva|gbrap|rgba|bgra|argb|abgr|ya|ayuv)/.test(info.pix_fmt??"");
       const area=sourceWindow(bounds,info.width!,info.height!);
       const w=area?.width??info.width!,h=area?.height??info.height!;
-      const scale=Math.min(1,limit/Math.max(w,h));
+      // A held exposure has one sampling density even when a camera move
+      // magnifies it in the following chunk. Never refilter it at the seam.
+      const scale=Math.min(1,(hold?maxDim:limit)/Math.max(w,h));
       const width=Math.max(2,Math.round(w*scale/2)*2),height=Math.max(2,Math.round(h*scale/2)*2);
       // Preserve straight alpha for camera overlays. Opaque sources can be
       // uploaded as planar samples at 3/8 the cost of full RGBA.
@@ -125,7 +127,8 @@ export async function decodeJobs(files:FileServer,frames:Samples,sources:Map<str
       const ff=["-v","error","-threads",s.codec_name==="hevc"?"6":"4","-ss",seek(first),"-i",file,"-an","-sn",
         "-filter_threads","3","-vf",filter,"-fps_mode","passthrough",
         "-frames:v",String(samples.length),"-f","rawvideo","pipe:1"];
-      const range={args:ff,bytes:width*height*(alpha?4:1.5)*samples.length};
+      const range={args:ff,bytes:width*height*(alpha?4:1.5)*samples.length,
+        plate:hold&&first===last?JSON.stringify([key,first,filter]):undefined};
       result.push({key,url:files.url(file)+"?v="+key,config,offset,units,uses,
         format,first,last,width,height,range,crop:area?.crop});
     }

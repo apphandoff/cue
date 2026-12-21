@@ -119,15 +119,17 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
     const base=await baseMedia(r,root,p);
     const {MatteQueue}=await import("./matte.js");
     for(const segment of build){
+      // Let Chromium startup and the audio decoder advance between GOPs.
+      await new Promise<void>(resolve=>setImmediate(resolve));
       const files=new Map<string,string>(),clips=new Map<string,string>(),programs=new Set<string>();
       const url=(file:string)=>{
         const key=hash.of(file);
         files.set(key,file);return "cue-file://"+key;
       };
-      const videoFrame=(item:VideoItem,time:number)=>{
+      const videoFrame=(item:VideoItem,time:number,piece:number)=>{
         const file=assetPath(root,item.src),key=hash.of(file);
         clips.set(key,file);
-        return "cue-frame://"+key+"/"+Math.round(time)+"/"+encodeURIComponent(item.id);
+        return "cue-frame://"+key+"/"+Math.round(time)+"/"+(item.pieces[piece]?.hold_ms?"hold:":"")+encodeURIComponent(item.id);
       };
       const queue=new MatteQueue();
       const sc={project:p,direct:true,media:{...base,url,videoFrame,matteFrame:queue.request},alpha};
