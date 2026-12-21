@@ -202,7 +202,9 @@ function paint(el:InkElement|Atlas,scene:InkScene,l:Layout,dy:number,dpi=1) {
   el.style.width=W+"px";el.style.height=H+"px";
   el.dataset.pad=String(pad);el.dataset.lines=String(l.lines);
   }
-  const ctx=el.getContext("2d")! as Context;
+  // Chromium can switch canvas acceleration according to previous uploads.
+  // Choose one native raster path for the atlas across workers and seeks.
+  const ctx=el.getContext("2d",{willReadFrequently:true})! as Context;
   ctx.clearRect(0,0,W*dpi,H*dpi);ctx.save();ctx.scale(dpi,dpi);ctx.translate(pad,pad-l.top);
   if(b&&b.shape!=="none"){
     ctx.save();ctx.fillStyle=b.fill_color;ctx.globalAlpha=b.opacity;

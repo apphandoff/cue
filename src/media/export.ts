@@ -346,13 +346,14 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
   const list = path.join(work, "list.txt");
   const paths=chunks.map(c=>c.replace(/\\/g,"/"));
   // The encoder emits closed GOPs in display order. Give the elementary
-  // stream a single clock and let FFmpeg write both VUI and MP4 metadata.
+  // stream a single clock. AVC is already tagged at the NV12 encoder input.
+  // Check its SPS independently at delivery instead of rewriting every NAL.
   // Container-based mezzanine formats keep their original packet clocks.
   const input=elementary
     ? ["-f",spec.vcodec,"-framerate",String(fps),"-r",String(fps),"-i","concatf:"+list]
     : ["-f","concat","-safe","0","-i",list];
   fs.writeFileSync(list,paths.map(c=>elementary?c:"file '"+c.replace(/'/g,"'\\''")+"'").join("\n"));
-  const flags=elementary?["-bsf:v",vui709(spec.vcodec)+",setts=ts=N/("+fps+"*TB):duration=1/("+fps+"*TB)",...tag709,
+  const flags=elementary?["-bsf:v",(spec.vcodec==="hevc"?vui709(spec.vcodec)+",":"")+"setts=ts=N/("+fps+"*TB):duration=1/("+fps+"*TB)",...tag709,
     ...(spec.vcodec==="hevc"?["-tag:v","hvc1"]:[])]:[];
   await run("ffmpeg", ["-v","error","-y", ...input,
     ...(mix ? ["-i", mix.path] : []), "-map", "0:v:0", ...(mix ? ["-map", "1:a:0"] : []), "-c", "copy",
