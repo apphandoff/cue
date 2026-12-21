@@ -9,6 +9,9 @@ export interface TypePhrase {
 export interface InkScene {
   phrase:TypePhrase;
   peers:TypePhrase[];
+  /** The optical pin is resolved after native shaping, in local ink coordinates. */
+  pin?:[number,number]|"baseline";
+  measure?:{matrix:number[];pivot?:number[]};
   clock:number; units?:KinState[]; character?:boolean; cursor?:boolean;
 }
 /** One keyed DOM node. The page keeps a persistent Map<key, Element> and patches only what changed. */

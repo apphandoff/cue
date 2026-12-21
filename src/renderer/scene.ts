@@ -396,7 +396,7 @@ class ShotBuilder {
     const outer = this.outerNode(it, pose, kin, key, t);
     const rt: RT = { it, key, outer, vis: [], kids: [], gpu: null, z, m, t };
     rt.pinned = !!it.pinned || it.layer_depth_z===0;
-    if(this.sc.direct){
+    if(this.sc.direct||this.sc.layoutOnly){
       // Camera attachment belongs to the entire top-level plate, including media in a pinned panel.
       if(depth===0)this.fixedPlate=rt.pinned;
       const projection=this.fixedPlate?m:M.mul(this.camM,m);
@@ -1010,8 +1010,13 @@ class ShotBuilder {
       const character=m?m.unit!=="word":false;
       const n=character?Array.from(current.content.replace(/\s/g,"")).length:current.content.trim().split(/\s+/).length;
       const units=m||it.entrance?.stagger_mode||it.exit?.stagger_mode?Array.from({length:n},(_,i)=>this.unitKin(it,t,i,n,size,undefined,false)):undefined;
+      const track=this.clock.roots.get(it.id)?.track;
+      const anchored=track?.attach||track?.path||this.clock.stacks.has(it.id);
+      const own=track?.attach&&!Array.isArray(track.attach)?track.attach.own:"center";
+      const pin=anchored?(own==="baseline"?"baseline":this.clock.mark(it.id,own,this.tg)):undefined;
+      const measure=this.sc.layoutOnly&&outer.projection?{matrix:outer.projection,pivot:outer.pivotHeight}:undefined;
       vis.push({k:"ink",tag:"canvas",cls:"pv",at:{"data-text":"ink"},st:{position:"absolute","pointer-events":"none"},
-        ink:{phrase:current,peers,clock:t-it.start_ms,units,character,cursor:m?.cursor}});
+        ink:{phrase:current,peers,clock:t-it.start_ms,units,character,cursor:m?.cursor,pin,measure}});
       return;
     }
     const st: Record<string, string> = {

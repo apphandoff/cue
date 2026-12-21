@@ -4,13 +4,13 @@ import type { Design } from "../typography.js";
 type Context=CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D;
 type Voice=NonNullable<Design["inline_spans"]>[number]|NonNullable<Design["two_tier_lockup"]>;
 type Word=Rect&{text:string;index:number;face:string;ls:number;baseline:number;dx:number;dy:number;sx:number;sy:number;space:number;voice?:Voice;hardBreak:boolean;shared:boolean;hero:boolean};
-type Layout={words:Word[];w:number;h:number;top:number;left:number;lines:number};
+type Layout={baseline:number;words:Word[];w:number;h:number;top:number;left:number;lines:number};
 const layouts=new Map<string,Layout>();
 const saturate=(x:number)=>Math.max(0,Math.min(1,x));
 const rad=(degrees:number)=>degrees*Math.PI/180;
 const tween=(p:number)=>1-(1+8*saturate(p))*Math.exp(-8*saturate(p))+(9*Math.exp(-8))*saturate(p);
 const gutter=(d:Design)=>typeof d.auto_clear_stack==="object"?d.auto_clear_stack.min_gap_px:6;
-export type InkElement=HTMLCanvasElement&{__inkKey?:string;__inkBounds?:Layout};
+export type InkElement=HTMLCanvasElement&{__inkKey?:string;__inkBounds?:Layout;__placement?:Placement};
 
 function measure(ctx:Context,p:TypePhrase){
   const d=p.design;
@@ -132,7 +132,7 @@ function arrange(ctx:Context,scene:InkScene){
   }
   const offset=d.vertical_alignment==="top"?0:d.vertical_alignment==="center"?-y/2:d.vertical_alignment==="baseline"?-baseline:-y;
   for(const w of words)w.y+=offset;
-  const layout={words,w:right-left,h:y,top:offset,left,lines:lines.length};
+  const layout={baseline,words,w:right-left,h:y,top:offset,left,lines:lines.length};
   if(layouts.size>=512)layouts.delete(layouts.keys().next().value!);
   layouts.set(key,layout);
   return layout;
@@ -272,36 +272,80 @@ function paint(el:InkElement|Atlas,scene:InkScene,l:Layout,dy:number,dpi=1) {
   return [-pad,l.top+dy-pad,W,H] as [number,number,number,number];
 }
 
-type InkTile={key:string;pixels:Atlas;rect:[number,number,number,number];height:number;box:[number,number,number,number]};
-const atlas=new Map<string,InkTile>();
-let allocated=0,measureCtx:OffscreenCanvasRenderingContext2D;
-
-// Browsers do all shaping, kerning and rasterization. Paint clocks partition
-// only when visible ink changes. A camera move never invalidates a glyph.
-export function bakeInk(scene:InkScene,stacks:Map<string,Rect[]>,shot:string):InkTile{
+let measureCtx:OffscreenCanvasRenderingContext2D;
+function layoutAt(scene:InkScene){
   const ctx=measureCtx??=new OffscreenCanvas(1,1).getContext("2d")!;
-  const p=scene.phrase,d=p.design,t=d.auto_clear_stack,clock=scene.clock;
+  const p=scene.phrase,d=p.design;
+  if(!d.fixed_slot_layout&&!d.shared_word_lock&&d.reveal_words&&d.word_timings){
+    const n=d.word_timings.filter(([s])=>s<=scene.clock).length;
+    if(n)return arrange(ctx,{...scene,phrase:{...p,content:p.content.trim().split(/\s+/).slice(0,n).join(" ")}});
+  }
+  return arrange(ctx,scene);
+}
+
+// Clear projected ink, never the paragraph box or the coordinates that
+// happened to be authored before tracking, lens and depth were resolved.
+function projectRect(m:number[],r:Rect):Rect{
+  const xs=[],ys=[];
+  for(const x of [r.x,r.x+r.w])for(const y of [r.y,r.y+r.h]){
+    const z=m[2]*x+m[5]*y+m[8];
+    xs.push((m[0]*x+m[3]*y+m[6])/z);ys.push((m[1]*x+m[4]*y+m[7])/z);
+  }
+  const x=Math.min(...xs),y=Math.min(...ys);
+  return {x,y,w:Math.max(...xs)-x,h:Math.max(...ys)-y};
+}
+type Placement=ReturnType<typeof placeInk>;
+export function placeInk(scene:InkScene,shot:string,matrix?:number[],pivot?:number[]){
+  const {phrase:p,pin}=scene,layout=layoutAt(scene);
+  const m=matrix?.slice()??[1,0,0,0,1,0,p.x,p.y,1];
+  let dx=0,dy=0;
+  if(pin){
+    const x=pin==="baseline"?.5:pin[0];
+    dx=x*(p.w-layout.w)-layout.left;
+    dy=-layout.top-(pin==="baseline"?layout.baseline:pin[1]*layout.h);
+    for(let i=0;i<3;i++)m[6+i]+=dx*m[i]+dy*m[3+i];
+  }else if(pivot)for(let i=0;i<3;i++)m[i+6]+=layout.h*pivot[i];
+  const b=p.design.background_box;
+  const x=b?.padding_x??0,y=b?.padding_y??0;
+  const local={x:layout.left,y:layout.top,w:layout.w,h:layout.h};
+  const box=projectRect(m,{x:local.x-x,y:local.y-y,w:local.w+x*2,h:local.h+y*2});
+  return {scene,shot,layout,m,box,local,dx,dy};
+}
+
+export function clearStacks(placements:Placement[]){
+  const stacks=new Map<string,Rect[]>();
+  for(const a of placements.sort((a,b)=>a.box.y-b.box.y)){
+    const d=a.scene.phrase.design,t=d.auto_clear_stack;
+    if(!t||!a.box.w||!a.box.h)continue;
+    const key=a.shot+"/"+(typeof t==="object"?t.group:"default");
+    const earlier=stacks.get(key)??[],b=a.box;
+    let shift=0;
+    for(const r of earlier)if(r.x<b.x+b.w&&b.x<r.x+r.w)shift=Math.max(shift,r.y+r.h+gutter(d)-b.y);
+    if(shift){
+      for(let i=1;i<9;i+=3)a.m[i]+=shift*a.m[i+1];
+      a.dy+=shift;
+      b.y+=shift;
+    }
+    earlier.push(b);stacks.set(key,earlier);
+  }
+}
+
+type InkTile={key:string;pixels:Atlas;rect:[number,number,number,number]};
+const atlas=new Map<string,InkTile>();
+let allocated=0;
+export function bakeInk({scene,layout}:Placement):InkTile{
+  const p=scene.phrase,d=p.design,clock=scene.clock;
   const n=d.word_timings?.filter(([start])=>start<=clock).length;
   const active=d.word_timings?.findIndex(([a,b])=>a<=clock&&clock<b);
-  const layout=arrange(ctx,!d.fixed_slot_layout&&!d.shared_word_lock&&d.reveal_words&&n?
-    {...scene,phrase:{...p,content:p.content.split(/\s+/).slice(0,n).join(" ")}}:scene);
-  let dy=0;
-  if(t){
-    const key=shot+"/"+(typeof t==="object"?t.group:"default");
-    const boxes=stacks.get(key)??[],pad=d.background_box?.padding_y??0;
-    const x=p.x+layout.left,y=p.y+layout.top-pad;
-    for(const r of boxes)if(r.x<x+layout.w&&x<r.x+r.w)dy=Math.max(dy,r.y+r.h+gutter(d)-y);
-    boxes.push({x,y:y+dy,w:layout.w,h:layout.h+pad*2});stacks.set(key,boxes);
-  }
   const phase=d.wipe_highlight||d.light_veil_reveal||d.active_word_style?.highlight_pill?clock:
     [n,active,scene.cursor&&Math.floor(clock/470)%2];
-  const key=JSON.stringify([p,scene.peers,scene.units,scene.character,phase,dy]);
+  const key=JSON.stringify([p,scene.peers,scene.units,scene.character,phase]);
   const hit=atlas.get(key);
   if(hit){atlas.delete(key);atlas.set(key,hit);return hit;}
   const pixels=new OffscreenCanvas(1,1) as Atlas;
   const dpi=p.w<=2048?2:1;
-  const rect=paint(pixels,scene,layout,dy,dpi)!;
-  const tile:InkTile={pixels,key,rect,height:layout.h,box:[layout.left,layout.top+dy,layout.w,layout.h]};
+  const rect=paint(pixels,scene,layout,0,dpi)!;
+  const tile:InkTile={pixels,key,rect};
   allocated+=pixels.width*pixels.height;
   while(atlas.size&&allocated>16000000){
     const old=atlas.values().next().value!;
@@ -311,47 +355,28 @@ export function bakeInk(scene:InkScene,stacks:Map<string,Rect[]>,shot:string):In
   atlas.set(key,tile);
   return tile;
 }
-export async function renderInk(entries:Map<InkElement,InkScene>,direct?:Map<InkElement,string>){
-  if(!entries.size)return;
-
-  const ctx=document.createElement("canvas").getContext("2d")!;
-  const stacks=new Map<string,Rect[]>();
-  for(const [el,scene] of [...entries].sort((a,b)=>a[1].phrase.y-b[1].phrase.y)){
-    const p=scene.phrase,d=p.design,t=d.auto_clear_stack;
-    const width=p.w;
-    let l=arrange(ctx,scene);
-    if(!d.fixed_slot_layout&&d.reveal_words&&d.word_timings&&!d.shared_word_lock){
-      const n=d.word_timings.filter(([s])=>s<=scene.clock).length;
-      if(!n){
-        el.width=el.height=1;el.dataset.pad="0";
-        el.__inkBounds={words:[],left:0,top:0,w:0,h:0,lines:0};el.__inkKey=undefined;
-        const sibling=el.nextElementSibling as HTMLElement|null;
-        if(sibling?.dataset.ink)sibling.style.visibility="hidden";
-        continue;
-      }
-      l=arrange(ctx,{...scene,phrase:{...p,content:p.content.trim().split(/\s+/).slice(0,n).join(" ")}});
-    }
-    let dy=0;
-    const group=typeof t==="object"?t.group:"default",gap=gutter(d);
-    if(t&&!el.closest("[data-ghost]")){
-      const shot=direct?.get(el)??el.closest<HTMLElement>("[data-key]")?.dataset.key?.split(":")[0]??"";
-      const name=shot+"/"+group;
-      const earlier=stacks.get(name)??[];
-      const pad=d.background_box?.padding_y??0;
-      const x=p.x+l.left,y=p.y+l.top-pad;
-      for(const r of earlier)if(r.x<x+l.w&&x<r.x+r.w)dy=Math.max(dy,r.y+r.h+gap-y);
-      earlier.push({x,y:y+dy,w:l.w,h:l.h+2*pad});stacks.set(name,earlier);
-    }
-
-    paint(el,scene,l,dy);
-    if(direct?.has(el))continue;
+export function renderInk(entries:Map<InkElement,InkScene>){
+  const placements=[...entries].map(([el,scene])=>{
+    const shot=el.closest<HTMLElement>("[data-key]")?.dataset.key?.split(":")[0]??"";
+    const a=placeInk(scene,shot,scene.measure?.matrix,scene.measure?.pivot);
+    el.__placement=a;
+    return {el,a};
+  });
+  clearStacks(placements.filter(({el})=>!el.closest("[data-ghost]")).map(({a})=>a));
+  for(const {el,a} of placements){
+    paint(el,a.scene,a.layout,a.dy);
+    el.style.left=(a.dx-Number(el.dataset.pad))+"px";
     const outer=el.closest<HTMLElement>(".it");
-    if(outer&&!outer.dataset.fixedH){outer.style.height=l.h+"px";outer.style.width=width+"px";}
+    if(outer&&!outer.dataset.fixedH){outer.style.height=a.layout.h+"px";outer.style.width=a.scene.phrase.w+"px";}
   }
-
 }
 
 export function inkMetrics(el:InkElement){
+  const a=el.__placement;
+  if(a?.scene.measure){
+    const words=a.layout.words.map(w=>({text:w.text,...projectRect(a.m,w)}));
+    return {line_count:a.layout.lines,words,text_rect:projectRect(a.m,a.local)};
+  }
   const r=el.getBoundingClientRect(),pad=Number(el.dataset.pad),l=el.__inkBounds!;
   const sx=r.width/el.width,sy=r.height/el.height;
   const words=l.words.map(w=>({text:w.text,x:r.x+(w.x+pad)*sx,y:r.y+(w.y-l.top+pad)*sy,w:w.w*sx,h:w.h*sy}));

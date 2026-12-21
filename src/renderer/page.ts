@@ -328,7 +328,7 @@ async function layout(scene: FrameScene): Promise<{ els: Map<string, HTMLElement
   for (const [k, p] of plates) if (!used.has(k)) { p.remove(); plates.delete(k); }
   if (pending.length) await Promise.all(pending);
   await document.fonts.ready;
-  await renderInk(inkQueue);
+  renderInk(inkQueue);
   applyLineKinetics(canvas, scene);
   const bounds = new Map<string, [number, number, number, number]>();
   for (const s of scene.shots) for (const pl of s.plates) {

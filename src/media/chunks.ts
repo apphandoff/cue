@@ -70,7 +70,7 @@ interface Index {
   checksum:string;
 }
 export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerprints,start:number,end:number,
-  alpha:boolean,ext:string,settings:unknown,refresh=false,reserve?:(count:number)=>void){
+  alpha:boolean,ext:string,settings:unknown,refresh=false,reserve?:()=>void){
   const dir=ensureDir(cueDir(root,"cache","chunks"));
   const stateDir=ensureDir(cueDir(root,"cache","states"));
   const graph=compileGraph(root,p,hash,start,end,alpha);
@@ -91,7 +91,7 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
   const misses=segments.filter(s=>!s.hit);
   if(misses.length){
     await r.files.start();
-    reserve?.(misses.length);
+    reserve?.();
   }
   for(const s of segments){
     if(s.hit)continue;
@@ -135,7 +135,11 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
             if(pl.dof)programs.add("core.dof");
             if(pl.trails)programs.add("core.trails");
             if(pl.matte||pl.amask)programs.add("core.matte");
-            for(const fx of pl.fx)programs.add(fx.type);
+            for(const fx of pl.fx){
+              programs.add(fx.type);
+              if(fx.type==="studioCut"&&fx.u?.line)programs.add("cut.pivot");
+              if(fx.type==="studioCut"&&(fx.u?.mode===2||fx.u?.mode===3)&&!fx.u.invert)programs.add("cut.holes");
+            }
           }
         }
         const command=compileCommand(scene);

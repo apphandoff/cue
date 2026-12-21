@@ -252,11 +252,11 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
   const limit=args.workers||process.env.CUE_WORKERS?workerCount(args.workers):hw?2:Math.min(3,workerCount());
   const plan=await planSegments(r,root,project,fingerprints,startFrame,endFrame,spec.alpha,chunkExt,
     {quality,codec,size,crf:args.crf,hw,accel:args.hardware_accel,software_decode:!!process.env.CUE_NO_HWDEC},args.refresh_cache,
-    count=>r.reserve(Math.min(count,limit),project.stage.width,project.stage.height));
+    ()=>r.reserve(1,project.stage.width,project.stage.height));
   const buildMs=Date.now()-tb;
   const misses=plan.segments.filter(c=>!c.hit);
   const rendered=misses.reduce((n,c)=>n+c.count,0);
-  const W=Math.min(misses.length,limit);
+  let W=0;
   const work=ensureDir(cueDir(root,"cache","export_chunks",crypto.randomUUID()));
   const chunks=plan.segments.map(c=>c.path);
   const encoders=new Set<string>();
@@ -267,11 +267,11 @@ export async function exportVideo(root: string, project: Project, args: ExportAr
   try{
     const setupStart=performance.now();
     let indexMs=0;
-    const indexed=indexActive(r,plan,misses,Math.max(project.stage.width,project.stage.height))
-      .finally(()=>{indexMs=performance.now()-setupStart;});
-    indexed.catch(()=>{});
+    const runs=await indexActive(r,plan,misses,Math.max(project.stage.width,project.stage.height));
+    indexMs=performance.now()-setupStart;
+    W=Math.min(runs.length,limit);
     if(W)await r.withStages(W,project.stage.width,project.stage.height,async stages=>{
-      const [runs]=await Promise.all([indexed,...stages.map(async st=>devices.add(await st.prepare(plan.effects,hw?size:project.stage,hardware)))]);
+      await Promise.all(stages.map(async st=>devices.add(await st.prepare(plan.effects,hw?size:project.stage,hardware))));
       const tr=performance.now();
       setupMs=tr-setupStart;
       const queue=runs.slice();

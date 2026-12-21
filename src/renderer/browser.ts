@@ -1,5 +1,4 @@
-// cue v0.2 — persistent headless Chromium with HTML-in-Canvas + WebGL2, a token-gated localhost file server, the
-// esbuild-bundled page runtime, CDP frame capture, and the media context (asset URLs, probed dims, exact video frames).
+// A single Chromium owns independent preview and export contexts. Only registered files are served locally.
 import {spawn} from "node:child_process";
 import type {SourceJob} from "../media/decode.js";
 import crypto from "node:crypto";
@@ -244,11 +243,10 @@ let shared: Renderer | null = null;
 
 /** Persistent renderer: one Chromium; a main stage page plus optional worker stages for parallel export. */
 export class Renderer {
-  private browser: Browser | null = null;
+  private browser?:Promise<Browser>;
   private main: Stage | null = null;
-  readonly files: FileServer;
-  private ownFiles: boolean;
-  private pool:Renderer[]=[];
+  readonly files = new FileServer();
+  private pool:Stage[]=[];
   private queue:Promise<void>=Promise.resolve();
   private warming?:Promise<void>;
   // Start unused pages as soon as the graph identifies misses. Warm cache
@@ -265,18 +263,21 @@ export class Renderer {
     this.queue=new Promise<void>(resolve=>{release=resolve;});
     await previous;
     try{
-      while(this.pool.length<count)this.pool.push(new Renderer(this.files));
+      if(this.pool.some(s=>s.w!==w||s.h!==h||s.page.isClosed()))
+        await Promise.all(this.pool.splice(0).map(s=>s.close()));
       while(this.pool.length>Math.max(count,2))await this.pool.pop()!.close();
-      const stages=await Promise.all(this.pool.slice(0,count).map(b=>b.stage(w,h)));
-      return await fn(stages);
+      const missing=Math.max(0,count-this.pool.length);
+      if(missing){
+        const results=await Promise.allSettled(Array.from({length:missing},()=>this.newStage(w,h)));
+        for(const result of results)if(result.status==="fulfilled")this.pool.push(result.value);
+        for(const result of results)if(result.status==="rejected")throw result.reason;
+      }
+      return await fn(this.pool.slice(0,count));
     }catch(e){
       await Promise.all(this.pool.splice(0).map(r=>r.close()));
       throw e;
     }finally{release();}
   }
-  /** pass a FileServer to share one asset/sink server between several browser processes (parallel export) */
-  constructor(files?: FileServer) { this.files = files ?? new FileServer(); this.ownFiles = !files; }
-
   static async get(): Promise<Renderer> {
     if (!shared) shared = new Renderer();
     return shared;
@@ -286,22 +287,18 @@ export class Renderer {
     shared = null;
   }
 
-  private async launch(): Promise<Browser> {
-    await this.files.start();
-    if (this.browser) return this.browser;
-    const executablePath = process.env.CUE_CHROMIUM_PATH || undefined;
-    try {
-      this.browser = await chromium.launch({ headless: true, channel: executablePath ? undefined : "chromium", executablePath, args: CHROMIUM_ARGS });
-    } catch (e) {
-      throw new Error(`could not launch Chromium (run \`npx playwright install chromium\` or set CUE_CHROMIUM_PATH): ${(e as Error).message.split("\n")[0]}`);
-    }
-    return this.browser;
+  private launch(){
+    return this.browser??=this.files.start().then(async()=>{
+      const executablePath=process.env.CUE_CHROMIUM_PATH||undefined;
+      const instance=await chromium.launch({headless:true,channel:executablePath?undefined:"chromium",executablePath,args:CHROMIUM_ARGS});
+      instance.once("disconnected",()=>{this.browser=undefined;this.main=null;});
+      return instance;
+    }).catch(e=>{this.browser=undefined;throw e;});
   }
 
   /** A fresh stage page (own context) sized to the stage. */
   async newStage(w: number, h: number, transparent = false): Promise<Stage> {
-    const browser = await this.launch();
-    const js = await pageBundle();
+    const [browser,js]=await Promise.all([this.launch(),pageBundle()]);
     const jsUrl = this.files.serve("/cue-page.js", js, "text/javascript");
     const htmlUrl = this.files.serve("/stage.html", `<!doctype html><html><head><meta charset="utf-8"></head><body><script src="${jsUrl}"></script></body></html>`, "text/html; charset=utf-8");
     const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
@@ -356,9 +353,8 @@ export class Renderer {
   async close(): Promise<void> {
     await this.warming?.catch(()=>{});
     await Promise.all(this.pool.splice(0).map(r=>r.close()));
-    await this.browser?.close().catch(() => undefined);
-    this.browser = null; this.main = null;
-    if (this.ownFiles) await this.files.stop();
+    if(this.browser)await (await this.browser).close();
+    await this.files.stop();
   }
 }
 
@@ -370,10 +366,8 @@ export async function mediaDims(root: string, project: Project): Promise<Map<str
   const srcs = new Set<string>();
   const add = (s?: string) => { if (s && !/^https?:/.test(s)) srcs.add(s); };
   const visit = (items: Project["shots"][number]["items"]) => walkItems(items, (it) => {
-    const a = it as unknown as Record<string, unknown>;
     if (it.type === "video" || it.type === "image") add(it.src);
     for (const f of it.fills ?? []) if (f.type === "image") add(f.image?.src);
-    void a;
   });
   for (const s of project.shots) { visit(s.items); if (typeof s.background === "object" && s.background.mode === "image") add(s.background.src); }
   for (const c of project.comps) for (const s of c.shots) visit(s.items);

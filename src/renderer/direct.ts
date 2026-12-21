@@ -4,7 +4,7 @@ import {loadMatte} from "./packet.js";
 import {parseColor} from "../color.js";
 import {inv3} from "./mat.js";
 import {HEAD} from "./shaders.js";
-import {bakeInk,type InkElement} from "./ink.js";
+import {bakeInk,placeInk,clearStacks,type InkElement} from "./ink.js";
 import type {DecodeBatch,Picture} from "./decoder.js";
 import type {FrameScene,InkScene,NodeScene,PlateScene} from "./types.js";
 
@@ -270,14 +270,13 @@ export function prepareTape(commands:Command[]){
   return commands.map(({scene,draws,ground})=>{
     const direct:Direct={draws:new Map(Object.entries(draws)),ground:new Set(ground),bounds:new Map()};
     const requests:{url:string;apply:(pic:Picture)=>void}[]=[],stills:(()=>Promise<void>)[]=[];
-    const stack=new Map<string,import("./types.js").Rect[]>();
-    const glyphs:{d:Draw;p:PlateScene;shot:string}[]=[];
+    const glyphs:{d:Draw;p:PlateScene;placement:ReturnType<typeof placeInk>}[]=[];
     for(const shot of scene.shots)for(const p of shot.plates){
       const list=draws[p.key];
       if(list.length)direct.bounds.set(p.key,list[0].bounds);
       walkDraws(list,d=>{
         const {url,mask}=d;
-        if(d.ink)glyphs.push({d,p,shot:shot.key});
+        if(d.ink)glyphs.push({d,p,placement:placeInk(d.ink.scene,shot.key,d.ink.projection,d.ink.pivot)});
         if(d.hud)stills.push(async()=>{
           const cv=canvasFor(p.key);
           drawHud(cv,d.rect,d.hud!);d.pixels=cv;d.stamp=cv.__inkKey;
@@ -289,17 +288,14 @@ export function prepareTape(commands:Command[]){
         else stills.push(async()=>{d.pixels=await still(url);d.stamp=url;});
       });
     }
-    glyphs.sort((a,b)=>a.d.ink!.scene.phrase.y-b.d.ink!.scene.phrase.y);
-    for(const {d,p,shot} of glyphs){
-      const {scene:run,pivot}=d.ink!;
-      const m=d.ink!.projection.slice(),opacity=d.opacity;
-      const ink=bakeInk(run,stack,shot);
-      if(pivot)for(let i=0;i<3;i++)m[i+6]+=ink.height*pivot[i];
+    clearStacks(glyphs.map(g=>g.placement));
+    for(const {d,p,placement} of glyphs){
+      const {m}=placement,opacity=d.opacity,ink=bakeInk(placement);
       Object.assign(d,layer({projection:m},ink.rect),{opacity,pixels:ink.pixels,stamp:ink.key});
       if(draws[p.key].length===1)direct.bounds.set(p.key,d.bounds);
       const light=p.fx.find(f=>f.type==="worldLight");
       if(light?.u){
-        const [x,y,w,h]=ink.box;
+        const {x,y,w,h}=placement.local;
         const [l,t,a,b]=bounds(m,[x,y,w,h],0);
         light.u.origin=[l+.5*a,t+.5*b];light.u.extent=[a,b];
       }

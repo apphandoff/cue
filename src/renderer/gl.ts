@@ -134,8 +134,10 @@ export class Compositor {
       if(["studioCut","studioGrade","splice","blur","glow","bloom","colorGrade","core.dof"].includes(name))
         core("down","blur1d","bright");
       if(name==="studioCut"){
-        Object.assign(programs,{"cut.key":KEY,"cut.clean":CLEAN,"cut.material":MATERIAL,"cut.pivot":HINGE,"cut.holes":PATCH_HOLES});
-      }else if(name==="studioGrade")programs.studioGrade=GRADE;
+        Object.assign(programs,{"cut.key":KEY,"cut.clean":CLEAN,"cut.material":MATERIAL});
+      }else if(name==="cut.pivot")programs[name]=HINGE;
+      else if(name==="cut.holes")programs[name]=PATCH_HOLES;
+      else if(name==="studioGrade")programs.studioGrade=GRADE;
       else if(name==="colorGrade"){
         for(const k of ["node","key","film"])programs["grade."+k]=GRADE_FS[k];
       }
