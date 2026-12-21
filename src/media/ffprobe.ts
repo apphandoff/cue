@@ -1,12 +1,13 @@
 // cue v0.1 — process helpers, ffprobe media probing, scene-cut detection (media_scenes).
 import { spawn } from "node:child_process";
+import { pipeline } from "node:stream/promises";
 import {fileStamp} from "../file-identity.js";
 import path from "node:path";
 
 export interface RunResult { code: number; stdout: Buffer; stderr: string }
 
 /** Run a binary with args (no shell). Rejects with stderr tail on non-zero exit unless allowFail. */
-export function run(bin: string, args: string[], opts: { allowFail?: boolean; input?: Buffer; cwd?: string } = {}): Promise<RunResult> {
+export function run(bin: string, args: string[], opts: { allowFail?: boolean; input?: Buffer | AsyncIterable<Buffer>; cwd?: string } = {}): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const p = spawn(bin, args, { cwd: opts.cwd, stdio: ["pipe", "pipe", "pipe"] });
     const out: Buffer[] = [];
@@ -19,7 +20,9 @@ export function run(bin: string, args: string[], opts: { allowFail?: boolean; in
       if (code !== 0 && !opts.allowFail) reject(new Error(`${bin} exited ${code}: ${err.trim().split("\n").slice(-6).join(" | ")}`));
       else resolve(r);
     });
-    if (opts.input) p.stdin.end(opts.input); else p.stdin.end();
+    if (opts.input && !Buffer.isBuffer(opts.input)) {
+      pipeline(opts.input,p.stdin).catch(e=>{p.kill();reject(e);});
+    } else p.stdin.end(opts.input);
   });
 }
 

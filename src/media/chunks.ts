@@ -11,6 +11,7 @@ import {walkDraws,compileCommand} from "../renderer/direct.js";
 import {pack} from "../renderer/pack.js";
 import type {Samples} from "./decode.js";
 import {contentHash} from "./frames.js";
+import {sampleClock} from "./sampling.js";
 import {mixAudio,type AudioInput,type Span} from "./audio.js";
 
 export const digest=(x:unknown)=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
@@ -88,8 +89,20 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
     const file=path.join(dir,key+ext);
     return {key,path:file,hit:!refresh&&cacheHit(file),start,count,pre,samples:[],state,state_hit:false};
   });
+  // Start the display index at first use, alongside compilation of the
+  // remaining tapes. Bound ffprobe concurrency even on a full state hit.
+  const indexed=new Set<string>();
+  const lanes=Array.from({length:3},()=>Promise.resolve());
+  const indexDir=cueDir(root,"cache","indexes");
   function register(index:Index){
-    for(const [id,file] of index.sources)sources.set(id,file);
+    for(const [id,file] of index.sources){
+      sources.set(id,file);
+      if(indexed.has(id))continue;
+      const lane=indexed.size%lanes.length;
+      indexed.add(id);
+      lanes[lane]=lanes[lane].then(async()=>{await sampleClock(file,{dir:indexDir,digest:id});});
+      lanes[lane].catch(()=>{}); // joined before decode
+    }
     for(const [id,file] of index.assets)assets.set(id,r.files.url(file)+"?sha="+id);
     for(const e of index.effects)effects.add(e);
   }
@@ -176,7 +189,7 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
       register(index);
     }
   }
-  return {segments,assets,sources,effects:[...effects],graph_hit:graph.hit,matteMs};
+  return {segments,assets,sources,effects:[...effects],graph_hit:graph.hit,matteMs,lanes};
 }
 export type Plan=Awaited<ReturnType<typeof planSegments>>;
 

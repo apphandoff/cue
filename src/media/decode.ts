@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import {visualEntry} from "./iso.js";
 import {sampleClock,sampleSelection} from "./sampling.js";
-import {probe} from "./ffprobe.js";
+import {parseRate} from "./ffprobe.js";
 import type {FileServer} from "../renderer/browser.js";
 import type {DecodeJob} from "../renderer/types.js";
 import type {Command,Rect} from "../renderer/direct.js";
@@ -70,7 +70,6 @@ export async function decodeJobs(files:FileServer,frames:Samples,sources:Map<str
     const {size:limit,bounds}=regions.get(key)!;
     const file=sources.get(key);
     if(!file)throw new Error("unknown media reference "+key);
-    const info=await probe(file);
     const {packets,s,order,nearest,seek}=await sampleClock(file);
     const native=new Map<number,Array<{url:string;first:number;last:number}>>();
     for(const [url,indices] of entry){
@@ -93,7 +92,8 @@ export async function decodeJobs(files:FileServer,frames:Samples,sources:Map<str
     // Use bounded windows. Far-apart trims of one source never cause
     // decoding the unused minutes in between them.
     const idx=[...native.keys()].sort((a,b)=>a-b);
-    const fps=info.fps||30;
+    const fps=parseRate(String(s.avg_frame_rate))||30;
+    const [displayW,displayH]=rotation%180?[Number(s.height),Number(s.width)]:[Number(s.width),Number(s.height)];
     for(let a=0,b;a<idx.length;a=b){
       b=a+1;
       while(b<idx.length&&idx[b]-idx[b-1]<fps*.65)b++;
@@ -109,9 +109,9 @@ export async function decodeJobs(files:FileServer,frames:Samples,sources:Map<str
         index:times.get(start+i)??(-i-1),pts:p.pts}));
       // FFmpeg is also the fallback for formats the platform decoder rejects
       // (e.g. 4:2:2 HEVC and ProRes 4444). Preserve straight alpha on import.
-      const alpha=/^(yuva|gbrap|rgba|bgra|argb|abgr|ya|ayuv)/.test(info.pix_fmt??"");
-      const area=sourceWindow(bounds,info.width!,info.height!);
-      const w=area?.width??info.width!,h=area?.height??info.height!;
+      const alpha=/^(yuva|gbrap|rgba|bgra|argb|abgr|ya|ayuv)/.test(String(s.pix_fmt));
+      const area=sourceWindow(bounds,displayW,displayH);
+      const w=area?.width??displayW,h=area?.height??displayH;
       // A held exposure has one sampling density even when a camera move
       // magnifies it in the following chunk. Never refilter it at the seam.
       const scale=Math.min(1,(hold?maxDim:limit)/Math.max(w,h));
