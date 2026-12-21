@@ -60,6 +60,7 @@ export class Cut{
   duration=0;
   shot="";
   length=0;
+  private recordings:{src:string;score:Score;length:number}[]=[];
   constructor(readonly desk:Desk,readonly name:string,readonly w=1080,readonly h=1920){
     this.project=path.join(roots,name);
   }
@@ -82,7 +83,7 @@ export class Cut{
   }
   music(score:Score,db:number,extra:Fields={}){
     const src="assets/"+score+".wav";
-    record(path.join(this.project,src),score,this.length);
+    this.recordings.push({src,score,length:this.length});
     this.add("audio_and_sfx",{action:"add_track",src,category:"music",volume_db:db,
       fade_in_out:{in_ms:10,out_ms:165,curve:"log"},...extra});
   }
@@ -95,6 +96,7 @@ export class Cut{
     return this.desk.call(name,args);
   }
   async build(){
+    for(const {src,score,length} of this.recordings)record(path.join(this.project,src),score,length);
     this.add("audio_and_sfx",{action:"loudness_master",target_lufs:-14,true_peak_dbtp:-1});
     await this.request("project_init",{path:this.project,resolution:[this.w,this.h],fps:30,overwrite:true});
     try{await this.request("apply_edits",{measure:false,ops:this.ops});}
