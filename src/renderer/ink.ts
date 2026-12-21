@@ -3,7 +3,9 @@ import type { Design } from "../typography.js";
 
 type Context=CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D;
 type Voice=NonNullable<Design["inline_spans"]>[number]|NonNullable<Design["two_tier_lockup"]>;
-type Word=Rect&{text:string;index:number;face:string;ls:number;baseline:number;dx:number;dy:number;sx:number;sy:number;space:number;voice?:Voice;hardBreak:boolean;shared:boolean;hero:boolean};
+type Word=Rect&{text:string;index:number;line:number;face:string;ls:number;baseline:number;dx:number;dy:number;sx:number;sy:number;space:number;voice?:Voice;hardBreak:boolean;shared:boolean;hero:boolean;run?:Run;glyph?:Cluster};
+const segmenter=new Intl.Segmenter("und",{granularity:"grapheme"});
+export const graphemes=(text:string)=>Array.from(segmenter.segment(text),s=>s.segment);
 type Layout={baseline:number;words:Word[];w:number;h:number;top:number;left:number;lines:number};
 const layouts=new Map<string,Layout>();
 const saturate=(x:number)=>Math.max(0,Math.min(1,x));
@@ -41,7 +43,7 @@ function measure(ctx:Context,p:TypePhrase){
     const w=width*bump+pad*2,h=height*bump+pad*2;
     words.push({text,index:i,face,ls,sx,sy,x:0,y:0,w,h,baseline:top*sy*bump+pad,dx:left*sx+pad+(w-2*pad-width)/2,
       dy:top*sy+pad+(h-2*pad-height)/2,space:Math.max(.08*size,ctx.measureText(" ").width*sx),
-      voice,hero:isHero,shared:false,hardBreak:nextLine});
+      line:0,voice,hero:isHero,shared:false,hardBreak:nextLine});
     nextLine=false;
   }
   tokens.forEach((m,i)=>{
@@ -122,7 +124,7 @@ function arrange(ctx:Context,scene:InkScene){
     if(!i)baseline=up;
     for(const slot of line){
       for(const w of slot){
-        w.x=x;w.y=y+up-w.baseline;
+        w.line=i;w.x=x;w.y=y+up-w.baseline;
         w.w*=fit;w.dx*=fit;w.sx*=fit;
         left=Math.min(left,w.x);right=Math.max(right,w.x+w.w);
       }
@@ -150,6 +152,38 @@ function fill(ctx:Context,g:NonNullable<Design["gradient_fill"]>,w:number,h:numb
 }
 
 type Atlas=OffscreenCanvas&{__inkKey?:string;__inkBounds?:Layout};
+// Keep HarfBuzz's actual glyph shapes and overhangs. Slicing the word
+// into vertical rectangles would tear italic stems and connected scripts.
+type Cluster={start:number;end:number;x:number};
+type Run={count:number;parts:{left:number;right:number;glyph:Cluster;index:number}[]};
+type ClusterContext={
+  fillTextCluster(q:Cluster,x:number,y:number):void;
+  strokeTextCluster(q:Cluster,x:number,y:number):void;
+};
+function shape(ctx:Context,w:Word):Run{
+  const text=ctx.measureText(w.text) as TextMetrics&{getTextClusters():Cluster[]};
+  const glyphs=text.getTextClusters().sort((a,b)=>a.x-b.x);
+  const spans=Array.from(segmenter.segment(w.text));
+  const parts=glyphs.map((glyph,i)=>({
+    glyph,index:spans.filter(s=>s.index<=glyph.start).length-1,
+    left:w.dx+glyph.x*w.sx,right:w.dx+(glyphs[i+1]?.x??text.width)*w.sx
+  }));
+  return {count:spans.length,parts};
+}
+type Slice={left:number;right:number;u?:KinState;glyph?:Cluster};
+function slices(ctx:Context,w:Word,scene:InkScene,offset:number):Slice[]{
+  const {units,character,byLine}=scene;
+  if(!units||!character||w.shared){
+    return [{left:0,right:w.w,u:w.shared?undefined:units?.[byLine?w.line:w.index],glyph:w.glyph}];
+  }
+  const run=w.run??=shape(ctx,w);
+  return run.parts.map(({index,...part})=>({...part,u:units[offset+index]}));
+}
+function windowRect(w:Word,left:number,right:number,pad:number,u?:KinState){
+  const [t,r,b,l]=u?.clip?.slice(6,-1).split(" ").map(v=>parseFloat(v)/100)??[0,0,0,0];
+  const x=left+(l?l*(right-left):-pad),y=t?t*w.h:-pad;
+  return [x,y,right+(r?-r*(right-left):pad)-x,(b?(1-b)*w.h:w.h+pad)-y] as [number,number,number,number];
+}
 function paint(el:InkElement|Atlas,scene:InkScene,l:Layout,dy:number,dpi=1) {
   const {phrase:p,units,clock:t}=scene,d=p.design;
   const stamp=JSON.stringify([p,units,scene.peers,d.word_timings||d.wipe_highlight||d.light_veil_reveal||scene.cursor?t:0,dy]);
@@ -214,40 +248,40 @@ function paint(el:InkElement|Atlas,scene:InkScene,l:Layout,dy:number,dpi=1) {
       grad.addColorStop(saturate(front+style.softness*.5),style===veil?"transparent":color);
       ctx.fillStyle=grad;
     }
-    const draw=(s:string,x:number,u?:KinState)=>{
+    for(const {left,right,u,glyph} of slices(ctx,w,scene,char)){
+      const native=ctx as Context&ClusterContext;
+      const fillRun=()=>glyph?native.fillTextCluster(glyph,0,0):ctx.fillText(w.text,0,0);
       ctx.save();
-      if(u&&!w.shared){
+      if(u){
+        const x=(left+right)/2;
         ctx.globalAlpha*=u.o;
-        ctx.translate(w.w*.5+u.tx,w.h*.5+u.ty);
-        ctx.rotate(rad(u.r));ctx.scale(u.s,u.s);ctx.translate(-w.w*.5,-w.h*.5);
+        ctx.translate(x+u.tx,w.h*.5+u.ty);
+        ctx.rotate(rad(u.r));ctx.scale(u.s,u.s);ctx.translate(-x,-w.h*.5);
         if(u.b>.05)ctx.filter="blur("+u.b+"px)";
       }
-      ctx.translate(w.dx+x,w.dy);ctx.scale(w.sx,w.sy);
+      if(u?.clip){
+        ctx.beginPath();ctx.rect(...windowRect(w,left,right,pad,u));ctx.clip();
+      }
+      ctx.translate(w.dx,w.dy);ctx.scale(w.sx,w.sy);
       if(d.outline?.width_px){
         ctx.lineJoin="round";ctx.strokeStyle=d.outline.color;ctx.lineWidth=d.outline.width_px*2;
-        ctx.strokeText(s,0,0);
+        if(glyph)native.strokeTextCluster(glyph,0,0);else ctx.strokeText(w.text,0,0);
       }
       if(sh){
         ctx.save();ctx.shadowColor=sh.color;ctx.shadowBlur=sh.blur_px*dpi;ctx.globalAlpha*=sh.opacity;
-        ctx.shadowOffsetX=sh.offset_x*dpi;ctx.shadowOffsetY=sh.offset_y*dpi;ctx.fillText(s,0,0);ctx.restore();
+        ctx.shadowOffsetX=sh.offset_x*dpi;ctx.shadowOffsetY=sh.offset_y*dpi;fillRun();ctx.restore();
       }
       const glow=hot?.glow??w.voice?.glow??d.outer_glow;
       if(glow){
         ctx.save();ctx.shadowBlur=glow.radius_px*dpi;ctx.shadowColor=glow.color;
-        for(let j=0;j<Math.ceil(glow.intensity);j++){ctx.globalAlpha=op*Math.min(1,glow.intensity-j)*(u?.o??1);ctx.fillText(s,0,0);}
+        for(let j=0;j<Math.ceil(glow.intensity);j++){ctx.globalAlpha=op*Math.min(1,glow.intensity-j)*(u?.o??1);fillRun();}
         ctx.restore();
       }
-      ctx.fillText(s,0,0);
+      fillRun();
       ctx.restore();
-      if(scene.cursor&&(!u||u.o>.5))caret=[w.x+x+ctx.measureText(s).width*w.sx,w.y,w.h];
-    };
-    if(scene.character&&units){
-      let str="";
-      for(const ch of Array.from(w.text)){
-        const advance=ctx.measureText(str+ch).width-ctx.measureText(ch).width;
-        draw(ch,advance*w.sx,units[char++]);str+=ch;
-      }
-    }else draw(w.text,0,units?.[i]);
+      if(scene.cursor&&(!u||u.o>.5))caret=[w.x+right,w.y,w.h];
+    }
+    if(scene.character)char+=w.run?.count??graphemes(w.text).length;
     ctx.restore();
   }
   if(d.texture_overlay){
@@ -333,13 +367,17 @@ export function clearStacks(placements:Placement[]){
 type InkTile={key:string;pixels:Atlas;rect:[number,number,number,number]};
 const atlas=new Map<string,InkTile>();
 let allocated=0;
-export function bakeInk({scene,layout}:Placement):InkTile{
+export function bakeInk({scene,layout}:Pick<Placement,"scene"|"layout">,run?:Word):InkTile{
   const p=scene.phrase,d=p.design,clock=scene.clock;
   const n=d.word_timings?.filter(([start])=>start<=clock).length;
   const active=d.word_timings?.findIndex(([a,b])=>a<=clock&&clock<b);
   const phase=d.wipe_highlight||d.light_veil_reveal||d.active_word_style?.highlight_pill?clock:
     [n,active,scene.cursor&&Math.floor(clock/470)%2];
-  const key=JSON.stringify([p,scene.peers,scene.units,scene.character,phase]);
+  const key=run?JSON.stringify(["run",run.text,run.face,run.ls,run.sx,run.sy,run.w,run.h,run.dx,run.dy,
+    run.voice,run.glyph?.start,p.color,d.outline,d.outer_glow,d.drop_shadow,d.gradient_fill,
+    d.word_timings?.[run.index]&&[active===run.index?d.active_word_style:null,active===run.index,
+      d.inactive_word_opacity,d.reveal_words&&clock<d.word_timings[run.index][0]]]):
+    JSON.stringify([p,scene.peers,scene.units,scene.character,scene.byLine,phase]);
   const hit=atlas.get(key);
   if(hit){atlas.delete(key);atlas.set(key,hit);return hit;}
   const pixels=new OffscreenCanvas(1,1) as Atlas;
@@ -354,6 +392,33 @@ export function bakeInk({scene,layout}:Placement):InkTile{
   }
   atlas.set(key,tile);
   return tile;
+}
+// Paragraph-wide paint (paper, sliding highlights and textures) needs
+// paragraph coordinates. Independent runs can stay resident as the camera,
+// stagger and reveal clock change.
+export function kineticRuns({scene,layout}:Placement){
+  const {phrase:p,units}=scene,d=p.design;
+  if(!units||d.background_box||d.texture_overlay||d.wipe_highlight||d.light_veil_reveal||
+    d.active_word_style?.highlight_pill||scene.cursor||
+    scene.character&&(d.gradient_fill||d.active_word_style?.scale_bump||layout.words.some(w=>w.voice?.gradient)))return;
+  let offset=0;
+  return layout.words.flatMap(w=>{
+    measureCtx.font=w.face;measureCtx.letterSpacing=w.ls+"px";measureCtx.fontKerning="normal";
+    const windows=slices(measureCtx,w,scene,offset);
+    if(scene.character)offset+=w.run?.count??graphemes(w.text).length;
+    return windows.flatMap(({left,right,u,glyph})=>{
+      if(u&&(u.o<=0||u.s===0))return [];
+      const width=right-left;
+      const word={...w,x:0,y:0,w:width,dx:w.dx-left,glyph};
+      const tile=bakeInk({scene:{phrase:{...p,w:width},clock:scene.clock,peers:[]},
+        layout:{...layout,w:width,h:w.h,left:0,top:0,words:[word]}},word);
+      const clip=windowRect(w,0,width,-tile.rect[0],u);
+      const x=(left+right)/2,y=w.h/2,a=rad(u?.r??0);
+      const c=Math.cos(a)*(u?.s??1),s=Math.sin(a)*(u?.s??1);
+      return [{tile,clip,c,s,x:w.x+x+(u?.tx??0)-(x-left)*c+y*s,y:w.y+y+(u?.ty??0)-(x-left)*s-y*c,
+        opacity:u?.o??1,blur:u?.b??0}];
+    });
+  });
 }
 export function renderInk(entries:Map<InkElement,InkScene>){
   const placements=[...entries].map(([el,scene])=>{

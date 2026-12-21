@@ -279,7 +279,8 @@ export class Compositor {
     return (this.z3 = t);
   }
 
-  private surfaces=new Map<string,{texture:WebGLTexture;stamp?:string;image?:Draw["pixels"]}>();
+  private surfaces=new Map<string,{texture:WebGLTexture;bytes:number;stamp?:string;image?:Draw["pixels"]}>();
+  private surfaceBytes=0;
   private grounds=new Map<string,Tex>();
   direct?:Direct;
   resetTemporal(){
@@ -301,12 +302,7 @@ export class Compositor {
       this.surfaces.delete(key);this.surfaces.set(key,cached);
       if(d.stamp?cached.stamp===d.stamp:cached.image===d.pixels&&!(d.pixels instanceof HTMLCanvasElement))return cached.texture;
     }else{
-      if(this.surfaces.size>=12){
-        const oldest=this.surfaces.keys().next().value!;
-        gl.deleteTexture(this.surfaces.get(oldest)!.texture);
-        this.surfaces.delete(oldest);
-      }
-      cached={texture:gl.createTexture()!};
+      cached={texture:gl.createTexture()!,bytes:0};
       this.surfaces.set(key,cached);
       gl.bindTexture(gl.TEXTURE_2D,cached.texture);
       gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
@@ -318,7 +314,20 @@ export class Compositor {
     if("data" in d.pixels)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA16F,d.pixels.width,d.pixels.height,
       0,gl.RGBA,gl.HALF_FLOAT,d.pixels.data);
     else gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,d.pixels);
-    cached.stamp=d.stamp;cached.image=d.stamp?undefined:d.pixels;
+    // Count real storage. A dozen glyphs should not evict every other
+    // texture, nor should a dozen 4K plates consume the entire GPU.
+    const img=d.pixels;
+    const bytes="displayWidth" in img?img.displayWidth*img.displayHeight*4:
+      img.width*img.height*("data" in img?8:4);
+    this.surfaceBytes+=bytes-cached.bytes;
+    cached.bytes=bytes;cached.stamp=d.stamp;cached.image=d.stamp?undefined:img;
+    // The current draw may hold both source and mask.
+    while(this.surfaces.size>2&&(this.surfaceBytes>96*1024*1024||this.surfaces.size>256)){
+      const [id,old]=this.surfaces.entries().next().value!;
+      gl.deleteTexture(old.texture);
+      this.surfaceBytes-=old.bytes;
+      this.surfaces.delete(id);
+    }
     return cached.texture;
   }
   private blendInto(paint:()=>void){
@@ -331,6 +340,10 @@ export class Compositor {
     const gl=this.gl;
     if(d.group){
       if(d.opacity<=0)return;
+      if(d.opacity===1){
+        for(const [i,child] of d.group.entries())this.drawPlane(child,slot+"/"+i,target);
+        return;
+      }
       const layer=this.tex();
       this.clear(layer);
       for(const [i,child] of d.group.entries())this.drawPlane(child,slot+"/"+i,layer);

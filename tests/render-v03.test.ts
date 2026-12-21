@@ -68,6 +68,26 @@ describe("v0.3 public range, cache and review path",()=>{
     expect(slots[0]).toHaveLength(3);
     for(const positions of slots)expect(positions).toEqual(slots[0]);
   },60000);
+  it("lands staggered italic clusters on the same ink as a native static line",async()=>{
+    const child=path.join(project,"clusters"),shot_id="rise";
+    await callTool("project_init",{path:child,resolution:[720,400],fps:30,background:"#000000"});
+    await callTool("apply_edits",{project:child,measure:false,ops:[
+      {op:"add_shot",id:shot_id,duration_ms:1400},
+      ...["moving","static"].map((id,i)=>({op:"text_and_captions",shot_id,id,
+        content:"office cafe\u0301",font_size:84,font_family:"Fraunces",italic:true,color:"#ffffff",
+        x:50,y:48+i*200,alignment:"center",max_width:620,ink_bounds_align:true})),
+      {op:"set_text_entrance",item_id:"moving",entrance:{type:"rise",stagger_mode:"character",
+        stagger_delay_ms:75,duration_ms:340,fade:true,slide_y:50}},
+    ]});
+    const r=await callTool("export_video",{project:child,output_path:"type.mp4"}) as Result;
+    const {stdout}=await run("ffmpeg",["-v","error","-i",r.path,"-vf",
+      sampleSelection([4,37])+",format=gray","-fps_mode","passthrough","-f","rawvideo","-"]);
+    const row=720*200;
+    expect(stdout.length).toBe(row*4);
+    const distance=(i:number)=>stdout.subarray(i,i+row).reduce((n,x,j)=>n+Math.abs(x-stdout[i+row+j]),0)/row;
+    expect(distance(0)).toBeGreaterThan(8);
+    expect(distance(row*2)).toBeLessThan(2);
+  },60000);
   it("decodes hundreds of nonuniform cut samples in one FFmpeg pass",async()=>{
     const indices=Array.from({length:185},(_,i)=>[i*7+2,i*7+3,i*7+4,i*7+6]).flat();
     const {stdout}=await run("ffmpeg",["-v","error","-f","lavfi","-i","nullsrc=s=16x16:r=30:d=44",

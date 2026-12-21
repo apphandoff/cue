@@ -4,7 +4,7 @@ import {loadMatte} from "./packet.js";
 import {parseColor} from "../color.js";
 import {inv3} from "./mat.js";
 import {HEAD} from "./shaders.js";
-import {bakeInk,placeInk,clearStacks,type InkElement} from "./ink.js";
+import {bakeInk,placeInk,clearStacks,kineticRuns,type InkElement} from "./ink.js";
 import type {DecodeBatch,Picture} from "./decoder.js";
 import type {FrameScene,InkScene,NodeScene,PlateScene} from "./types.js";
 
@@ -302,8 +302,22 @@ export function prepareTape(commands:Command[]){
     }
     clearStacks(glyphs.map(g=>g.placement));
     for(const {d,p,placement} of glyphs){
-      const {m}=placement,opacity=d.opacity,ink=bakeInk(placement);
-      Object.assign(d,layer({projection:m},ink.rect),{opacity,pixels:ink.pixels,stamp:ink.key});
+      const {m}=placement,opacity=d.opacity,runs=kineticRuns(placement);
+      if(runs){
+        d.group=runs.map(({tile,clip,c,s,x,y,opacity,blur})=>{
+          const projection=m.map((_,i)=>{
+            const j=i%3,a=m[j],b=m[j+3];
+            return i<3?a*c+b*s:i<6?b*c-a*s:a*x+b*y+m[j+6];
+          });
+          return {...layer({projection},tile.rect,clip),opacity,pixels:tile.pixels,stamp:tile.key,
+            parent:d.parent,mask:d.mask,soft:blur?{amount:blur,brightness:1,saturation:1}:undefined};
+        });
+        const {x,y,w,h}=placement.local;
+        d.bounds=bounds(m,[x,y,w,h]);
+      }else{
+        const ink=bakeInk(placement);
+        Object.assign(d,layer({projection:m},ink.rect),{opacity,pixels:ink.pixels,stamp:ink.key});
+      }
       if(draws[p.key].length===1)direct.bounds.set(p.key,d.bounds);
       const light=p.fx.find(f=>f.type==="worldLight");
       if(light?.u){

@@ -9,6 +9,7 @@ import { evaluateProject } from "../tokens.js";
 import { studioFx, groundUniforms, findSurface } from "./materials.js";
 import { activeSplice } from "./splice.js";
 import { timeline, type Timeline } from "./world.js";
+import {graphemes} from "./ink.js";
 import { viewMatrix } from "../optics.js";
 import { diagram } from "./graphics.js";
 import { isolate,mediaClock } from "./isolate.js";
@@ -999,16 +1000,19 @@ class ShotBuilder {
         });
       }
       const m=it.motions?.find(perUnit);
-      const character=m?m.unit!=="word":false;
-      const n=character?Array.from(current.content.replace(/\s/g,"")).length:current.content.trim().split(/\s+/).length;
-      const units=m||it.entrance?.stagger_mode||it.exit?.stagger_mode?Array.from({length:n},(_,i)=>this.unitKin(it,t,i,n,size,undefined,false)):undefined;
+      const mode=m?m.unit==="word"?"word":"character":
+        [it.entrance,it.exit].find(k=>k?.stagger_mode&&k.stagger_mode!=="none")?.stagger_mode;
+      const character=mode==="character",byLine=mode==="line";
+      const words=(current.content+" "+(d.two_tier_lockup?.hero??"")).match(/\S+/gu)??[];
+      const n=character?words.reduce((n,w)=>n+graphemes(w).length,0):words.length;
+      const units=mode?Array.from({length:n},(_,i)=>this.unitKin(it,t,i,n,size,undefined,byLine)):undefined;
       const track=this.clock.roots.get(it.id)?.track;
       const anchored=track?.attach||track?.path||this.clock.stacks.has(it.id);
       const own=track?.attach&&!Array.isArray(track.attach)?track.attach.own:"center";
       const pin=anchored?(own==="baseline"?"baseline":this.clock.mark(it.id,own,this.tg)):undefined;
       const measure=this.sc.layoutOnly&&outer.projection?{matrix:outer.projection,pivot:outer.pivotHeight}:undefined;
       vis.push({k:"ink",tag:"canvas",cls:"pv",at:{"data-text":"ink"},st:{position:"absolute","pointer-events":"none"},
-        ink:{phrase:current,peers,clock:t-it.start_ms,units,character,cursor:m?.cursor,pin,measure}});
+        ink:{phrase:current,peers,clock:t-it.start_ms,units,character,byLine,cursor:m?.cursor,pin,measure}});
       return;
     }
     const st: Record<string, string> = {

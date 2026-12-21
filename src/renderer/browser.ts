@@ -146,7 +146,7 @@ export function angleArgs(platform: NodeJS.Platform, override?: string): string[
 }
 
 export const CHROMIUM_ARGS = [
-  "--enable-blink-features=CanvasDrawElement", ...angleArgs(process.platform, process.env.CUE_ANGLE_BACKEND), "--force_high_performance_gpu", "--enable-gpu", "--ignore-gpu-blocklist", "--enable-unsafe-swiftshader",
+  "--enable-blink-features=CanvasDrawElement,ExtendedTextMetrics,CanvasTextCluster", ...angleArgs(process.platform, process.env.CUE_ANGLE_BACKEND), "--force_high_performance_gpu", "--enable-gpu", "--ignore-gpu-blocklist", "--enable-unsafe-swiftshader",
   "--font-render-hinting=none", "--disable-lcd-text", "--force-color-profile=srgb", "--hide-scrollbars", "--disable-background-timer-throttling",
   "--disable-frame-rate-limit", "--disable-gpu-vsync", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
 ];

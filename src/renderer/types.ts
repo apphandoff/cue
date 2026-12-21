@@ -12,7 +12,7 @@ export interface InkScene {
   /** The optical pin is resolved after native shaping, in local ink coordinates. */
   pin?:[number,number]|"baseline";
   measure?:{matrix:number[];pivot?:number[]};
-  clock:number; units?:KinState[]; character?:boolean; cursor?:boolean;
+  clock:number; units?:KinState[]; character?:boolean; byLine?:boolean; cursor?:boolean;
 }
 /** One keyed DOM node. The page keeps a persistent Map<key, Element> and patches only what changed. */
 export interface NodeScene {
