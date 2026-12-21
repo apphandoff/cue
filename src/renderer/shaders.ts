@@ -11,6 +11,11 @@ void main(){ v_uv = a_pos * 0.5 + 0.5; gl_Position = vec4(a_pos, 0.0, 1.0); }`;
 
 const COLOR = `
 const float PI = 3.14159265359;
+// Stratify sparse shutter taps without introducing temporal crawl.
+float shutterPhase(vec2 p,float spacing){
+  float phase=fract(52.9829189*fract(dot(floor(p),vec2(.06711056,.00583715))));
+  return mix(.5,phase,smoothstep(1.,3.,spacing));
+}
 vec3 unpm(vec4 c){ return c.a > 1e-5 ? c.rgb / c.a : vec3(0.0); }
 vec3 lin2oklab(vec3 c){
   c = max(c, 0.0);
@@ -240,11 +245,12 @@ export const CORE: Record<string, string> = {
       float distance=length(velocity)*(u_exposure.y-u_exposure.x);
       if(distance<.45){o=S(v_uv);return;}
       int n=u_adaptive==1?min(u_samples,1+int(ceil(distance*.7))):u_samples;
+      float phase=shutterPhase(p,distance/float(n));
       vec2 stepUV=velocity/u_res;
       vec4 acc=vec4(0.);float weight=0.;
       for(int i=0;i<32;i++){
         if(i>=n)break;
-        float dt=mix(u_exposure.x,u_exposure.y,(float(i)+.5)/float(n));
+        float dt=mix(u_exposure.x,u_exposure.y,(float(i)+phase)/float(n));
         vec2 uv=v_uv-dt*stepUV;
         if(any(lessThan(uv,vec2(0)))||any(greaterThan(uv,vec2(1))))continue;
         acc+=S(uv);weight++;

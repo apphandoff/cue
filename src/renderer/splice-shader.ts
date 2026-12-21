@@ -30,11 +30,13 @@ void main(){
     vec2 halfTrail=abs(u_velocity)*u_blur*.325;
     float zoom=1.+2.*max((abs(u_offset.x)+halfTrail.x)/u_res.x,(abs(u_offset.y)+halfTrail.y)/u_res.y);
     vec2 uv=.5+(xy-u_offset/u_res)/zoom;
-    int n=int(clamp(ceil(length(u_velocity)*u_blur*.5),1.,12.));
+    float distance=length(u_velocity)*u_blur*.65/zoom;
+    int n=int(clamp(ceil(distance),1.,32.));
+    float phase=shutterPhase(v_uv*u_res,distance/float(n));
     vec4 sum=vec4(0.);
-    for(int i=0;i<12;i++){
+    for(int i=0;i<32;i++){
       if(i>=n)break;
-      vec2 trail=u_velocity*((float(i)+.5)/float(n)-.5)*u_blur*.65/u_res;
+      vec2 trail=u_velocity*((float(i)+phase)/float(n)-.5)*u_blur*.65/u_res;
       sum+=side(uv+trail/zoom);
     }
     o=sum/float(n);

@@ -1541,7 +1541,7 @@ class PlateAsm {
     const mb:Record<string,unknown>|null = local===false?null:local?{camera:true,adaptive_samples:true,cut_aware_shutter:true,...(local===true?{}:local)}:b.fxMb;
     if(!mb)return;
     const half=Number(mb.shutter_angle??180)*500/(360*b.fps);
-    const samples=Math.min(32,Number(typeof mb.adaptive_samples==="number"?mb.adaptive_samples:mb.samples??12));
+    const samples=Math.min(32,Number(typeof mb.adaptive_samples==="number"?mb.adaptive_samples:mb.samples??(mb.adaptive_samples?32:12)));
     if(!half||samples<2)return;
     const t=b.tc,delta=t-root.t;
     let start=Math.max(t-half,root.it.start_ms+delta,0);
