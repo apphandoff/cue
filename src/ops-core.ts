@@ -419,6 +419,14 @@ export function itemDefaults(shot: Shot, it: Record<string, unknown>): void {
   it.y ??= 0;
 }
 
+/** Percent lengths are relative to the local surface, before projection. */
+export const percent=z.string().regex(/^\d*\.?\d+%$/);
+export const pixels=(d:string|number,extent:number)=>typeof d==="number"?d:parseFloat(d)*extent/100;
+export function surfaceSize(p:Project,parentId?:string){
+  const parent=parentId?mustItem(p,parentId).item:undefined;
+  return {width:parent?.w??p.stage.width,height:parent?.h??p.stage.height};
+}
+
 export function insertItem(ctx: OpCtx, shotId: string, item: Record<string, unknown>, parentId?: string, index?: number): string {
   const shot = findShot(ctx.p, shotId);
   if (typeof item.type !== "string") throw new Error(`item needs a "type"`);

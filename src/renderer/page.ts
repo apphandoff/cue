@@ -1,6 +1,5 @@
-// cue v0.2 — the page runtime (bundled by esbuild, served to headless Chromium). Keeps a persistent keyed DOM per
-// plate inside an HTML-in-Canvas <canvas>, patches only what changed each frame, waits for fonts/images, lays out
-// line-mode kinetic text, then hands the plates to the WebGL2 compositor. Also measures layout for lint.
+// Compiled exports feed projected draws directly to WebGL. DOM layout
+// belongs to interactive inspection and explicit embed previews.
 import {DecodeBatch} from "./decoder.js";
 import {bindAssets,prepareTape,compileCommand,walkDraws,type Command} from "./direct.js";
 import {unpack} from "./pack.js";

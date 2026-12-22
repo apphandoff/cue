@@ -71,6 +71,21 @@ describe("studio contracts",()=>{
     expect([q.sounds[0].start_ms,q.markers[0].at_ms]).toEqual([2700,2750]);
     expect(videoSourceAt(clip(q,1),500).src_ms).toBe(2500);
   });
+  it("keeps inset and lettering on the same moving surface at different aperture sizes",async()=>{
+    const window={...add,action:"pip_window",width:"50%",height:"75%",border_width:[8,"10%","20%",10]};
+    const label={op:"text_and_captions",parent_id:"clip",shot_id:"one",content:"On paper",y:"90%",font_size:"5%",alignment:"center"};
+    for(const [width,height] of [[640,960],[1920,1080]]){
+      const input=blank();
+      Object.assign(input.stage,{width,height});
+      const p=await edit([window,label],input);
+      const [paper]=p.shots[0].items;
+      if(paper.type!=="box")throw Error("missing window");
+      const w=width*.5,h=height*.75;
+      expect(paper.children![0]).toMatchObject({x:10,y:8,w:w*.9-10,h:h*.8-8});
+      expect(paper.children![1]).toMatchObject({x:0,y:h*.9,w,size:h*.05});
+    }
+    await expect(edit([{...window,border_width:["90%",2,"20%",2]}])).rejects.toThrow("border covers inset");
+  });
   it("integrates ramps, holds, ping-pong and source reversal",async()=>{
     const p=await edit([
       {...add,speed_ramp:[{t:0,speed:1,ease:"linear"},{t:2000,speed:3}],reverse:true,out_point:6000},

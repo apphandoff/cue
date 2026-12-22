@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { defOp, idArg, msInt, refName, cloneWithFreshIds, insertItem, mustItem, findShot, mustType, type OpCtx } from "../ops-core.js";
+import { defOp, idArg, msInt, refName, cloneWithFreshIds, insertItem, mustItem, findShot, mustType, percent, pixels, surfaceSize, type OpCtx } from "../ops-core.js";
 import { BLEND_MODES, EasingSchema, stackFields, type Piece, type VideoItem, type Item } from "../schema.js";
 import { ease, clamp, shotOffsets, monotoneCubic } from "../math.js";
 import { closePieces, remapItem, remapShot, sliceItem, piecesDuration, splitPieces } from "./time.js";
@@ -30,8 +30,8 @@ type Clip = z.infer<typeof clipSchema>;
 const source = z.union([idArg,clipSchema]);
 const owner = {ref:refName,id:idArg.optional(),shot_id:idArg,parent_id:idArg.optional(),start_ms:msInt.optional()};
 const pos = {x:z.number().optional(),y:z.number().optional(),w:z.number().positive().optional(),h:z.number().positive().optional()};
-const dimension=z.union([z.number().positive(),z.string().regex(/^\d*\.?\d+%$/).refine(v=>parseFloat(v)>0)]);
-const pixels=(d:z.infer<typeof dimension>,extent:number)=>typeof d==="number"?d:parseFloat(d)*extent/100;
+const dimension=z.union([z.number().positive(),percent.refine(v=>parseFloat(v)>0)]);
+const edge=z.union([z.number().nonnegative(),percent]);
 const clips = z.discriminatedUnion("action", [
   z.strictObject({action:z.literal("add"),...owner,...pos,...clipSchema.shape}),
   z.strictObject({action:z.literal("edit"),item_id:idArg,...timing,...layout,...composition,...pos,slip_source:z.number().int().optional()}),
@@ -42,7 +42,8 @@ const clips = z.discriminatedUnion("action", [
   z.strictObject({action:z.literal("split_screen"),...owner,clips:z.array(source).min(2).max(4),layout:z.enum(["top_bottom","left_right","grid_2x2","three_panel"]),
     divider_width:z.number().nonnegative().default(0),divider_color:z.string().default("$ink"),duration_ms:msInt.positive().optional(),...layout}),
   z.strictObject({action:z.literal("pip_window"),...owner,...clipSchema.shape,x:z.number().default(0),y:z.number().default(0),width:dimension,height:dimension,
-    corner_radius:z.number().nonnegative().default(0),border_width:z.number().nonnegative().default(0),border_color:z.string().default("$ink"),
+    corner_radius:z.number().nonnegative().default(0),border_width:z.union([edge,z.tuple([edge,edge,edge,edge])]).default(0)
+      .describe("Pixels or percentages of the window, uniform or [top,right,bottom,left]."),border_color:z.string().default("$ink"),
     shadow:z.strictObject({x:z.number(),y:z.number(),blur:z.number().nonnegative(),opacity:unit,color:z.string()}).optional(),
     inner_pan_x:z.number().min(-1).max(1).optional(),inner_pan_y:z.number().min(-1).max(1).optional()}),
   z.strictObject({action:z.literal("group_layers"),ref:refName,id:idArg.optional(),item_ids:z.array(idArg).min(1),name:z.string().optional()}),
@@ -200,7 +201,7 @@ defOp({
       return v.id;
     }
     const shot=findShot(ctx.p,a.shot_id),start=a.start_ms??0;
-    const {width:W,height:H}=ctx.p.stage;
+    const {width:W,height:H}=surfaceSize(ctx.p,a.parent_id);
     const id=a.id??ctx.fresh(a.action), parent=a.parent_id;
     if (a.action==="insert_gap") {
       const d=a.duration_ms;
@@ -251,11 +252,13 @@ defOp({
     if(isPip && a.shadow) box.shadows=[{...a.shadow,type:"drop",spread:0,id:ctx.fresh("shadow")}];
     insertItem(ctx,shot.id,box,parent);
     if (isPip) {
-      const pad=a.border_width;
-      if(2*pad>=Math.min(w,h))throw new Error("border covers inset");
+      const b=a.border_width;
+      const [top,right,bottom,left]=(Array.isArray(b)?b:[b,b,b,b]).map((v,i)=>pixels(v,i%2?w:h));
+      if(top+bottom>=h||left+right>=w)throw new Error("border covers inset");
       const reframe_crop={...crop.parse(a.reframe_crop??{}),...(a.inner_pan_x!==undefined?{focus_x:(1+a.inner_pan_x)/2}:{}),...(a.inner_pan_y!==undefined?{focus_y:(1+a.inner_pan_y)/2}:{})};
-      const v=await add({...a,reframe_crop,plane:undefined,opacity:undefined,blend_mode:undefined},ctx.fresh("inset"),start,{x:pad,y:pad,w:w-2*pad,h:h-2*pad},id);
-      if(a.corner_radius) v.mask={shape:"rectangle",corner_radius:Math.max(0,a.corner_radius-pad)};
+      const v=await add({...a,reframe_crop,plane:undefined,opacity:undefined,blend_mode:undefined},ctx.fresh("inset"),start,
+        {x:left,y:top,w:w-left-right,h:h-top-bottom},id);
+      if(a.corner_radius) v.mask={shape:"rectangle",corner_radius:Math.max(0,a.corner_radius-Math.min(top,right,bottom,left))};
       box.end_ms=v.end_ms;
     } else {
       const rows=a.layout==="three_panel"?3:a.layout==="left_right"?1:2, cols=a.layout==="grid_2x2"||a.layout==="left_right"?2:1;

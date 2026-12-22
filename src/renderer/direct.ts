@@ -319,7 +319,9 @@ export function prepareTape(commands:Command[]){
         Object.assign(d,layer({projection:m},ink.rect),{opacity,pixels:ink.pixels,stamp:ink.key});
       }
       if(draws[p.key].length===1)direct.bounds.set(p.key,d.bounds);
-      const light=p.fx.find(f=>f.type==="worldLight");
+      // Only a text plate takes its light origin from ink. A printed
+      // caption must not move the receiving surface's light or shadow.
+      const light=p.fx.find(f=>f.type==="worldLight"&&f.key==="world:"+placement.scene.phrase.id);
       if(light?.u){
         const {x,y,w,h}=placement.local;
         const [l,t,a,b]=bounds(m,[x,y,w,h],0);

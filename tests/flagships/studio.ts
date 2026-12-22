@@ -42,7 +42,7 @@ export function studio(desk:Desk){
     via:[.58,.30],to:{item_id:"chair",anchor:"eye_line",offset:[0,.096]},fan:[.251,-.016],spread_deg:14,depth_step:.026});
   f.view("Here",866);
   f.quiet(2667,3233);
-  f.voice(18,0,[0,3533]);
+  f.voice(18,0,[0,3533],-5);
   f.sound("whoosh",525,-18);f.sound("camera_shutter",675,-14);
   f.sound("whoosh",2220,-19);
   // A print rises through the close-up. Enter through the arch, cross
@@ -53,7 +53,7 @@ export function studio(desk:Desk){
     [key(3233,.5,1.18,1.2,-13),key(3510,.5,.376,1.13,1),key(3830,.5,.48,1.22),
       key(6370,.5,.49,1.34),key(6600,.64,.49,2.38,-4)],
     [key(6600,.5,.5,1.19,-3),key(6840,.5,.5,1.47),key(8620,.5,.5,1.31),key(9590,.5,.5,1.41)],
-    [key(9310,.5,1.95,1.33),key(9590,.5,.5,1.24),key(10200,.5,.48,1.21),
+    [key(9310,.5,1.95,1.37),key(9590,.5,.52,1.63),key(10200,.5,.51,1.57),
       key(10630,.5,.465,.82,-5),key(12667,.5,.475,.77,-3)]
   ];
   for(const [i,[src,in_point]] of prints.entries()){
@@ -61,14 +61,12 @@ export function studio(desk:Desk){
     f.cause("paper"+i,"camera",land,{lead_ms:163,mass:1.1,settle_ms:220,direction:[0,-1]});
     f.on("cut_clips",{action:"pip_window",id:"living"+i,src:f.src(src),start_ms:Math.max(0,at-3533),
       duration_ms:end-at,in_point,...(i===2?{speed:.4}:{}),width:"96%",height:"89%",plane:"front",layer_order:i,
-      border_color:"$surface",border_width:22,muted:true,auto_normalize:true,
+      border_color:"$surface",border_width:i===2?[34,34,"14%",34]:22,muted:true,auto_normalize:true,
       track:{start_ms:at,end_ms:end,material:"paper",receive:.57,path}});
     f.sound(i===0?"whoosh":"camera_shutter",land,-18);
   }
-  f.cause("sign","time",10720,{lead_ms:182,settle_ms:270,mass:.23});
-  f.on("text_and_captions",{id:"wish",content:"Wish you were here.",font_family:"Inter",font_weight:580,
-    letter_spacing:"-0.042em",font_size:"3.6%",alignment:"center",vertical_alignment:"center",color:"$accent",
-    track:{attach:[.5,.904],birth:{cause:"sign",from_scale:.76,overshoot:.025},material:"paper"}});
-  f.music("ink",-7,{hard_mute_drop:[{at_ms:0,resume_ms:3200,ramp_ms:28}]});
+  f.on("text_and_captions",{id:"wish",parent_id:"living2",content:"Wish you were here.",font_family:"Segoe Print",
+    font_weight:700,font_size:"4.65%",alignment:"center",vertical_alignment:"center",y:"93%",color:"$ink"});
+  f.music("ink",-3,{hard_mute_drop:[{at_ms:0,resume_ms:3200,ramp_ms:28}]});
   return f;
 }
