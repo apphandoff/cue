@@ -62,6 +62,11 @@ describe("audio engine", () => {
     expect(l.true_peak_db).toBeLessThanOrEqual(-2);
     const a=studioHit(root,"camera_shutter",41);
     expect(a).toBe(p.sounds[2].src);
+    const file=path.join(root,a);
+    const {stdout}=await run("ffprobe",["-v","error","-show_entries","stream=codec_name,sample_rate,duration","-of","json",file]);
+    const [stream]=JSON.parse(stdout.toString()).streams;
+    expect(await probe(file)).toMatchObject({audio_sample_rate:Number(stream.sample_rate),audio_codec:stream.codec_name,
+      duration_ms:Math.round(Number(stream.duration)*1000)});
     expect(fs.readFileSync(path.join(root,a)).equals(fs.readFileSync(path.join(root,studioHit(root,"camera_shutter",42))))).toBe(false);
   },60_000);
 

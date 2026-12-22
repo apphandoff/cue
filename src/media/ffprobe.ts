@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process";
 import { pipeline } from "node:stream/promises";
 import {fileStamp} from "../file-identity.js";
+import fs from "node:fs";
 import path from "node:path";
 
 export interface RunResult { code: number; stdout: Buffer; stderr: string }
@@ -66,6 +67,21 @@ export interface MediaInfo {
 
 const probeCache = new Map<string, MediaInfo>();
 
+// Canonical PCM WAVs (including the local SFX library) already carry an
+// exact sample count. Leave extended chunks and non-PCM streams to FFmpeg.
+function pcmInfo(file:string):MediaInfo|undefined{
+  const h=Buffer.allocUnsafe(44),fd=fs.openSync(file,"r");
+  try{
+    if(fs.readSync(fd,h)!==44||h.toString("ascii",0,4)!=="RIFF"||h.toString("ascii",8,16)!=="WAVEfmt "||
+      h.readUInt32LE(16)!==16||h.readUInt16LE(20)!==1||h.toString("ascii",36,40)!=="data")return;
+    const rate=h.readUInt32LE(24),stride=h.readUInt16LE(32),size=h.readUInt32LE(40);
+    if(!rate||!stride||!size||size%stride||size+44!==fs.fstatSync(fd).size||size+36!==h.readUInt32LE(4)||
+      rate*stride!==h.readUInt32LE(28)||stride!==2*h.readUInt16LE(22)||h.readUInt16LE(34)!==16)return;
+    return {file,kind:"audio",has_audio:true,audio_codec:"pcm_s16le",audio_sample_rate:rate,
+      duration_ms:Math.round(size*1000/(stride*rate))};
+  }finally{fs.closeSync(fd);}
+}
+
 export async function probe(file: string): Promise<MediaInfo> {
   const id=fileStamp(file);
   if (!id) throw new Error("missing media file "+file);
@@ -73,6 +89,10 @@ export async function probe(file: string): Promise<MediaInfo> {
   const hit = probeCache.get(key);
   if (hit) return hit;
   const ext = path.extname(file).toLowerCase();
+  if(ext===".wav"){
+    const info=pcmInfo(file);
+    if(info)return info;
+  }
   if (FONT_EXT.has(ext)) return { file, kind: "font", duration_ms: 0, has_audio: false };
   if (ext === ".svg") return { file, kind: "image", duration_ms: 0, has_audio: false };
   const r = await run("ffprobe", ["-v", "error", "-show_streams", "-show_format", "-of", "json", file], { allowFail: true });
