@@ -1,6 +1,7 @@
 import {createHash,randomUUID} from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import {setImmediate as yieldIO} from "node:timers/promises";
 import { type Project, type VideoItem } from "../schema.js";
 import {assetPath,cueDir,ensureDir} from "../store.js";
 import {totalDuration} from "../math.js";
@@ -80,7 +81,7 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
   if(cold){
     await r.files.start();
     reserve?.();
-    await new Promise<void>(resolve=>setImmediate(resolve));
+    await yieldIO();
   }
   const graph=compileGraph(root,p,hash,start,end,alpha);
   const sources=new Map(graph.sources),assets=new Map<string,string>(),effects=new Set<string>();
@@ -138,8 +139,6 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
     const base=await baseMedia(r,root,p,full?file=>sampleClock(file,{dir:indexDir,digest:hash.of(file)}):undefined);
     const {MatteQueue}=await import("./matte.js");
     for(const segment of build){
-      // Let Chromium startup and the audio decoder advance between GOPs.
-      await new Promise<void>(resolve=>setImmediate(resolve));
       const files=new Map<string,string>(),clips=new Map<string,string>(),programs=new Set<string>();
       const url=(file:string)=>{
         const key=hash.of(file);
@@ -154,6 +153,9 @@ export async function planSegments(r:Renderer,root:string,p:Project,hash:Fingerp
       const sc={project:p,direct:true,media:{...base,url,videoFrame,matteFrame:queue.request},alpha};
       const commands:ReturnType<typeof compileCommand>[]=[];
       for(let i=segment.start-segment.pre;i<segment.start+segment.count;i++){
+        // Serve navigation and decoder requests during compilation. One
+        // dense GOP can otherwise stall the local server for a full second.
+        await yieldIO();
         const scene=sceneAtGlobal(sc,i*1000/p.stage.fps);
         if(scene.splice)programs.add("splice");
         for(const shot of scene.shots){

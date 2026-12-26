@@ -1,10 +1,10 @@
-// cue v0.2 — tiny column-major 4×4 matrix kit mirroring CSS transform composition (used to project layer
-// corners for motion-blur homographies and screen bounds, and to keep scene math identical to the DOM).
-export type M4 = Float64Array;
+// Column-major doubles for local projection and shutter derivatives.
+// Short-lived matrices never need a separately allocated ArrayBuffer.
+export type M4 = number[];
 
-export function ident(): M4 { const m = new Float64Array(16); m[0] = m[5] = m[10] = m[15] = 1; return m; }
+export function ident(): M4 { return [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]; }
 export function mul(a: M4, b: M4): M4 {
-  const o = new Float64Array(16);
+  const o = new Array<number>(16);
   for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
     let s = 0;
     for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
@@ -12,7 +12,7 @@ export function mul(a: M4, b: M4): M4 {
   }
   return o;
 }
-export function chain(...ms: M4[]): M4 { return ms.reduce((a, b) => mul(a, b), ident()); }
+export function chain(...ms: M4[]): M4 { return ms.length?ms.reduce(mul):ident(); }
 export function translate(x: number, y: number, z = 0): M4 { const m = ident(); m[12] = x; m[13] = y; m[14] = z; return m; }
 export function scale(x: number, y: number, z = 1): M4 { const m = ident(); m[0] = x; m[5] = y; m[10] = z; return m; }
 const rad = (d: number) => (d * Math.PI) / 180;

@@ -1,8 +1,5 @@
-// cue v0.2 — the pure scene builder: project + time → FrameScene (keyed DOM nodes grouped into GPU plates, per-plate
-// and per-shot effect stacks, camera, backgrounds, transitions). Every number on screen comes from math.ts lanes here;
-// the page runtime only patches the DOM and runs the WebGL2 compositor.
-import path from "node:path";
-import fs from "node:fs";
+// Evaluate one exposure in the project world. The compiler lowers these
+// projected plates to GPU commands before the tape reaches Chromium.
 import { createRequire } from "node:module";
 import { TypeDesign } from "../typography.js";
 import { evaluateProject } from "../tokens.js";
@@ -89,17 +86,17 @@ function hash(n: number): number { const s = Math.sin(n * 127.1 + 311.7) * 43758
 
 // ───────────────────────────── fonts ─────────────────────────────
 
-const require_ = createRequire(import.meta.url);
-function fontsourceFile(pkg: string, file: string): string | null {
-  try { const p = path.join(path.dirname(require_.resolve(`${pkg}/package.json`)), "files", file); return fs.existsSync(p) ? p : null; } catch { return null; }
-}
-/** Bundled OFL families. */
-const BUNDLED: Record<string, { normal: [string, string]; italic?: [string, string] }> = {
-  anton: { normal: ["@fontsource/anton", "anton-latin-400-normal.woff2"] },
-  inter: { normal: ["@fontsource-variable/inter", "inter-latin-opsz-normal.woff2"], italic: ["@fontsource-variable/inter", "inter-latin-opsz-italic.woff2"] },
-  fraunces: { normal: ["@fontsource-variable/fraunces", "fraunces-latin-full-normal.woff2"], italic: ["@fontsource-variable/fraunces", "fraunces-latin-full-italic.woff2"] },
-  "space grotesk": { normal: ["@fontsource-variable/space-grotesk", "space-grotesk-latin-wght-normal.woff2"] },
-  "jetbrains mono": { normal: ["@fontsource-variable/jetbrains-mono", "jetbrains-mono-latin-wght-normal.woff2"], italic: ["@fontsource-variable/jetbrains-mono", "jetbrains-mono-latin-wght-italic.woff2"] },
+// These are installed dependencies. Resolve each face once, never on the exposure clock.
+const font = createRequire(import.meta.url).resolve;
+const BUNDLED: Record<string, { normal: string; italic?: string }> = {
+  anton: {normal:font("@fontsource/anton/files/anton-latin-400-normal.woff2")},
+  inter: {normal:font("@fontsource-variable/inter/files/inter-latin-opsz-normal.woff2"),
+    italic:font("@fontsource-variable/inter/files/inter-latin-opsz-italic.woff2")},
+  fraunces: {normal:font("@fontsource-variable/fraunces/files/fraunces-latin-full-normal.woff2"),
+    italic:font("@fontsource-variable/fraunces/files/fraunces-latin-full-italic.woff2")},
+  "space grotesk": {normal:font("@fontsource-variable/space-grotesk/files/space-grotesk-latin-wght-normal.woff2")},
+  "jetbrains mono": {normal:font("@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2"),
+    italic:font("@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-italic.woff2")},
 };
 export const BUNDLED_FONTS = ["Inter", "Fraunces", "Space Grotesk", "JetBrains Mono", "Anton"];
 /** @font-face rules registering the bundled families under their plain names (for helper pages: code_to_layers). */
@@ -107,8 +104,7 @@ export function bundledFontFaceCss(url: (file: string) => string): string {
   const out: string[] = [];
   for (const name of BUNDLED_FONTS) {
     const b = BUNDLED[name.toLowerCase()];
-    for (const [style, f] of [["normal", b.normal], ["italic", b.italic]] as const) {
-      const file = f ? fontsourceFile(...f) : null;
+    for (const [style, file] of Object.entries(b)) {
       if (file) out.push(`@font-face{font-family:"${name}";src:url("${url(file)}") format("woff2");font-weight:100 900;font-style:${style};font-display:block}`);
     }
   }
@@ -133,10 +129,8 @@ class Fonts {
     if (b) {
       const fid = `cue-${first.toLowerCase().replace(/\s+/g, "-")}`;
       if (!this.list.has(fid)) {
-        const n = fontsourceFile(...b.normal);
-        if (n) this.list.set(fid, { family: fid, url: this.media.url(n), weight: "100 900", style: "normal" });
-        const it = b.italic ? fontsourceFile(...b.italic) : null;
-        if (it) this.list.set(`${fid}|i`, { family: fid, url: this.media.url(it), weight: "100 900", style: "italic" });
+        this.list.set(fid, { family: fid, url: this.media.url(b.normal), weight: "100 900", style: "normal" });
+        if (b.italic) this.list.set(`${fid}|i`, { family: fid, url: this.media.url(b.italic), weight: "100 900", style: "italic" });
       }
       return `"${fid}", sans-serif`;
     }
@@ -298,7 +292,7 @@ class ShotBuilder {
     const pose=this.clock.pose(it,lt,T,cam,this.ectx);
     const size=it.type==="text"?it.size:Math.min(pose.w??200,pose.h??200);
     const kin=this.itemKin(it,lt,size,it.type==="text");
-    const lm=this.localMatrix(pose,pose.w??0,pose.h??0,kin);
+    const lm=M.localMatrix(pose,pose.w??0,pose.h??0,kin);
     if(it.pinned||it.layer_depth_z===0)return lm;
     return M.mul(withCam?viewMatrix(cam,this.W,this.H):this.camM,lm);
   }
@@ -362,11 +356,6 @@ class ShotBuilder {
     return st;
   }
 
-  /** Item local → parent matrix (CSS order) for projection. */
-  localMatrix(pose: Pose, w: number, h: number, kin: KinState): M.M4 {
-    return M.localMatrix(pose,w,h,kin);
-  }
-
   resolve(it: Item, t: number, parentM: M.M4, parentZ: number, keyPrefix: string, depth: number): RT | null {
     if (it.hidden) return null;
     // Edits store integer milliseconds. A 2-frame edge at 30 fps is saved
@@ -389,7 +378,7 @@ class ShotBuilder {
     const key = keyPrefix + it.id;
     const w = pose.w ?? 0, h = pose.h ?? 0;
     // constraints (non-layout parents animate w/h) are applied by the parent before calling resolve via __cw/__ch
-    const lm = this.localMatrix(pose, w, h, kin);
+    const lm = M.localMatrix(pose, w, h, kin);
     const m = M.mul(parentM, lm);
     const z = parentZ + pose.z;
     if ((it.moves ?? []).some((mv) => ["x", "y", "scale", "scale_x", "scale_y", "rotation_deg", "position", "z"].includes(mv.prop) && t >= mv.start_ms && t < mv.end_ms) || kin.tx || kin.ty || kin.s !== 1) this.moving.add(it.id);
@@ -403,7 +392,7 @@ class ShotBuilder {
       const projection=this.fixedPlate?m:M.mul(this.camM,m);
       outer.projection=[projection[0],projection[1],projection[3],projection[4],projection[5],projection[7],projection[12],projection[13],projection[15]];
       if(it.type==="text"&&it.design&&pose.h===undefined&&pose.pivot_y){
-        const unit=M.mul(parentM,this.localMatrix(pose,w,1,kin));
+        const unit=M.mul(parentM,M.localMatrix(pose,w,1,kin));
         const atOne=this.fixedPlate?unit:M.mul(this.camM,unit);
         outer.pivotHeight=[12,13,15].map(i=>atOne[i]-projection[i]);
       }

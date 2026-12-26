@@ -15,7 +15,6 @@ class Decoder {
   private buffer=new Map<number,Picture>();
   private wait?:()=>void;
   private seen=new Set<number>();
-  private needed=new Set<number>();
   private next=0;
   private flushed=false;
   private reader?:ReadableStreamDefaultReader<Uint8Array>;
@@ -33,22 +32,26 @@ class Decoder {
   private detachedSamples=new Set<number>();
   private detached?:OffscreenCanvas;
   private present=0;
+  readonly firstUse=Infinity;
+  private readonly lastUse=-Infinity;
   mode="raw";
   constructor(private job:DecodeJob){
+    const starts=new Map<number,number>();
     for(const use of job.uses){
-      this.needed.add(use.index);
+      this.firstUse=Math.min(this.firstUse,use.first);
+      this.lastUse=Math.max(this.lastUse,use.last);
+      starts.set(use.index,Math.min(use.first,starts.get(use.index)??Infinity));
       this.demand.set(use.first,Math.max(use.index,this.demand.get(use.first)??0));
       this.releaseAt.set(use.index,Math.max(this.releaseAt.get(use.index)??0,use.last));
     }
-    this.samples=[...this.needed].sort((a,b)=>a-b);
+    this.samples=[...starts.keys()].sort((a,b)=>a-b);
     // The decision to release a decoder surface must never depend on how
     // quickly the hardware happens to emit callbacks. Identify reverse
     // playback, long freezes and echoes from the sample schedule alone.
     let latest=Infinity;
     for(let i=this.samples.length-1;i>=0;i--){
       const index=this.samples[i];
-      const first=Math.min(...job.uses.filter(u=>u.index===index).map(u=>u.first));
-      latest=Math.min(latest,first);
+      latest=Math.min(latest,starts.get(index)!);
       if(this.releaseAt.get(index)!-latest>8)this.detachedSamples.add(index);
     }
   }
@@ -69,7 +72,7 @@ class Decoder {
         this.hw=new VideoDecoder({
           output:f=>{
             const i=times.get(f.timestamp);
-            if(i===undefined||!this.needed.has(i)||this.closing){f.close();return;}
+            if(i===undefined||!this.releaseAt.has(i)||this.closing){f.close();return;}
             this.retain(i,f);
             this.wake();
           },
@@ -127,10 +130,9 @@ class Decoder {
       const init:VideoFrameBufferInit & {transfer:ArrayBuffer[]}={format,codedWidth:width,codedHeight:height,
         colorSpace:format==="I420"?{primaries:"bt709",matrix:"bt709",transfer:"bt709",fullRange:false}:undefined,
         transfer:[buf.buffer],timestamp:i};
-      if(this.needed.has(i))this.retain(i,new VideoFrame(buf,init));
+      this.retain(i,new VideoFrame(buf,init));
     }
   }
-  get firstUse(){return Math.min(...this.job.uses.map(u=>u.first));}
   get hardwareCandidate(){return !!this.job.config;}
   // Read a bounded window independently of painting and video encoder waits.
   // One reader per lane also handles ping-pong and delayed-echo requests.
@@ -206,7 +208,6 @@ class Decoder {
     }
     else if(!this.hw&&i>=this.firstUse&&this.buffer.size<=2)this.prefetch();
   }
-  private get lastUse(){return Math.max(...this.releaseAt.values());}
   close(){
     this.closing=true;
     this.controller.abort();

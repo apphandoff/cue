@@ -507,12 +507,14 @@ w.__cueEncStart = async (c: EncoderSettings) => {
   return true;
 };
 w.__cuePrepare=async({width,height,outputWidth,outputHeight,effects,encoder}:{width:number;height:number;outputWidth:number;outputHeight:number;effects:string[];encoder?:EncoderSettings})=>{
-  const support=encoder&&encoderConfig(encoder);
+  // Driver discovery may take seconds. Only encStart needs its result.
+  // Let the full effect list start linking while discovery is in flight.
+  if(encoder)encoderConfig(encoder).catch(()=>{}); // encStart awaits the same promise
   if(!comp||comp.W!==width||comp.H!==height){document.body.innerHTML="";plates.clear();init(width,height);}
   if(canvas.width!==outputWidth||canvas.height!==outputHeight){
     canvas.width=outputWidth;canvas.height=outputHeight;
   }
-  await Promise.all([support,comp!.prepare(effects)]);
+  await comp!.prepare(effects);
   const gl=comp!.gl,info=gl.getExtension("WEBGL_debug_renderer_info");
   return String(gl.getParameter(info?.UNMASKED_RENDERER_WEBGL??gl.RENDERER));
 };
