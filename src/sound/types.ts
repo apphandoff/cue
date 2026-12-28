@@ -76,6 +76,8 @@ export interface PrepareAudioRequest extends AudioSource {
   transcript?: string;
   /** Local inference by default. Only set groq after explicit upstream authorization. */
   provider?: "local" | "groq";
+  /** Per-request permission to submit previously unobserved speech windows. */
+  allowRemote?: boolean;
   timed?: TimedToken[];
   cacheDir?: string;
   signal?: AbortSignal;

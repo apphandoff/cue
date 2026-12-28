@@ -5,13 +5,10 @@ import { fileURLToPath } from "node:url";
 import { AudioSession, asBytes, checkRange, child, fileHash, fingerprint, validateSource } from "./io.js";
 import { HZ, SoundError, type AudioEvidence, type AudioToken, type PrepareAudioRequest, type TimedToken, type Window } from "./types.js";
 
-const worker = fileURLToPath(new URL("./evidence.py", import.meta.url));
+import { remoteSpeech } from "./remote.js";
+import { normalizeWord } from "./words.js";
 
-export function normalizeWord(word: string) {
-  return word.normalize("NFKC").toLocaleLowerCase("und")
-    .replace(/[’‘ʼ]/gu, "'").replace(/(^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$)/gu, "")
-    .replace(/\s+/gu, " ");
-}
+const worker = fileURLToPath(new URL("./evidence.py", import.meta.url));
 
 /** A timed correction is never spread, reordered or moved to fit the speaker. */
 function checkTokens(tokens: readonly TimedToken[]) {
@@ -95,9 +92,6 @@ export async function prepareAudio(req: PrepareAudioRequest): Promise<AudioEvide
   validateSource(req);
   checkRange(req.start, req.end);
   if (req.timed) checkTokens(req.timed);
-  if (req.provider === "groq" && !req.timed) {
-    throw new SoundError("provider_unavailable", "Remote provider must be authorized and submitted through the backend.");
-  }
   if (req.transcript != null && !req.transcript.trim()) {
     throw new SoundError("token_text", "The supplied transcript is empty.");
   }
@@ -132,18 +126,30 @@ export async function prepareAudio(req: PrepareAudioRequest): Promise<AudioEvide
       await writeFile(pcm, asBytes(block), { flag: at === first ? "wx" : "a" });
     }
     req.onProgress?.(1, 3);
-    await writeFile(spec, JSON.stringify({
-      pcm, out, base: first, channels: req.channels, start: req.start, end: req.end,
-      kind: req.kind, language: req.language, timed: req.timed, transcript: req.transcript,
-    }));
     const python = process.env.CUE_PYTHON || (process.platform === "win32" ? "py" : "python3");
     const args = python === "py" ? ["-3.11", "-B"] : ["-B"];
-    await child(python, [...args, worker, spec], req.signal, {
-      ...process.env, HF_HUB_OFFLINE: "1", HF_HUB_DISABLE_TELEMETRY: "1", OPENBLAS_NUM_THREADS: "1",
-    });
+    const env = {
+      ...process.env, HF_HUB_OFFLINE: "1", HF_HUB_DISABLE_TELEMETRY: "1",
+      OPENBLAS_NUM_THREADS: "1", GROQ_API_KEY: undefined,
+    };
+    const analyze = async (kind: string, remote?: Awaited<ReturnType<typeof remoteSpeech>>) => {
+      req.signal?.throwIfAborted();
+      await writeFile(spec, JSON.stringify({
+        pcm, out, base: first, channels: req.channels, start: req.start, end: req.end,
+        kind, language: req.language, timed: req.timed, transcript: req.transcript, remote,
+      }));
+      await child(python, [...args, worker, spec], req.signal, env);
+      const data = JSON.parse(await readFile(out, "utf8")) as Analysis;
+      if (data.error) throw new SoundError(data.error.code, data.error.message, undefined, data.error.repair);
+      return data;
+    };
+    const upload = req.provider === "groq" && req.kind === "speech" && !req.timed && !req.transcript;
+    let result = await analyze(upload ? "activity" : req.kind);
+    if (upload && result.voice.length) {
+      const remote = await remoteSpeech(req, { pcm, base: first, voice: result.voice, dir: session.dir });
+      result = await analyze("speech", remote);
+    }
     req.onProgress?.(2, 3);
-    const result = JSON.parse(await readFile(out, "utf8")) as Analysis;
-    if (result.error) throw new SoundError(result.error.code, result.error.message, undefined, result.error.repair);
     const evidence = bindEvidence(result, req, key);
     if (path) {
       const work = join(session.dir, randomUUID() + ".json");

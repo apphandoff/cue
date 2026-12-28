@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mixAudio, validateAudio, prepareAudio, HZ, type AudioSpan } from "../src/sound/index.js";
+import { reconcileWindows, speechWindows } from "../src/sound/remote.js";
 import { fileHash } from "../src/sound/io.js";
 
 function ffmpeg(...args: string[]) {
@@ -138,3 +139,27 @@ test("invalid maps, sidechains, clipping and cancellation are explicit", () => t
     onProgress: () => control.abort() }), { name: "AbortError" });
   assert.equal(await readFile(out, "utf8"), "last good");
 }));
+
+
+test("permitted speech windows prefer silence, preserve repeats and reject uncertain joins", () => {
+  const windows = speechWindows([[0, 160000], [180000, 340000]], 0, 340000, 4 * HZ);
+  assert.deepEqual(windows, [
+    { send: [0, 184000], own: [0, 170000] },
+    { send: [156000, 340000], own: [170000, 340000] },
+  ]);
+  const word = (original: string, startSample: number) => ({ original, startSample, endSample: startSample + 7200 });
+  const a = word("head", 156000), b = word("head", 173000);
+  const aligned = reconcileWindows([
+    { ...windows[0], words: [a, b] },
+    { ...windows[1], words: [word("head", 156120), word("head", 173120)] },
+  ]);
+  assert.deepEqual(aligned.tokens.map(t => t.startSample), [156000, 173120]);
+  assert.deepEqual(aligned.unresolved, []);
+  const uncertain = reconcileWindows([
+    { ...windows[0], words: [word("form", 166000)] },
+    { ...windows[1], words: [word("from", 166000)] },
+  ]);
+  assert.equal(uncertain.tokens.length, 0);
+  assert.deepEqual(uncertain.unresolved, ["form", "from"]);
+  assert.deepEqual(speechWindows([], 30000, 90000), []);
+});

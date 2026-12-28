@@ -271,8 +271,14 @@ def requested_words(r, audio, offset, voices):
         return tokens, unresolved, "wav2vec2-ctc", {
             **model_info(CTC), "scoreKind":"CTC geometric mean", "review":review, "offset":offset,
         }
-    raw, info = local_whisper(audio, language, offset)
-    valid, unresolved = [], []
+    remote = r.get("remote")
+    if remote is not None:
+        raw, info = remote["tokens"], remote["metadata"]
+        provider, unresolved = "groq-whisper-large-v3", remote["unresolved"]
+    else:
+        raw, info = local_whisper(audio, language, offset)
+        provider, unresolved = "faster-whisper-small", []
+    valid = []
     for word in raw:
         if word["endSample"] <= word["startSample"]:
             unresolved.append(word["original"])
@@ -288,7 +294,7 @@ def requested_words(r, audio, offset, voices):
     # and keep both sets of observations. A weak CTC path does not disprove a
     # supported provider span. It may never repair a contradicted one.
     aligned = {}
-    if info["language"] == "en":
+    if info.get("language") == "en":
         words, _, review = ctc_align([t["original"] for t in valid], audio, offset)
         aligned = {t["wordIndex"]:t for t in words}
         info["ctc"] = {**model_info(CTC), "review":review,
@@ -325,7 +331,7 @@ def requested_words(r, audio, offset, voices):
                     continue
                 word["startSample"] = prev["endSample"]
         resolved.append(word)
-    return resolved, unresolved, "faster-whisper-small", info
+    return resolved, unresolved, provider, info
 
 
 def execute(r):
