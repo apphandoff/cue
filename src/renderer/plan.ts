@@ -1,0 +1,39 @@
+import type {RGBA} from "../color.js";
+import type {Rat} from "../clock.js";
+import type {M4} from "./mat.js";
+import type {Color,Pair,SampleRef} from "../media/index.js";
+
+/** The GPU sees numeric draws and texture/mesh handles. All units have already been resolved. */
+export type Paint = {top:RGBA;bottom:RGBA;uv?:[number,number,number,number];image?:string;screen?:boolean};
+export type Filter =
+  | {op:"mask";source:Layer;invert:boolean}
+  | {op:"blur";sigma:number}
+  | {op:"glow";strength:number;sigma:number}
+  | {op:"shadow";offset:Pair;sigma:number;color:RGBA}
+  | {op:"grade";exposure:number;contrast:number;saturation:number}
+  | {op:"grain";rms:number;seed:number};
+export interface Draw {
+  op:"draw";id:string;part?:string;matrix:M4;mesh:string;bounds:[number,number,number,number];
+  paint:Paint; opacity:number; depth?:boolean; plate?:Scene;
+}
+export interface Stack {op:"stack";id:string;layers:Layer[];opacity:number;filters:Filter[];spatial?:boolean}
+export interface Transition {
+  op:"transition";id:string;a:Layer;b:Layer;mask?:Layer;expand:number;tint:RGBA;mix:number;progress:number;
+}
+export type Layer=Draw|Stack|Transition;
+export interface Scene { size:Pair;layers:Layer[] }
+export interface Exposure extends Scene {time:Rat;weight:number}
+export interface FramePlan {
+  index:number; design:Pair; size:Pair; background:RGBA; samples:SampleRef[]; exposures:Exposure[];
+}
+export interface Mesh {positions:Float32Array;normals:Float32Array}
+export interface PlaneInfo {
+  key:string;size:Pair;rotation:number;format:"yuv"|"rgba";depth:number;
+  subsample?:Pair;color?:Color;
+}
+export type GpuCommand=
+  | {op:"source";plane:PlaneInfo}
+  | {op:"mesh";key:string;vertices:number}
+  | {op:"frame";plan:FramePlan;transfer:"srgb"|"bt709"}
+  | {op:"release";sources:string[];meshes:string[]};
+export interface DeviceInfo {renderer:string;samples:number;maxTexture:number;precision:number}

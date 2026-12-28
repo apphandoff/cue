@@ -1,0 +1,325 @@
+import type {Pair} from "../media/index.js";
+import type {DeviceInfo,Draw,FramePlan,GpuCommand,Layer,PlaneInfo,Scene,Stack} from "./plan.js";
+import {full,ink,meshVertex,post,unpack} from "./shaders.js";
+
+type GL=WebGL2RenderingContext;
+interface Target {
+  fb:WebGLFramebuffer; texture?:WebGLTexture; rb?:WebGLRenderbuffer; size:Pair; mode:"float"|"ms"|"out"; bytes:number;
+}
+interface MeshBuffer {vao:WebGLVertexArrayObject;buffer:WebGLBuffer;vertices:number}
+interface Program {handle:WebGLProgram;locations:Map<string,WebGLUniformLocation>}
+const identity=[1,0,0,0,1,0,0,0,1];
+const white=[1,1,1,1];
+const transparent=[0,0,0,0];
+const requireValue=<T>(x:T|null,label:string):T=>{if(x==null)throw Error("Unable to allocate "+label);return x};
+
+/** The offscreen GPU owns no project. Every retained resource has a content handle or a pool owner. */
+class Device {
+  private readonly gl:GL;
+  private readonly programs=new Map<string,Program>();
+  private readonly images=new Map<string,Target>();
+  private readonly meshes=new Map<string,MeshBuffer>();
+  private readonly pool:Target[]=[];
+  private readonly dummy:WebGLTexture;
+  private poolBytes=0;
+  private index=0;
+  private current!:Program;
+  readonly info:DeviceInfo;
+  constructor(){
+    const gl=this.gl=requireValue(new OffscreenCanvas(1,1).getContext("webgl2",{
+      preserveDrawingBuffer:false,antialias:false,alpha:true,depth:false,powerPreference:"high-performance"
+    }),"WebGL2");
+    if(!gl.getExtension("EXT_color_buffer_float"))throw Error("EXT_color_buffer_float is required");
+    const ext=gl.getExtension("WEBGL_debug_renderer_info");
+    const precision=gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER,gl.HIGH_FLOAT)?.precision??0;
+    if(precision<23)throw Error("Insufficient fragment precision");
+    const counts=Array.from(gl.getInternalformatParameter(gl.RENDERBUFFER,gl.RGBA16F,gl.SAMPLES) as Int32Array);
+    const samples=counts.find(n=>n<=4&&n>1);
+    if(!samples)throw Error("No multisampled RGBA16F support");
+    this.info={renderer:String(gl.getParameter(ext?.UNMASKED_RENDERER_WEBGL??gl.RENDERER)),
+      precision,maxTexture:gl.getParameter(gl.MAX_TEXTURE_SIZE),samples};
+    gl.disable(gl.DITHER);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);gl.pixelStorei(gl.PACK_ALIGNMENT,1);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.NONE);
+    this.dummy=this.texture([1,1],gl.RGBA8);
+    this.release(this.target([8,8],"ms"));this.release(this.target([8,8]));
+    this.check("initialization");
+  }
+  private check(label:string){
+    const g=this.gl,error=g.getError();
+    if(g.isContextLost())throw Error("WebGL context lost during "+label);
+    if(error!==g.NO_ERROR)throw Error("GPU error 0x"+error.toString(16)+" during "+label);
+  }
+  private use(key:string,vs:string,fs:string){
+    const g=this.gl;let p=this.programs.get(key);
+    if(!p){
+      const shader=(kind:number,source:string)=>{
+        const sh=requireValue(g.createShader(kind),"shader");
+        g.shaderSource(sh,source);g.compileShader(sh);
+        if(!g.getShaderParameter(sh,g.COMPILE_STATUS))throw Error(key+" "+g.getShaderInfoLog(sh));
+        return sh;
+      };
+      const handle=requireValue(g.createProgram(),"program");
+      for(const sh of [shader(g.VERTEX_SHADER,vs),shader(g.FRAGMENT_SHADER,fs)]){g.attachShader(handle,sh);g.deleteShader(sh)}
+      g.linkProgram(handle);
+      if(!g.getProgramParameter(handle,g.LINK_STATUS))throw Error(key+" "+g.getProgramInfoLog(handle));
+      p={handle,locations:new Map()};
+      this.programs.set(key,p);
+    }
+    this.current=p;g.useProgram(p.handle);
+  }
+  private u(name:string){
+    const p=this.current;
+    if(!p.locations.has(name)){
+      const loc=this.gl.getUniformLocation(p.handle,name);
+      if(loc)p.locations.set(name,loc);
+    }
+    return p.locations.get(name)??null;
+  }
+  private bind(name:string,unit:number,tex?:WebGLTexture){
+    const g=this.gl;g.activeTexture(g.TEXTURE0+unit);g.bindTexture(g.TEXTURE_2D,tex??this.dummy);g.uniform1i(this.u(name),unit);
+  }
+  private texture([w,h]:Pair,format:number,levels=1){
+    const g=this.gl,tex=requireValue(g.createTexture(),"texture");
+    g.bindTexture(g.TEXTURE_2D,tex);
+    g.texStorage2D(g.TEXTURE_2D,levels,format,w,h);
+    g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE);
+    g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE);
+    const filter=format===g.R16UI||format===g.RGBA16UI?g.NEAREST:g.LINEAR;
+    g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,levels>1?g.LINEAR_MIPMAP_LINEAR:filter);
+    g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MAG_FILTER,filter);
+    return tex;
+  }
+  private target(size:Pair,mode:Target["mode"]="float"):Target{
+    const g=this.gl,[w,h]=size;
+    if(w<1||h<1||Math.max(w,h)>this.info.maxTexture)throw Error("Unsupported target size "+size);
+    const i=this.pool.findIndex(t=>t.mode===mode&&t.size[0]===w&&t.size[1]===h);
+    if(i>=0){const t=this.pool.splice(i,1)[0];this.poolBytes-=t.bytes;return t}
+    const fb=requireValue(g.createFramebuffer(),"framebuffer"),samples=mode==="ms"?this.info.samples:1;
+    const target:Target={size,mode,fb,bytes:w*h*(mode==="out"?4:8)*samples};
+    g.bindFramebuffer(g.FRAMEBUFFER,fb);
+    if(mode==="ms"){
+      const rb=target.rb=requireValue(g.createRenderbuffer(),"multisample buffer");
+      g.bindRenderbuffer(g.RENDERBUFFER,rb);
+      g.renderbufferStorageMultisample(g.RENDERBUFFER,samples,g.RGBA16F,w,h);
+      g.framebufferRenderbuffer(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0,g.RENDERBUFFER,rb);
+    }else{
+      target.texture=this.texture(size,mode==="out"?g.RGBA8:g.RGBA16F);
+      g.framebufferTexture2D(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0,g.TEXTURE_2D,target.texture,0);
+    }
+    if(g.checkFramebufferStatus(g.FRAMEBUFFER)!==g.FRAMEBUFFER_COMPLETE)throw Error("Incomplete "+mode+" framebuffer");
+    return target;
+  }
+  private release(t:Target){
+    this.pool.push(t);this.poolBytes+=t.bytes;
+    const g=this.gl;
+    while(this.poolBytes>256*1024*1024){
+      const p=this.pool.shift()!;
+      this.poolBytes-=p.bytes;
+      g.deleteFramebuffer(p.fb);if(p.rb)g.deleteRenderbuffer(p.rb);if(p.texture)g.deleteTexture(p.texture);
+    }
+  }
+  private begin(t:Target,clear?:number[],blend:"over"|"sum"|"off"="off"){
+    const g=this.gl;
+    g.bindFramebuffer(g.FRAMEBUFFER,t.fb);
+    g.viewport(0,0,...t.size);
+    if(clear){g.clearColor(clear[0],clear[1],clear[2],clear[3]);g.clear(g.COLOR_BUFFER_BIT)}
+    if(blend==="off")g.disable(g.BLEND);
+    else {g.enable(g.BLEND);g.blendFunc(g.ONE,blend==="sum"?g.ONE:g.ONE_MINUS_SRC_ALPHA)}
+  }
+  private resolve(ms:Target){
+    if(ms.mode!=="ms")return ms;
+    const g=this.gl,t=this.target(ms.size);
+    g.bindFramebuffer(g.READ_FRAMEBUFFER,ms.fb);g.bindFramebuffer(g.DRAW_FRAMEBUFFER,t.fb);
+    g.blitFramebuffer(0,0,...ms.size,0,0,...ms.size,g.COLOR_BUFFER_BIT,g.NEAREST);
+    this.release(ms);return t;
+  }
+  private screen(){
+    this.gl.bindVertexArray(null);
+    this.gl.drawArrays(this.gl.TRIANGLES,0,3);
+  }
+  private upload(plane:PlaneInfo,raw:ArrayBuffer){
+    const g=this.gl,rgba=plane.format==="rgba",high=plane.depth>8;
+    const [w,h]=plane.size,[sx,sy]=plane.subsample??[1,1];
+    const turn=((-plane.rotation/90)%4+4)%4;
+    const size:Pair=turn%2?[h,w]:[w,h];
+    const out=this.target(size);
+    this.begin(out);
+    this.use("unpack/"+high+"/"+rgba,full,unpack(high,rgba));
+    const planes:WebGLTexture[]=[];
+    let offset=0;
+    for(const [i,name] of (rgba?["Y"]:["Y","U","V"]).entries()){
+      g.activeTexture(g.TEXTURE0+i);
+      const x=i?Math.ceil(w/sx):w,y=i?Math.ceil(h/sy):h;
+      const tex=this.texture([x,y],rgba?(high?g.RGBA16UI:g.RGBA8):(high?g.R16UI:g.R8));
+      const n=x*y*(rgba?4:1),data=high?new Uint16Array(raw,offset,n):new Uint8Array(raw,offset,n);
+      g.texSubImage2D(g.TEXTURE_2D,0,0,0,x,y,rgba?(high?g.RGBA_INTEGER:g.RGBA):(high?g.RED_INTEGER:g.RED),high?g.UNSIGNED_SHORT:g.UNSIGNED_BYTE,data);
+      this.bind(name,i,tex);
+      offset+=data.byteLength;planes.push(tex);
+    }
+    if(offset!==raw.byteLength)throw Error("Plane length mismatch");
+    const c=plane.color,d=2**(plane.depth-8);
+    g.uniform1i(this.u("rotation"),turn);
+    g.uniform1i(this.u("transfer"),rgba||c?.transfer==="srgb"||c?.transfer==="iec61966-2-1"?1:c?.transfer==="linear"?0:2);
+    if(c){
+      const [kr,kb]=c.matrix==="bt709"?[.2126,.0722]:c.matrix==="bt2020nc"?[.2627,.0593]:[.299,.114];
+      const kg=1-kr-kb;
+      g.uniformMatrix3fv(this.u("yuv"),false,[1,1,1,0,-2*kb*(1-kb)/kg,2*(1-kb),2*(1-kr),-2*kr*(1-kr)/kg,0]);
+      g.uniformMatrix3fv(this.u("gamut"),false,c.primaries==="bt2020"?
+        [1.660491,-.124550,-.018151,-.587641,1.132900,-.100579,-.072850,-.008349,1.118730]:
+        c.primaries==="smpte170m"?[.9395,.0178,-.0016,.0502,.9658,-.0044,.0103,.0164,1.006]:
+        c.primaries==="bt470bg"?[1.044,0,0,-.044,1,.0118,0,0,.9882]:identity);
+      g.uniform4fv(this.u("range"),c.range==="tv"?[16*d,219*d,128*d,224*d]:[0,256*d-1,128*d,256*d-1]);
+      g.uniform2f(this.u("offset"),c.chroma.endsWith("left")?(sx-1)*.5/w:0,c.chroma.startsWith("top")?(sy-1)*.5/h:0);
+    }
+    this.screen();
+    for(const t of planes)g.deleteTexture(t);
+    this.check("source conversion");
+    this.images.set(plane.key,out);
+  }
+  private uploadMesh(key:string,vertices:number,bytes:ArrayBuffer){
+    const g=this.gl,vao=requireValue(g.createVertexArray(),"mesh"),buffer=requireValue(g.createBuffer(),"vertices");
+    if(bytes.byteLength!==vertices*24||vertices%3)throw Error("Incomplete triangle data");
+    g.bindVertexArray(vao);g.bindBuffer(g.ARRAY_BUFFER,buffer);
+    g.bufferData(g.ARRAY_BUFFER,bytes,g.STATIC_DRAW);
+    for(let i=0;i<2;i++){
+      g.enableVertexAttribArray(i);
+      g.vertexAttribPointer(i,3,g.FLOAT,false,0,vertices*12*i);
+    }
+    this.meshes.set(key,{vao,buffer,vertices});
+  }
+  private draw(dst:Target,design:Pair,d:Draw){
+    const g=this.gl,mesh=this.meshes.get(d.mesh);
+    if(!mesh)throw Error("Mesh not resident for "+d.id);
+    const plate=d.plate&&this.scene(d.plate,d.plate.size,transparent);
+    const tex=plate??(d.paint.image?this.images.get(d.paint.image):undefined);
+    if(!tex&&d.paint.image)throw Error("Sample not resident for "+d.id);
+    this.begin(dst,undefined,"over");
+    this.use("ink",meshVertex,ink);
+    g.uniformMatrix4fv(this.u("matrix"),false,d.matrix);
+    g.uniform4fv(this.u("bounds"),d.bounds);
+    g.uniform2fv(this.u("design"),design);
+    g.uniform2fv(this.u("extent"),dst.size);
+    g.uniform1i(this.u("spatial"),d.depth?1:0);
+    g.uniform4fv(this.u("top"),d.paint.top);
+    g.uniform4fv(this.u("bottom"),d.paint.bottom);
+    g.uniform1f(this.u("opacity"),d.opacity);
+    g.uniform1i(this.u("textured"),tex?1:0);
+    g.uniform1i(this.u("screen"),d.paint.screen?1:0);
+    g.uniform4fv(this.u("crop"),d.paint.uv??[0,0,1,1]);
+    this.bind("src",0,tex?.texture);
+    g.bindVertexArray(mesh.vao);g.drawArrays(g.TRIANGLES,0,mesh.vertices);
+    if(plate)this.release(plate);
+  }
+  private pass(out:Target,op:number,a:Target,args:number[]=transparent,b?:Target,m?:Target,tint=white,blend:"over"|"sum"|"off"="off",seed=0){
+    const g=this.gl;
+    this.begin(out,undefined,blend);this.use("filter",full,post);
+    this.bind("a",0,a.texture);this.bind("b",1,b?.texture);this.bind("m",2,m?.texture);
+    g.uniform1i(this.u("op"),op);
+    g.uniform4fv(this.u("args"),args);
+    g.uniform4fv(this.u("tint"),tint);
+    g.uniform1ui(this.u("seed"),(seed+Math.imul(this.index,0x9e3779b9))>>>0);
+    this.screen();
+  }
+  private blur(a:Target,sigma:number){
+    const [w,h]=a.size;
+    if(sigma<=.001)return a;
+    const mid=this.target(a.size),out=this.target(a.size);
+    this.pass(mid,7,a,[1/w,0,sigma,0]);this.pass(out,7,mid,[0,1/h,sigma,0]);
+    this.release(mid);return out;
+  }
+  private filter(input:Target,s:Stack,design:Pair){
+    let a=input;
+    const size=a.size,k=size[0]/design[0];
+    for(const f of s.filters){
+      let out:Target;
+      if(f.op==="blur")out=this.blur(a,k*f.sigma);
+      else {
+        out=this.target(size);
+        if(f.op==="grade")this.pass(out,3,a,[f.exposure,f.contrast,f.saturation,0]);
+        if(f.op==="grain")this.pass(out,4,a,[f.rms,0,0,0],undefined,undefined,white,"off",f.seed);
+        if(f.op==="mask"){
+          const b=this.scene({layers:[f.source],size:design},size,transparent);
+          this.pass(out,5,a,[+f.invert,0,0,0],b);this.release(b);
+        }
+        if(f.op==="glow"||f.op==="shadow"){
+          const blurred=this.blur(a,k*f.sigma);
+          if(f.op==="glow")this.pass(out,8,a,[f.strength,0,0,0],blurred);
+          else this.pass(out,9,a,[f.offset[0]/design[0],f.offset[1]/design[1],0,0],blurred,undefined,f.color);
+          if(blurred!==a)this.release(blurred);
+        }
+      }
+      if(a!==out)this.release(a);
+      a=out;
+    }
+    return a;
+  }
+  private paint(dst:Target,design:Pair,layer:Layer){
+    if(layer.op==="draw"){this.draw(dst,design,layer);return}
+    const isolate=(layers:Layer[])=>this.scene({size:design,layers},dst.size,transparent);
+    if(layer.op==="stack"){
+      if(layer.spatial)throw Error("Spatial visibility pass required");
+      if(!layer.filters.length&&layer.opacity===1){for(const child of layer.layers)this.paint(dst,design,child);return}
+      const t=this.filter(isolate(layer.layers),layer,design);
+      this.pass(dst,0,t,[layer.opacity,0,0,0],undefined,undefined,white,"over");this.release(t);return;
+    }
+    const a=isolate([layer.a]),b=isolate([layer.b]),m=layer.mask&&isolate([layer.mask]);
+    if(layer.expand!==0)throw Error("Signed distance pass required");
+    this.pass(dst,6,a,[m?-1:1-layer.progress,layer.mix,0,0],b,m,layer.tint,"over");
+    this.release(a);this.release(b);if(m)this.release(m);
+  }
+  private scene(scene:Scene,size:Pair,bg:number[]){
+    const ms=this.target(size,"ms");
+    this.begin(ms,bg);
+    for(const l of scene.layers)this.paint(ms,scene.size,l);
+    return this.resolve(ms);
+  }
+  private frame(plan:FramePlan,transfer:"bt709"|"srgb"){
+    const g=this.gl;
+    this.index=plan.index;
+    const sum=plan.exposures.length>1?this.target(plan.size):undefined;
+    if(sum)this.begin(sum,transparent);
+    let pic:Target|undefined;
+    for(const sample of plan.exposures){
+      const scene=this.scene(sample,plan.size,plan.background);
+      if(sum){this.pass(sum,0,scene,[sample.weight,0,0,0],undefined,undefined,white,"sum");this.release(scene)}
+      else pic=scene;
+    }
+    const out=this.target(plan.size,"out"),input=requireValue(pic??sum??null,"exposure");
+    this.pass(out,transfer==="srgb"?1:2,input);
+    this.release(input);
+    const bytes=new Uint8Array(plan.size[0]*plan.size[1]*4);
+    g.readPixels(0,0,...plan.size,g.RGBA,g.UNSIGNED_BYTE,bytes);
+    this.check("frame "+plan.index);this.release(out);
+    return bytes;
+  }
+  run(msg:GpuCommand,raw?:ArrayBuffer){
+    if(msg.op==="mesh")this.uploadMesh(msg.key,msg.vertices,raw!);
+    if(msg.op==="source")this.upload(msg.plane,raw!);
+    if(msg.op==="frame")return this.frame(msg.plan,msg.transfer);
+    if(msg.op==="release"){
+      for(const key of msg.sources){const t=this.images.get(key);if(t){this.release(t);this.images.delete(key)}}
+      for(const key of msg.meshes){
+        const m=this.meshes.get(key);if(!m)continue;
+        this.gl.deleteVertexArray(m.vao);this.gl.deleteBuffer(m.buffer);this.meshes.delete(key);
+      }
+    }
+    this.check(msg.op);
+  }
+}
+
+// A private connection per captured device. Browser timings never choose a project instant.
+const socket=new WebSocket(location.origin.replace("http","ws")+location.pathname);
+socket.binaryType="arraybuffer";
+let pending:GpuCommand|undefined;
+let device:Device;
+const report=(e:unknown)=>socket.send(JSON.stringify({error:e instanceof Error?e.message:String(e)}));
+socket.onopen=()=>{try{device=new Device();socket.send(JSON.stringify(device.info))}catch(e){report(e)}};
+socket.onmessage=e=>{
+  try{
+    const cmd=pending??JSON.parse(e.data) as GpuCommand;
+    if(!pending&&(cmd.op==="source"||cmd.op==="mesh")){pending=cmd;return}
+    const out=device.run(cmd,pending?e.data:undefined);pending=undefined;
+    if(out)socket.send(out);
+  }catch(e){report(e)}
+};
