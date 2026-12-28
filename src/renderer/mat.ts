@@ -35,3 +35,37 @@ export function mul3(a: number[], b: number[]): number[] {
   return o;
 }
 
+
+export function point4(m:M4,x:number,y:number,z=0,w=1):[number,number,number,number]{
+  return [m[0]*x+m[4]*y+m[8]*z+m[12]*w,m[1]*x+m[5]*y+m[9]*z+m[13]*w,
+    m[2]*x+m[6]*y+m[10]*z+m[14]*w,m[3]*x+m[7]*y+m[11]*z+m[15]*w];
+}
+export function project(m:M4,x:number,y:number,z=0):[number,number]{
+  const [u,v,,w]=point4(m,x,y,z);
+  if(w<=0)throw Error("Projection behind the eye.");
+  return [u/w,v/w];
+}
+export function projective(h:number[]):M4{
+  return [h[0],h[3],0,h[6],h[1],h[4],0,h[7],0,0,1,0,h[2],h[5],0,h[8]];
+}
+export function inverse(m:M4):M4{
+  const rows=Array.from({length:4},(_,r)=>Array.from({length:8},(_,c)=>c<4?m[c*4+r]:Number(c===4+r)));
+  for(let c=0;c<4;c++){
+    let k=c;
+    for(let r=c+1;r<4;r++)if(Math.abs(rows[r][c])>Math.abs(rows[k][c]))k=r;
+    if(Math.abs(rows[k][c])<1e-13)throw Error("singular transform");
+    [rows[k],rows[c]]=[rows[c],rows[k]];
+    const d=rows[c][c];
+    for(let j=0;j<8;j++)rows[c][j]/=d;
+    for(let r=0;r<4;r++)if(r!==c){
+      const m=rows[r][c];
+      for(let j=0;j<8;j++)rows[r][j]-=m*rows[c][j];
+    }
+  }
+  return Array.from({length:16},(_,i)=>rows[i%4][4+Math.floor(i/4)]);
+}
+export function perspective(fx:number,fy:number,cx:number,cy:number):M4{
+  return [fx,0,0,0,0,fy,0,0,cx,cy,1,1,0,0,0,0];
+}
+export const transpose=(a:M4)=>a.map((_,i)=>a[4*(i%4)+Math.floor(i/4)]);
+

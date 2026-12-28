@@ -1,0 +1,239 @@
+import fs from "node:fs";
+import path from "node:path";
+import {fileURLToPath} from "node:url";
+import {createHash} from "node:crypto";
+import sharp from "sharp";
+import {type Project,verifyAssets} from "./project.js";
+import {hash,fileDigest,sha,temporary,writeJSON,readJSON} from "./io.js";
+import {checkAbort,fail,type Diagnostic,type Progress} from "./errors.js";
+import {cmp,frame,sub,tick,contains,intersect,value,type Rat,type Range} from "./clock.js";
+import {requireColor,type Pair,type SampleRef} from "./media/index.js";
+import {Decoder} from "./media/decode.js";
+import {mixAudio,type AudioSpan} from "./sound/index.js";
+import {Gpu} from "./renderer/browser.js";
+import {type Mesh,type FramePlan,type DeviceInfo} from "./renderer/plan.js";
+import {encodeChunk,mux} from "./delivery/index.js";
+import {sessionFor,Picture,type FrameBundle} from "./picture.js";
+import type {Evaluation,Session} from "./evaluation.js";
+import {checkBinaries} from "./media/ffprobe.js";
+import {type Expr} from "./language.js";
+import {dependencies} from "./compile.js";
+
+export interface RenderRequest {
+  kind:"mp4"|"png"|"wav";out:string;at?:string|Rat;range?:[string|Rat,string|Rat];size?:Pair;
+  passes?:string[];cache?:"off"|"use"|"refresh";transfer?:"bt709"|"srgb";
+}
+export interface RenderOptions {signal?:AbortSignal;progress?:Progress}
+const here=path.dirname(fileURLToPath(import.meta.url));
+let versions:Promise<{engine:string;encoder:string}>|undefined;
+function version(){
+  return versions??=(async()=>{
+    const digest=createHash("sha256");
+    const visit=(d:string)=>{
+      for(const name of fs.readdirSync(d).sort()){
+        const file=path.join(d,name);
+        if(fs.statSync(file).isDirectory()){if(!["__pycache__","vision"].includes(name))visit(file)}
+        else if(name.endsWith(".ts"))digest.update(name).update(fs.readFileSync(file));
+      }
+    };
+    visit(here);
+    const bins=await checkBinaries();
+    return {engine:digest.digest("hex"),encoder:bins.ffmpeg};
+  })();
+}
+export function destination(dir:string,p:Project,out:string){
+  const norm=(s:string)=>process.platform==="win32"?s.toLowerCase():s;
+  const file=path.resolve(out);
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  const actual=norm(path.join(fs.realpathSync(path.dirname(file)),path.basename(file)));
+  const root=norm(fs.realpathSync(dir));
+  if(actual===root||actual.startsWith(root+path.sep)&&["blobs","revisions","jobs","cache","vision","head","writer.lock"].includes(path.relative(root,actual).split(path.sep)[0].toLowerCase()))
+    fail("output_alias","An export cannot overwrite project state.",{observed:file});
+  for(const a of [...Object.values(p.assets),...Object.values(p.fonts)])
+    if(actual===norm(a.path)||fs.existsSync(a.path)&&actual===norm(fs.realpathSync(a.path)))
+      fail("output_alias","An export cannot replace a registered source.",{observed:file});
+  return file;
+}
+function renderRange(e:Evaluation,request:RenderRequest):Range{
+  const range=request.range?.map(x=>e.requestTime(x)) as Range|undefined??e.format.range;
+  if(range.length!==2||cmp(range[0],range[1])>=0||cmp(range[0],e.format.range[0])<0||cmp(range[1],e.format.range[1])>0)
+    fail("render_range","Choose a nonempty interval inside the project.",{observed:range,required:e.format.range});
+  const start=tick(range[0],e.format.fps);
+  if(request.kind==="mp4"&&cmp(frame(start,e.format.fps),range[0]))
+    fail("frame_alignment","An MP4 must start on a project frame.",{observed:range[0],required:[frame(start-1,e.format.fps),frame(start,e.format.fps)]});
+  return range;
+}
+function soundKey(session:Session,spans:AudioSpan[],range:Range){
+  const p=session.p,ids=new Set<string>();
+  const visit=(id:string)=>{
+    if(ids.has(id)||!p.nodes[id])return;
+    ids.add(id);
+    for(const link of dependencies(p.nodes[id]))visit(link);
+  };
+  for(const span of spans)for(const field of ["gain","pan","reduction"]){
+    if(typeof span[field as "gain"]==="function")for(const w of session.writers.get(JSON.stringify([span.id,null,field]))??[])visit(w.channel.id);
+  }
+  return {range,spans:spans.map(({path,...s})=>s),controls:[...ids].sort().map(id=>[id,p.nodes[id].p,p.anchors[id]]),fps:p.format.fps};
+}
+function validCache(file:string,key:string){
+  const meta=file+".json";
+  if(!fs.existsSync(meta)||!fs.existsSync(file))return;
+  try{
+    const data=readJSON<{digest:string;key:string;command?:string[];peak?:number;clipped?:number}>(meta);
+    return data.key===key?data:undefined;
+  }catch(e){if(e instanceof SyntaxError)return;throw e}
+}
+async function pcm(env:Session,range:Range,request:RenderRequest,options:RenderOptions,version:unknown){
+  const {signal,progress}=options;
+  const spans=env.base().spans();
+  const [start,end]=range.map(t=>tick(t));
+  if(!spans.some(x=>x.outStart<end&&x.outEnd>start)){
+    if(request.kind==="wav")fail("stream_missing","No audio occurrence contributes to this range.",{project:range,repair:"Enable production audio or add a sound occurrence."},3);
+    return;
+  }
+  const cacheDir=path.join(env.dir,"cache","sound");
+  const key=hash([version,soundKey(env,spans,range)]);
+  const file=path.join(cacheDir,key+".wav");
+  const stored=validCache(file,key);
+  if(stored&&(!request.cache||request.cache==="use")&&stored.digest===await fileDigest(file,signal)){
+    progress?.("audio_cached",end-start,end-start,"samples");
+    return {...stored,path:file,samples:end-start,cached:true};
+  }
+  const mixed=await mixAudio(spans,{start,end,out:file,cacheDir:request.cache==="off"?undefined:cacheDir,signal,
+    onProgress:(done,total)=>progress?.("audio",done,total,"samples")});
+  writeJSON(file+".json",{...mixed,key});
+  return {...mixed,key,cached:false};
+}
+class Executor {
+  private gpu?:Gpu;
+  private decoder:Decoder;
+  private meshes=new Set<string>();
+  private sources=new Set<string>();
+  info?:DeviceInfo;
+  constructor(private env:Session,private opt:RenderOptions){
+    this.decoder=new Decoder(env.dir,env.p.assets,opt.signal);
+  }
+  async *frames(batch:FrameBundle[],transfer:"bt709"|"srgb",through:Map<string,number>,progress:(i:number)=>void){
+    const g=this.gpu??=await Gpu.open(this.opt.signal);
+    this.info=g.info;
+    const retire=new Map<string,number>(),lastMesh=new Map<string,number>();
+    for(const [i,b] of batch.entries()){
+      for(const ref of b.plan.samples)retire.set(ref.key,i);
+      for(const k of b.meshes.keys())lastMesh.set(k,i);
+    }
+    for(const [i,{plan,meshes}] of batch.entries()){
+      checkAbort(this.opt.signal);
+      for(const ref of plan.samples)if(!this.sources.has(ref.key)){
+        const a=this.env.p.assets[ref.asset];
+        if(a.video)requireColor(a.video,a.id);
+        const source=await this.decoder.get(ref,through.get(ref.asset)??ref.displayID);
+        g.source(source);this.sources.add(ref.key);
+      }
+      for(const [key,m] of meshes)if(!this.meshes.has(key)){g.mesh(key,m);this.meshes.add(key)}
+      const rgba=await g.draw(plan,transfer);
+      const released=[...this.sources].filter(k=>retire.get(k)===i);
+      const releasedMeshes=[...this.meshes].filter(k=>lastMesh.get(k)===i);
+      g.release(released,releasedMeshes);
+      released.forEach(k=>this.sources.delete(k));releasedMeshes.forEach(k=>this.meshes.delete(k));
+      progress(i);yield rgba;
+    }
+  }
+  async close(){await Promise.all([this.gpu?.close(),this.decoder.close()])}
+}
+function evalThrough(batch:FrameBundle[]){
+  const max=new Map<string,number>();
+  for(const {plan} of batch)for(const ref of plan.samples)max.set(ref.asset,Math.max(ref.displayID,max.get(ref.asset)??0));
+  return max;
+}
+function provenance(p:Project,refs:SampleRef[]){
+  const ids=new Set(refs.map(r=>r.asset));
+  return [...ids].map(id=>{
+    const a=p.assets[id],v=a.video;
+    return {id,digest:a.digest,stream:v?.index,format:v?.pixFmt,color:v?.color,timeBase:v?.timeBase,rotation:v?.rotation};
+  });
+}
+export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOptions={}){
+  const {signal,progress}=opt;
+  checkAbort(signal);
+  if(!["mp4","png","wav"].includes(req.kind)||!req.out)fail("output_required","Choose mp4, png or wav and an output path.");
+  if(req.passes?.length)fail("pass_unsupported","No producer for the requested diagnostic plane.",{observed:req.passes},3);
+  const out=destination(dir,p,req.out);
+  const size=req.size??p.format.size,fps=p.format.fps;
+  if(!Array.isArray(size)||size.length!==2||size.some(k=>!Number.isInteger(k)||k<1||k>16384)||
+     size[0]*p.format.size[1]!==size[1]*p.format.size[0])
+    fail("output_size","Preserve the design aspect ratio with a positive integer size.",{observed:size,required:p.format.size});
+  if(req.kind==="mp4"&&size.some(v=>v%2))fail("output_size","H.264 4:2:0 requires even dimensions.",{observed:size});
+  if(req.kind==="mp4"&&req.transfer&&req.transfer!=="bt709")fail("output_transfer","H.264 delivery uses BT.709.");
+  progress?.("verification",0);
+  await verifyAssets(p,signal);
+  const env=sessionFor(dir,p),e=env.base(),picture=new Picture(env),v=await version();
+  const range=renderRange(e,req);
+  const executor=new Executor(env,opt);
+  const diagnostics:Diagnostic[]=[];
+  try{
+    if(req.kind==="png"){
+      if(req.at==null)fail("instant_required","Specify at for a still.");
+      const at=e.requestTime(req.at);
+      if(!contains(p.format.range,at))fail("render_range","Still outside project range.",{observed:at,required:p.format.range});
+      const bundle=picture.frame(at,size),plan=bundle.plan;
+      const transfer=req.transfer??"srgb";
+      const tmp=temporary(out);
+      try{
+        for await(const bytes of executor.frames([bundle],transfer,evalThrough([bundle]),()=>progress?.("render",1,1,"frames"))){
+          await sharp(bytes,{raw:{width:size[0],height:size[1],channels:4}}).png({compressionLevel:4}).toFile(tmp);
+        }
+        const digest=await fileDigest(tmp,signal);
+        checkAbort(signal);fs.renameSync(tmp,out);
+        return {result:{path:out,digest,at,transfer,size,samples:plan.samples,sources:provenance(p,plan.samples),frame:plan.index,
+          shutter:plan.exposures.map(({time,weight})=>({time,weight})),plan:hash(plan),device:executor.info,versions:v},diagnostics};
+      }finally{fs.rmSync(tmp,{force:true})}
+    }
+    const audio=await pcm(env,range,req,opt,v);
+    if(audio?.clipped)diagnostics.push({severity:"warning",code:"audio_clipping",message:"Float mix exceeds full scale.",observed:{peak:audio.peak,clipped:audio.clipped},repair:"Lower the gain or author the mix with more headroom."});
+    if(req.kind==="wav"){
+      const tmp=temporary(out);
+      try{fs.copyFileSync(audio!.path,tmp);checkAbort(signal);fs.renameSync(tmp,out)}
+      finally{fs.rmSync(tmp,{force:true})}
+      return {result:{...audio,path:out,range,grid:range.map(t=>tick(t)),sampleRate:48000,channels:2},diagnostics};
+    }
+    const start=tick(range[0],fps),end=tick(range[1],fps),frames=end-start;
+    const chunkLength=Math.max(1,Math.round(fps[0]/fps[1]));
+    const chunks:{key:string;digest:string;start:number;end:number;cached:boolean;path:string;command?:string[]}[]=[];
+    const refs=new Map<string,SampleRef>();
+    const counts=new Set<number>();
+    const directory=path.join(dir,"cache","picture");
+    for(let lo=start;lo<end;){
+      checkAbort(signal);
+      const hi=Math.min(end,(Math.floor(lo/chunkLength)+1)*chunkLength);
+      const batch:FrameBundle[]=[];
+      for(let i=lo;i<hi;i++){
+        const bundle=picture.frame(frame(i,fps),size);
+        for(const s of bundle.plan.samples)refs.set(s.key,s);
+        counts.add(bundle.plan.exposures.length);batch.push(bundle);
+      }
+      const key=hash([v,fps,batch.map(b=>b.plan)]),file=path.join(directory,key+".mp4");
+      const hit=validCache(file,key);
+      if(hit&&(!req.cache||req.cache==="use")&&hit.digest===await fileDigest(file,signal)){
+        chunks.push({...hit,start:lo,end:hi,cached:true,path:file});
+        progress?.("video_cached",hi-start,frames,"frames");
+      }else{
+        const through=evalThrough(batch);
+        for(const [id,limit] of through)through.set(id,limit+chunkLength*2);
+        const raw=executor.frames(batch,"bt709",through,i=>progress?.("video",lo-start+i+1,frames,"frames"));
+        const data=await encodeChunk({out:file,size,fps,frames:hi-lo,raw,signal});
+        const entry={key,digest:data.digest,command:data.command};
+        writeJSON(file+".json",entry);
+        chunks.push({...entry,start:lo,end:hi,cached:false,path:file});
+      }
+      lo=hi;
+    }
+    await executor.close();
+    checkAbort(signal);
+    progress?.("mux",0,1,"movie");
+    const result=await mux({chunks:chunks.map(c=>c.path),audio:audio?.path,frames,size,fps,duration:sub(range[1],range[0]),
+      samples:audio?.samples??0,out,signal});
+    progress?.("published",1,1,"movie");
+    return {result:{...result,fps,size,range,frames,indices:[start,end],audio,sources:provenance(p,[...refs.values()]),
+      device:executor.info,shutter:[...counts],versions:v,chunks,reused:chunks.filter(c=>c.cached).length},diagnostics};
+  }finally{await executor.close()}
+}

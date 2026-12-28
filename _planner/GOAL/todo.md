@@ -1,6 +1,15 @@
 # Cue delivery log
 
-## Current block · A, first moving picture
+## Current block · Public A–C, then live transitions and spatial passes
+
+Resumed 2026-12-28 17:38 UTC. The earlier log lagged the working tree. Public entry points are `src/backend.ts` and `src/cli.ts`. `npm run build` passes. `npm test` 53 passed, one opt-in acoustic test (`CUE_TEST_SPEECH=1`), log `_test/runs/suite-start.log`. This proves components only.
+
+- [x] A/B public observations below. Next improve motion during real-time review under load and avoid any unsupported branch silently accepting input.
+- [ ] C public client in `_test/runs/C-client`. Audio owner checking retiming, AAC and sample placement. Unity decoded PCM preserved signed zero after 3dcb572. 
+- [ ] Next D/E test actual geometry through a live transition and a camera. Look for coverage and visibility errors. F production film and revisions. Then extend those exact projects through G–L. No proof closed on static checks.
+- [ ] Integration still needed for captured subject/depth/light and diagnostic passes. Vision and optics owners are working in isolated worktrees. Review their changes before picking. Keep progress below with commands, negative controls and real paths.
+
+## First moving picture · initial notes
 
 Working on the backend from the reset commit 7736edf. No previous todo existed. Inputs remain read-only. Use the repository root for all commands. Runs live under `_test/runs/<gate>-<name>`. Only commit code, tests, replayable recipes, documentation and this record. Keep media, weights and credentials local.
 
@@ -18,4 +27,11 @@ Only mark gates complete after evidence. The detailed pass and failure condition
 - Preserved `bad-tags.mp4`. Color flags alone left SPS primaries and transfer at 2 and omitted nclx. Explicit filter metadata and x264 VUI fixed both. `check.png` includes signed kitchen rotation at 2740 and studio PTS 240 decoded as yuv422p10le. BT.709 transfer was an explicit test assumption for studio, no claim about camera log. Kitchen 206 packets, 8 discarded, 198 displayed. Exact lookups verified at 2760→2740, 2761, 2781, 2800, 2821.
 - Native video tool handshake returned 401. Ran muted local headless playback at speed via `node --import tsx tests/playback.ts _test/runs/A-desk/desk.mp4`. The browser's movie document autoplay and rewind cost callbacks, so separate player startup from cadence measurement. Keep visual review and FFmpeg measurements independent.
 - Next replace the temporary internal construction by the shared public evaluator. Gate A remains open until the public replay, rejection of untagged studio and output comparisons. Internal kernel is ignored evidence only.
+
+## A/B · public replay and selective revision
+
+- `node --import tsx tests/public-proof.ts B-native`, continued with `node --import tsx tests/public-proof.ts B-native revision`. The first draft attempted to address the *new* third word on a two-word base. The correct base selector is word[1]. See preserved base-selector-rejection.json. The corrected script replays on a fresh folder. All input requests and replies under `_test/runs/B-native/requests`.
+- Revision 1 desk [3,8), real 1080×1920 AVC/BT.709, 150 pictures, 0 ticks drift. 240000 samples stereo PCM, peak .920512 and no clips. Decoded AAC peak −.714 dB, true peak −.7 dB. FFmpeg PSNR for frames 0/11/82/149 against PNG direct seeks 49.47/48.06/48.37/46.45 dB. Repeated revision 1 reused 5 of 5 chunks and PCM. `node --import tsx tests/playback.ts _test/runs/B-native/desk.mp4` ran muted 1× for 5.06 s, 150 total, player dropped 2 under load. Review strip and frame changes at 0.3 and 3.0 s. Browser timing is recorded separately from validated movie cadence. Video connector still returned 401. No raw audio returned.
+- B revision 2 pinned at 19f, invalid word[88] rejected with HEAD and PNG digest intact. Corrected copy, highlight and peak published once as 3. CLI reopen showed the same highlighted word at index 2 and scale 1.09. Stale base 2 rejected. Restore 2 as 4 produced byte-identical PNG.
+- `node --import tsx tests/precision-proof.ts A-native` verifies kitchen rotation −90, 206/8/198 declared/discarded/presented, and all five PTS checks from the public measure path. Upright kitchen.png at 2760/600 reads 2740. Untagged studio rejected with transfer_unknown, last good file present. Explicit test-only BT.709 transfer for studio.png at 7.5 s, 10-bit 4:2:2 PTS 240 with assumption returned. Visually compared both stills in B-native/crit.png.
 
