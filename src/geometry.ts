@@ -315,7 +315,7 @@ export class Geometry implements GeometryHooks {
       }else if(n.op==="group"){
         size=vec(read("size"),2) as Pair;
         if(n.p.mode==="plate"&&e.spatial(id)){
-          width=positive(num(read("width")),id+".width");size=[width,width*size[1]/size[0]];
+        const width=positive(num(read("width")),id+".width");size=[width,width*size[1]/size[0]];
         }
       }else size=this.fit(e,id,base).size;
       if(n.p.radius!==undefined)radius=nonnegative(num(read("radius")),id+".radius");

@@ -4,7 +4,7 @@ import {full,ink,meshVertex,post,unpack,distance} from "./shaders.js";
 
 type GL=WebGL2RenderingContext;
 interface Target {
-  fb:WebGLFramebuffer; texture?:WebGLTexture; rb?:WebGLRenderbuffer; size:Pair; mode:"float"|"ms"|"out"|"seed"; bytes:number;
+  fb:WebGLFramebuffer; texture?:WebGLTexture; rb?:WebGLRenderbuffer; depth?:WebGLRenderbuffer; size:Pair; mode:"float"|"ms"|"out"|"seed"; bytes:number;
 }
 interface MeshBuffer {vao:WebGLVertexArrayObject;buffer:WebGLBuffer;vertices:number}
 interface Program {handle:WebGLProgram;locations:Map<string,WebGLUniformLocation>}
@@ -107,6 +107,11 @@ class Device {
       target.texture=this.texture(size,mode==="out"?g.RGBA8:mode==="seed"?g.RG32F:g.RGBA16F);
       g.framebufferTexture2D(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0,g.TEXTURE_2D,target.texture,0);
     }
+    const depth=target.depth=requireValue(g.createRenderbuffer(),"depth buffer");
+    g.bindRenderbuffer(g.RENDERBUFFER,depth);
+    if(mode==="ms")g.renderbufferStorageMultisample(g.RENDERBUFFER,samples,g.DEPTH_COMPONENT24,w,h);
+    else g.renderbufferStorage(g.RENDERBUFFER,g.DEPTH_COMPONENT24,w,h);
+    g.framebufferRenderbuffer(g.FRAMEBUFFER,g.DEPTH_ATTACHMENT,g.RENDERBUFFER,depth);
     if(g.checkFramebufferStatus(g.FRAMEBUFFER)!==g.FRAMEBUFFER_COMPLETE)throw Error("Incomplete "+mode+" framebuffer");
     return target;
   }
@@ -116,14 +121,15 @@ class Device {
     while(this.poolBytes>256*1024*1024){
       const p=this.pool.shift()!;
       this.poolBytes-=p.bytes;
-      g.deleteFramebuffer(p.fb);if(p.rb)g.deleteRenderbuffer(p.rb);if(p.texture)g.deleteTexture(p.texture);
+      g.deleteFramebuffer(p.fb);if(p.rb)g.deleteRenderbuffer(p.rb);if(p.depth)g.deleteRenderbuffer(p.depth);if(p.texture)g.deleteTexture(p.texture);
     }
   }
-  private begin(t:Target,clear?:number[],blend:"over"|"sum"|"off"="off"){
+  private begin(t:Target,clear?:number[],blend:"over"|"sum"|"off"="off",depth=false){
     const g=this.gl;
     g.bindFramebuffer(g.FRAMEBUFFER,t.fb);
     g.viewport(0,0,...t.size);
-    if(clear){g.clearColor(clear[0],clear[1],clear[2],clear[3]);g.clear(g.COLOR_BUFFER_BIT)}
+    if(clear){g.clearColor(clear[0],clear[1],clear[2],clear[3]);g.clearDepth(1);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT)}
+    g.depthMask(depth);if(depth){g.enable(g.DEPTH_TEST);g.depthFunc(g.LESS)}else g.disable(g.DEPTH_TEST);
     if(blend==="off")g.disable(g.BLEND);
     else {g.enable(g.BLEND);g.blendFunc(g.ONE,blend==="sum"?g.ONE:g.ONE_MINUS_SRC_ALPHA)}
   }
@@ -194,7 +200,7 @@ class Device {
     const plate=d.plate&&this.scene(d.plate,d.plate.size,transparent);
     const tex=plate??(d.paint.image?this.images.get(d.paint.image):undefined);
     if(!tex&&d.paint.image)throw Error("Sample not resident for "+d.id);
-    this.begin(dst,undefined,"over");
+    this.begin(dst,undefined,"over",!!d.depth);
     this.use("ink",meshVertex,ink);
     g.uniformMatrix4fv(this.u("matrix"),false,d.matrix);
     g.uniform4fv(this.u("bounds"),d.bounds);
@@ -277,7 +283,7 @@ class Device {
     if(layer.op==="draw"){this.draw(dst,design,layer);return}
     const isolate=(layers:Layer[])=>this.scene({size:design,layers},dst.size,transparent);
     if(layer.op==="stack"){
-      if(layer.spatial)throw Error("Spatial visibility pass required");
+      if(layer.spatial){for(const child of layer.layers)this.paint(dst,design,child);return}
       if(!layer.filters.length&&layer.opacity===1){for(const child of layer.layers)this.paint(dst,design,child);return}
       const t=this.filter(isolate(layer.layers),layer,design);
       this.pass(dst,0,t,[layer.opacity,0,0,0],undefined,undefined,white,"over");this.release(t);return;

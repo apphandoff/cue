@@ -61,7 +61,9 @@ out vec3 n;
 void main(){
   vec4 p=matrix*vec4(vertex,1.);
   // Homogeneous pixels. +Y is down in the design and the first row of the readback.
-  gl_Position=vec4(p.xy*2./design-p.w,spatial ? .0002-p.w : 0.,p.w);
+  // Positive optical Z is farther from the eye. Keep the nearest fragment at
+  // the smaller depth value after perspective divide.
+  gl_Position=vec4(p.xy*2./design-p.w,spatial ? p.w-.0002 : 0.,p.w);
   local=(vertex.xy-bounds.xy)/bounds.zw;
   n=normal;
 }`;
