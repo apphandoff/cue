@@ -125,7 +125,8 @@ export function circleOfConfusion(z: number, lens: Lens, sigma = 0) {
   const raw = lens.gain * (1 - lens.focus / z);
   const radius = Math.max(-lens.limit, Math.min(lens.limit, raw));
   const error = lens.gain * (lens.focus * sigma / (z * z) + (lens.focusSigma ?? 0) / z);
-  const uncertain = lens.limit > 0 && error > (lens.scale ?? 1) && Math.abs(raw) - error < lens.limit;
+  const pixel = lens.scale ?? 1;
+  const uncertain = lens.limit > 0 && error > pixel && Math.abs(raw) - error < lens.limit && Math.abs(raw) <= pixel + error;
   return { radius, error, uncertain };
 }
 

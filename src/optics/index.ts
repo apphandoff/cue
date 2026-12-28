@@ -4,6 +4,8 @@ import { illuminate, type LightingResult } from "./light.js";
 import { viewBounds, type Lens, type OpticalView, type Surface, type ViewLight } from "./model.js";
 
 export * from "./model.js";
+export * from "./planes.js";
+export * from "./transform.js";
 export type { LightingResult, VisibilityReport } from "./light.js";
 export { apertureOffset, type ApertureDraw, type ApertureView, type FocusResult } from "./focus.js";
 

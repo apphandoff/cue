@@ -16,6 +16,7 @@ test("authored and captured rays share signed CoC, clipping and uncertainty prop
   assert.equal(circleOfConfusion(2, lens).radius, 12);
   assert.equal(circleOfConfusion(0.25, lens).radius, -20);
   assert.equal(circleOfConfusion(1, lens, 0.05).uncertain, true);
+  assert.equal(circleOfConfusion(2, lens, 0.2).uncertain, false, "a distant blurred surface is outside the requested sharp edge");
   const observed = circleOfConfusion(0.8, { ...lens, focusSigma: 0.01 }, 0.02);
   close(observed.error, 24 * (0.02 / 0.64 + 0.01 / 0.8));
   for (const z of [0.25, 0.8, 1, 2]) {
