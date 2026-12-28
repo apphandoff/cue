@@ -73,7 +73,7 @@ export function packetOrder(packets:Packet[],name:string){
   return {stream:name,packets:packets.length,nonmonotonic_pts:badPts,nonmonotonic_dts:badDts,first_error:first};
 }
 
-function bitstreamSps(fd:number,avcc:Buffer,packets:Packet[]){
+export function bitstreamSps(fd:number,avcc:Buffer,packets:Packet[]){
   const unitBytes=1+(avcc[4]&3),out:ColorTag[]=[];
   for(let i=0,k=6;i<(avcc[5]&31);i++){
     const n=avcc.readUInt16BE(k);
