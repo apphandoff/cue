@@ -1,0 +1,56 @@
+// Column-major doubles for local projection and shutter derivatives.
+// Short-lived matrices never need a separately allocated ArrayBuffer.
+export type M4 = number[];
+
+export function ident(): M4 { return [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]; }
+export function mul(a: M4, b: M4): M4 {
+  const o = new Array<number>(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+    let s = 0;
+    for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+    o[c * 4 + r] = s;
+  }
+  return o;
+}
+export function chain(...ms: M4[]): M4 { return ms.length?ms.reduce(mul):ident(); }
+export function translate(x: number, y: number, z = 0): M4 { const m = ident(); m[12] = x; m[13] = y; m[14] = z; return m; }
+export function scale(x: number, y: number, z = 1): M4 { const m = ident(); m[0] = x; m[5] = y; m[10] = z; return m; }
+const rad = (d: number) => (d * Math.PI) / 180;
+export function rotZ(deg: number): M4 { const m = ident(), c = Math.cos(rad(deg)), s = Math.sin(rad(deg)); m[0] = c; m[1] = s; m[4] = -s; m[5] = c; return m; }
+export function rotX(deg: number): M4 { const m = ident(), c = Math.cos(rad(deg)), s = Math.sin(rad(deg)); m[5] = c; m[6] = s; m[9] = -s; m[10] = c; return m; }
+export function rotY(deg: number): M4 { const m = ident(), c = Math.cos(rad(deg)), s = Math.sin(rad(deg)); m[0] = c; m[2] = -s; m[8] = s; m[10] = c; return m; }
+export function skew(ax: number, ay: number): M4 { const m = ident(); m[4] = Math.tan(rad(ax)); m[1] = Math.tan(rad(ay)); return m; }
+export function persp(d: number): M4 { const m = ident(); if (d > 0) m[11] = -1 / d; return m; }
+
+/** Shared, column-major local transform for layout, preflight and shutter samples. */
+export function localMatrix(pose:import("../math.js").Pose,w:number,h:number,kin={tx:0,ty:0,r:0,s:1}){
+  const ox=pose.pivot_x*w,oy=pose.pivot_y*h;
+  return chain(translate(pose.x+kin.tx,pose.y+kin.ty),translate(ox,oy,pose.z),
+    rotX(pose.rotation_x_deg),rotY(pose.rotation_y_deg),rotZ(pose.rotation_deg+kin.r),
+    skew(pose.skew_x_deg,pose.skew_y_deg),scale(pose.scale_x*kin.s,pose.scale_y*kin.s),translate(-ox,-oy));
+}
+
+export function project(m: M4, x: number, y: number, z = 0): [number, number] {
+  const X = m[0] * x + m[4] * y + m[8] * z + m[12];
+  const Y = m[1] * x + m[5] * y + m[9] * z + m[13];
+  const W = m[3] * x + m[7] * y + m[11] * z + m[15];
+  const w = Math.abs(W) < 1e-6 ? 1e-6 : W;
+  return [X / w, Y / w];
+}
+export function depthOf(m: M4, x: number, y: number): number {
+  return m[2] * x + m[6] * y + m[14];
+}
+
+/** The projection of the local Z=0 plane, in row-major order. */
+export function plane(m:M4){return [m[0],m[4],m[12],m[1],m[5],m[13],m[3],m[7],m[15]];}
+export function inv3(m: number[]): number[] {
+  const [a, b, c, d, e, f, g, h, i] = m;
+  const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+  const det = a * A + b * B + c * C || 1e-12;
+  return [A / det, -(b * i - c * h) / det, (b * f - c * e) / det, B / det, (a * i - c * g) / det, -(a * f - c * d) / det, C / det, -(a * h - b * g) / det, (a * e - b * d) / det];
+}
+export function mul3(a: number[], b: number[]): number[] {
+  const o = new Array(9).fill(0);
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) for (let k = 0; k < 3; k++) o[r * 3 + c] += a[r * 3 + k] * b[k * 3 + c];
+  return o;
+}

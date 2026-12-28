@@ -1,0 +1,31 @@
+{
+  "name": "cue-execution-foundation",
+  "version": "0.3.0-foundation",
+  "description": "Cue execution foundation for rendering, decoding, compositing, audio and export.",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "@fontsource-variable/fraunces": "^5.3.1",
+    "@fontsource-variable/inter": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource-variable/space-grotesk": "^5.3.1",
+    "@fontsource/anton": "5.3.1",
+    "@huggingface/transformers": "^4.3.2",
+    "esbuild": "^0.28.2",
+    "playwright": "^1.66.0",
+    "sharp": "^0.35.6",
+    "tsx": "^4.23.16",
+    "ws": "^8.23.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "typescript": "^7.0.2"
+  }
+}
+
