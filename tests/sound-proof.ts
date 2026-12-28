@@ -103,6 +103,11 @@ for (const [start, stop] of [[35013, 71220], [joinAt - 5295, joinAt + 14990], [1
   ranges.push({ start, end: stop, hash });
 }
 
+// A unity copy must also preserve signed-zero samples in the first AAC packet.
+const unity = await mixAudio([{ ...voice, gain: 0, sourceStart: 0, sourceEnd: joinAt }], {
+  start: 0, end: joinAt, cacheDir, out: join(dir, "unity.wav"),
+});
+assert.equal(pcmHash(unity.path), pcmHash(voice.path, 0, joinAt));
 const control = await mixAudio([voice], { start: 0, end: joinAt, cacheDir, out: join(dir, "voice.wav") });
 const expected = ffmpeg("-i", voice.path, "-vn", "-af", "atrim=start_sample=144000:end_sample=" + voice.sourceEnd +
   ",volume=-3dB:precision=double", "-c:a", "pcm_f32le", "-f", "hash", "-").trim();

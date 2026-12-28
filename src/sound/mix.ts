@@ -160,8 +160,11 @@ function mixPiece(
     const angle = (pan + 1) * Math.PI / 4;
     const l = stereo ? (pan > 0 ? Math.cos(pan * Math.PI / 2) : 1) : Math.cos(angle);
     const r = stereo ? (pan < 0 ? Math.cos(pan * Math.PI / 2) : 1) : Math.sin(angle);
-    mix[2 * k] += raw[i] * gain * l;
-    mix[2 * k + 1] += raw[i + (stereo ? 1 : 0)] * gain * r;
+    // A decoded signed zero is part of a lossless unity copy. Do not add an
+    // implicit positive zero before the first contribution in either channel.
+    const left = raw[i] * gain * l, right = raw[i + (stereo ? 1 : 0)] * gain * r;
+    mix[2 * k] = mix[2 * k] === 0 ? left : mix[2 * k] + left;
+    mix[2 * k + 1] = mix[2 * k + 1] === 0 ? right : mix[2 * k + 1] + right;
   }
 }
 
