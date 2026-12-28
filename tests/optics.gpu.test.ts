@@ -1,0 +1,65 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+import { build } from "esbuild";
+import { diskSamples } from "../src/optics/index.js";
+import type * as DeviceTests from "./optics.device.js";
+
+type Tests = typeof DeviceTests;
+async function probe<T extends keyof Tests>(name: T): Promise<ReturnType<Tests[T]>> {
+  const source = await build({
+    entryPoints: [fileURLToPath(new URL("./optics.device.ts", import.meta.url))], write: false,
+    bundle: true, globalName: "cueProbe", target: "es2022", platform: "browser", format: "iife",
+  });
+  const executablePath = process.env.CUE_CHROMIUM_PATH;
+  const angle = process.env.CUE_ANGLE_BACKEND ?? (process.platform === "win32" ? "d3d11" : undefined);
+  const browser = await chromium.launch({
+    executablePath, headless: true, channel: executablePath ? undefined : "chromium",
+    args: ["--enable-gpu", "--ignore-gpu-blocklist", "--force_high_performance_gpu", ...(angle ? ["--use-angle=" + angle] : [])],
+  });
+  try {
+    const page = await browser.newPage();
+    await page.addScriptTag({ content: source.outputFiles[0].text });
+    return await page.evaluate(id => {
+      try {
+        return (globalThis as unknown as { cueProbe: Tests }).cueProbe[id]();
+      } catch (e) {
+        throw new Error(e instanceof Error ? e.message + " " + JSON.stringify(e) + " " + e.stack : String(e));
+      }
+    }, name) as ReturnType<Tests[T]>;
+  } finally {
+    await browser.close();
+  }
+}
+
+function close(a: number, b: number, tolerance = 0.001) {
+  assert.ok(Math.abs(a - b) < tolerance, `${a} differs from ${b}`);
+}
+
+test("WebGL2 projects separate real-valued materials through the aperture and refuses unknown rays", async t => {
+  const r = await probe("focusProbe");
+  t.diagnostic(r.renderer);
+  assert.equal(r.report.samples, 24);
+  assert.equal(r.report.missingPixels, 0);
+  assert.deepEqual(r.radii, [-6, 12]);
+  assert.deepEqual(r.disks, diskSamples(24));
+  assert.deepEqual(r.callback, [0, 0, 1, 1]);
+  assert.deepEqual(r.sharp, r.source);
+  close(r.mixed[0], 0.2);
+  close(r.mixed[1], 0.375);
+  close(r.mixed[3], 1);
+  for (let i = 0; i < 18; i++) {
+    const [red, green, blue, alpha] = r.red.slice(i * 4, i * 4 + 4);
+    const expected = r.disks.filter(([dx]) => i - 8.5 < -6 * dx).length / 24;
+    close(red, expected);
+    close(green, 0);
+    close(blue, 1 - expected);
+    close(alpha, 1);
+  }
+  assert.equal(r.hole.code, "missing_background");
+  assert.ok(r.hole.uv![0] > 0.35 && r.hole.uv![2] < 0.65);
+  assert.equal(r.overscan.code, "missing_background");
+  assert.equal(r.depth.code, "depth_missing");
+  assert.equal(r.focus.code, "focus_uncertain");
+});
