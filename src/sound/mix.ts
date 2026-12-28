@@ -34,7 +34,7 @@ export function validateAudio(spans: readonly AudioSpan[]) {
         "Mute or detach production sound on this occurrence.");
     }
     checkRange(sourceStart, sourceEnd, id);
-    if (span.rate && (span.rate.length !== 2 || span.rate.some(n => !Number.isSafeInteger(n) || n <= 0))) {
+    if (span.rate && (span.rate.length !== 2 || span.rate.some(n => !(typeof n==="number"&&Number.isSafeInteger(n)&&n>0)))) {
       throw new SoundError("audio_rate", "An audio slope needs two positive integers.", id);
     }
     if (span.fade?.some(n => n < 0 || !Number.isSafeInteger(n))) {

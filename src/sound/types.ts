@@ -22,7 +22,7 @@ export interface AudioSpan extends AudioSource {
   sourceStart: number;
   sourceEnd: number;
   /** Exact source/project slope before each boundary is rounded to samples. */
-  rate?: readonly [numerator: number, denominator: number];
+  rate?: readonly [numerator: number|string, denominator: number|string];
   /** A source discontinuity before this knot can be smaller than one sample. */
   sourceJump?: boolean;
   gain?: Control;

@@ -81,6 +81,59 @@ void main(){
   if(textured)ink*=texture(src,crop.xy+crop.zw*p);
   result=ink*opacity;
 }`;
+// Projected coverage is already antialiased. Locate its half-coverage isoline
+// with a subpixel normal offset, then propagate the nearest contour location.
+export const distance=header+`
+uniform sampler2D src,mask;
+uniform int stepSize;
+uniform float expand;
+out vec4 result;
+float alpha(ivec2 p){
+  return texelFetch(mask,clamp(p,ivec2(0),textureSize(mask,0)-1),0).a;
+}
+void main(){
+  ivec2 p=ivec2(gl_FragCoord.xy),n=textureSize(mask,0);
+  vec2 q=gl_FragCoord.xy;
+  const vec2 emptyPoint=vec2(-65536.);
+  if(stepSize==0){
+    float a=alpha(p);
+    float l=alpha(p-ivec2(1,0)),r=alpha(p+ivec2(1,0));
+    float t=alpha(p-ivec2(0,1)),b=alpha(p+ivec2(0,1));
+    vec2 normal=vec2(r-l,b-t);
+    if(a>0.&&a<1.){
+      // A coverage ramp spans one pixel along the local edge normal.
+      vec2 d=length(normal)>1.e-6?normalize(normal):vec2(0.);
+      result=vec4(q+(.5-a)*d,0.,1.);
+    }else if(max(max(abs(a-l),abs(a-r)),max(abs(a-t),abs(a-b)))>.999){
+      result=vec4(q+(.5-a)*(length(normal)>1.e-6?normalize(normal):vec2(0.)),0.,1.);
+    }else result=vec4(emptyPoint,0.,1.);
+    return;
+  }
+  if(stepSize>0){
+    vec2 nearest=emptyPoint;
+    float best=1.e10;
+    for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+      ivec2 v=p+ivec2(i,j)*stepSize;
+      if(any(lessThan(v,ivec2(0)))||any(greaterThanEqual(v,n)))continue;
+      vec2 point=texelFetch(src,v,0).rg;
+      if(point.x<0.)continue;
+      float d=dot(point-q,point-q);
+      if(d<best){best=d;nearest=point;}
+    }
+    result=vec4(nearest,0.,1.);return;
+  }
+  vec2 delta=q-texelFetch(src,p,0).rg;
+  float a=alpha(p),d=length(delta);
+  float signedDistance=a>0.&&a<1.?a-.5:(a>.5?d:-d);
+  vec2 gradient=d>1.e-6?delta/d:vec2(0.,1.);
+  // Integrate the linearized edge at a 4x4 sample lattice.
+  float coverage=0.;
+  for(int j=0;j<4;j++)for(int i=0;i<4;i++){
+    vec2 sub=(vec2(i,j)+.5)/4.-.5;
+    coverage+=clamp(.5+4.*(signedDistance+expand+dot(gradient,sub)),0.,1.)/16.;
+  }
+  result=vec4(coverage);
+}`;
 export const post=header+`
 in vec2 uv;
 uniform sampler2D a,b,m;

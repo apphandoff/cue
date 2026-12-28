@@ -60,6 +60,8 @@ export function addresses(p:Project,r:Reference,layout:LayoutFn,create=false,wri
     const key=sel[0];
     if(typeof key!=="string")fail("selector_invalid","Select a property or named slot first.",{address:refText(r)});
     if(n.locals&&Object.hasOwn(n.locals,key))return walk(n.locals[key],sel.slice(1));
+    // Aliasing a structured expression preserves its readable outputs, never a second editable object.
+    if(!write&&n.op==="value"&&key!=="value")return [[id,null,"value",...sel.map(String)]];
     if(n.slots){
       const slot=n.slots.find(s=>s.key===key);
       if(slot)return walk(slot.ref,sel.slice(1));
@@ -102,8 +104,10 @@ export function addresses(p:Project,r:Reference,layout:LayoutFn,create=false,wri
   return result;
 }
 export function writable(p:Project,a:Address){
-  const [id,part,field,...tail]=a,n=node(p,id);
+  const [id,part,field,...tail]=a;
   let text=id.replaceAll("/",".");
+  if(!field&&!part)return text;
+  const n=node(p,id);
   if(part){
     const v=p.parts[part];
     if(v)text+="."+v.kind+"["+(Array.isArray(v.index)?v.index.join(":"):v.index)+"]";

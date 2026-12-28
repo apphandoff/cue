@@ -43,6 +43,8 @@ test("a repeated source token keeps its segment when the earlier sentence is rem
       {id:"again",knots:[{local:[2,1],source:[3,1]},{local:[6,1],source:[5,1]}]}]});
   const word={start:192000,end:200000};
   assert.throws(()=>invert(occ,word),{code:"anchor_ambiguous"});
+  assert.throws(()=>invert(occ,word,"main"),{code:"anchor_ambiguous"});
+  assert.throws(()=>invert(occ,word,"lost"),{code:"anchor_removed"});
   assert.deepEqual(invert(occ,word,"again").start,[5,1]);
   assert.deepEqual(sourceAt(occ,[3,1]),{source:[3,1],segment:"again"});
   assert.throws(()=>invert(occ,{start:230000,end:250000}),{code:"anchor_cut"});

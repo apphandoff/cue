@@ -285,7 +285,7 @@ export function compile(old:Project,source:string|Patch,layouts:(p:Project)=>Lay
     validateAddress(p,a,true);
     const n=node(p,a[0]);
     if(a.length===2&&!a[1]){
-      if(!v||isCall(v,"remove")){
+      if(v===undefined||isCall(v,"remove")){
         if(n.origin.author!=="agent"||n.origin.slot)fail("generated_remove","Remove the owning instance or slot.",{node:n.id,span});
         removed.push(n.id);v=undefined;
       }else if(n.kind==="value"&&(!obj(v)||!("call" in v)||!Object.hasOwn(constructors,v.call)||constructors[v.call].kind==="value")){

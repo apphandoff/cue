@@ -111,9 +111,10 @@ export function inverseCandidates(occ:Occurrence,observation:Observation){
 }
 export function invert(occ:Occurrence,obs:Observation,segment?:string,node=occ.id):Mapped{
   const {result,held,partial,reverse}=inverseCandidates(occ,obs);
-  const matches=segment?result.filter(c=>c.segment===segment):result;
+  const exact=segment?result.filter(c=>c.segment===segment):result;
+  // A simple trim has no authored branch choice. Its first split can yield zero, one or many images.
+  const matches=segment==="main"&&!exact.length?result:exact;
   if(matches.length===1&&!held.length)return matches[0];
-  if(!matches.length&&result.length===1&&segment==="main"&&!held.length)return result[0];
   const code=held.length?"anchor_held":matches.length>1?"anchor_ambiguous":partial.length?"anchor_cut":reverse.length?"anchor_reverse":"anchor_removed";
   fail(code,"The bound source observation does not map to a unique intact occurrence.",{node,address:node,
     observed:{asset:occ.asset.id,occurrence:occ.id,segment,sourceSamples:[obs.start,obs.end],candidates:result,held,partial,reverse},
@@ -123,8 +124,9 @@ export function audioSpans(occ:Occurrence,controls:Pick<AudioSpan,"gain"|"pan"|"
   if(!occ.audio)return [];
   const {asset,id}=occ,stream=asset.audio;
   if(!stream)fail("stream_missing","No production audio stream is available.",{node:id,observed:asset.id});
-  return occ.pieces.map(p=>({
-    id,path:asset.path,digest:asset.digest,channels:stream.channels,stream:stream.index,origin:stream.origin,
+  return occ.pieces.map((p,i)=>({
+    sourceJump:i>0&&cmp(occ.pieces[i-1].source[1],p.source[0])!==0,
+    id,path:asset.path,digest:asset.digest,channels:stream.channels,stream:stream.index,origin:stream.origin,rate:p.rate,
     outStart:tick(p.out[0]),outEnd:tick(p.out[1]),sourceStart:tick(p.source[0]),sourceEnd:tick(p.source[1]),...controls
   })).filter(s=>s.outEnd>s.outStart);
 }

@@ -1,10 +1,10 @@
 import type {Pair} from "../media/index.js";
 import type {DeviceInfo,Draw,FramePlan,GpuCommand,Layer,PlaneInfo,Scene,Stack} from "./plan.js";
-import {full,ink,meshVertex,post,unpack} from "./shaders.js";
+import {full,ink,meshVertex,post,unpack,distance} from "./shaders.js";
 
 type GL=WebGL2RenderingContext;
 interface Target {
-  fb:WebGLFramebuffer; texture?:WebGLTexture; rb?:WebGLRenderbuffer; size:Pair; mode:"float"|"ms"|"out"; bytes:number;
+  fb:WebGLFramebuffer; texture?:WebGLTexture; rb?:WebGLRenderbuffer; size:Pair; mode:"float"|"ms"|"out"|"seed"; bytes:number;
 }
 interface MeshBuffer {vao:WebGLVertexArrayObject;buffer:WebGLBuffer;vertices:number}
 interface Program {handle:WebGLProgram;locations:Map<string,WebGLUniformLocation>}
@@ -85,7 +85,7 @@ class Device {
     g.texStorage2D(g.TEXTURE_2D,levels,format,w,h);
     g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE);
     g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE);
-    const filter=format===g.R16UI||format===g.RGBA16UI?g.NEAREST:g.LINEAR;
+    const filter=format===g.R16UI||format===g.RGBA16UI||format===g.RG32F?g.NEAREST:g.LINEAR;
     g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,levels>1?g.LINEAR_MIPMAP_LINEAR:filter);
     g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MAG_FILTER,filter);
     return tex;
@@ -104,7 +104,7 @@ class Device {
       g.renderbufferStorageMultisample(g.RENDERBUFFER,samples,g.RGBA16F,w,h);
       g.framebufferRenderbuffer(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0,g.RENDERBUFFER,rb);
     }else{
-      target.texture=this.texture(size,mode==="out"?g.RGBA8:g.RGBA16F);
+      target.texture=this.texture(size,mode==="out"?g.RGBA8:mode==="seed"?g.RG32F:g.RGBA16F);
       g.framebufferTexture2D(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0,g.TEXTURE_2D,target.texture,0);
     }
     if(g.checkFramebufferStatus(g.FRAMEBUFFER)!==g.FRAMEBUFFER_COMPLETE)throw Error("Incomplete "+mode+" framebuffer");
@@ -228,6 +228,25 @@ class Device {
     this.pass(mid,7,a,[1/w,0,sigma,0]);this.pass(out,7,mid,[0,1/h,sigma,0]);
     this.release(mid);return out;
   }
+  private expand(mask:Target,radius:number){
+    const g=this.gl;
+    this.use("distance",full,distance);
+    const pass=(step:number,src?:Target)=>{
+      const dst=this.target(mask.size,step<0?"float":"seed");
+      this.begin(dst);
+      this.bind("mask",0,mask.texture);this.bind("src",1,src?.texture);
+      g.uniform1i(this.u("stepSize"),step);g.uniform1f(this.u("expand"),radius);
+      this.screen();
+      if(src)this.release(src);
+      return dst;
+    };
+    let seed=pass(0);
+    const extent=Math.min(Math.max(...mask.size),Math.abs(radius)+2);
+    for(let step=2**Math.floor(Math.log2(extent));step>=1;step/=2)seed=pass(step,seed);
+    const out=pass(-1,pass(1,seed));
+    this.release(mask);
+    return out;
+  }
   private filter(input:Target,s:Stack,design:Pair){
     let a=input;
     const size=a.size,k=size[0]/design[0];
@@ -263,8 +282,9 @@ class Device {
       const t=this.filter(isolate(layer.layers),layer,design);
       this.pass(dst,0,t,[layer.opacity,0,0,0],undefined,undefined,white,"over");this.release(t);return;
     }
-    const a=isolate([layer.a]),b=isolate([layer.b]),m=layer.mask&&isolate([layer.mask]);
-    if(layer.expand!==0)throw Error("Signed distance pass required");
+    const a=isolate([layer.a]),b=isolate([layer.b]);
+    let m=layer.mask&&isolate([layer.mask]);
+    if(m&&layer.expand!==0)m=this.expand(m,layer.expand*dst.size[0]/design[0]);
     this.pass(dst,6,a,[m?-1:1-layer.progress,layer.mix,0,0],b,m,layer.tint,"over");
     this.release(a);this.release(b);if(m)this.release(m);
   }
