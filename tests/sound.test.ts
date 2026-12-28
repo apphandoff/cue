@@ -163,3 +163,17 @@ test("permitted speech windows prefer silence, preserve repeats and reject uncer
   assert.deepEqual(uncertain.unresolved, ["form", "from"]);
   assert.deepEqual(speechWindows([], 30000, 90000), []);
 });
+
+test("abrupt isolated attacks survive positive speed changes exactly once", () => temporary(async dir => {
+  const path = fixture(dir, "accent", "if(eq(n\\,12345)\\,0.5\\,0)");
+  for (const rate of [0.5, 1.25, 2.5]) {
+    const end = Math.ceil(96000 / rate);
+    const marker = Math.ceil(12345 * end / 96000);
+    const out = join(dir, "retimed.wav");
+    const result = await mixAudio([{ ...span(path, "accent", 96000), outEnd: end, pan: -1 }], { start: 0, end, out });
+    assert.equal(peakSample(out, marker), marker);
+    assert.equal(result.peak, .5);
+    const [rms] = measure(out, "asetnsamples=n=" + end + ":p=0", "1.RMS_level");
+    assert(Math.abs(rms.level - 10 * Math.log10(.25 / end)) < .00001, "one impulse must not become several");
+  }
+}));
