@@ -283,33 +283,49 @@ def requested_words(r, audio, offset, voices):
             unresolved.append(word["original"])
             continue
         valid.append(word)
-    # Word timestamps can absorb a pause or move the first word to sample zero.
-    # Do not move every word just because one has weak timing. Only replace timings
-    # with independent, well-supported CTC spans for the questioned words.
-    ambiguous = []
-    for i, w in enumerate(valid):
-        lo, hi = w["startSample"], w["endSample"]
+    # Word timestamps can absorb a pause, borrow the previous syllable, or
+    # move the first word to sample zero. Run an independent phonetic alignment
+    # and keep both sets of observations. A weak CTC path does not disprove a
+    # supported provider span. It may never repair a contradicted one.
+    aligned = {}
+    if info["language"] == "en":
+        words, _, review = ctc_align([t["original"] for t in valid], audio, offset)
+        aligned = {t["wordIndex"]:t for t in words}
+        info["ctc"] = {**model_info(CTC), "review":review,
+                       "scoreKind":"CTC geometric mean", "accepted":[]}
+    resolved = []
+    for i, old in enumerate(valid):
+        lo, hi = old["startSample"], old["endSample"]
         support = sum(max(0, min(hi,b)-max(lo,a)) for a,b in voices)
-        if hi - lo - support > HZ * .14 or support < (hi - lo) * .5:
-            ambiguous.append(i)
-    if ambiguous:
-        aligned = {}
-        if info["language"] == "en":
-            copy = [t["original"] for t in valid]
-            words, _, review = ctc_align(copy, audio, offset)
-            aligned = {t["wordIndex"]:t for t in words}
-            info["ctc"] = {**model_info(CTC), "review":review, "ambiguous":ambiguous}
-        for i in ambiguous:
-            old, new = valid[i], aligned.get(i)
-            if (new and old["original"] == new["original"]
-                    and old["startSample"] < new["endSample"]
-                    and old["endSample"] > new["startSample"]
-                    and any(new["startSample"] < b and new["endSample"] > a for a,b in voices)):
-                valid[i] = {**new, "provider":"wav2vec2-ctc"}
+        new = aligned.get(i)
+        if (new and old["original"] == new["original"]
+                and lo < new["endSample"] and hi > new["startSample"]
+                and any(new["startSample"] < b and new["endSample"] > a for a,b in voices)):
+            info["ctc"]["accepted"].append(new)
+            word = {**new, "provider":"wav2vec2-ctc"}
+        elif hi - lo - support > HZ * .14 or support < (hi - lo) * .5:
+            unresolved.append(old["original"])
+            continue
+        else:
+            word = dict(old)
+
+        # When one side has poor phonetic support, the accepted CTC boundary
+        # bounds the adjacent Whisper interval. Never change the supported side
+        # or invent duration for an interval swallowed by a stronger observation.
+        if resolved and resolved[-1]["endSample"] > word["startSample"]:
+            prev = resolved[-1]
+            if word.get("provider") == "wav2vec2-ctc":
+                if word["startSample"] <= prev["startSample"]:
+                    unresolved.append(resolved.pop()["original"])
+                else:
+                    prev["endSample"] = word["startSample"]
             else:
-                unresolved.append(old["original"])
-                valid[i] = None
-    return [w for w in valid if w is not None], unresolved, "faster-whisper-small", info
+                if prev["endSample"] >= word["endSample"]:
+                    unresolved.append(word["original"])
+                    continue
+                word["startSample"] = prev["endSample"]
+        resolved.append(word)
+    return resolved, unresolved, "faster-whisper-small", info
 
 
 def execute(r):
