@@ -95,3 +95,67 @@ export function focusProbe() {
     rig.dispose();
   }
 }
+
+export function lightProbe() {
+  const rig = setup([99, 81]);
+  const { optics, view, surface, read, renderer } = rig;
+  try {
+    const wall = surface("vec4(.5,.5,.5,1.)", "1.");
+    const detail = surface("vec4(vec3(fract(p.x*.37+p.y*.71)),1.)", "1.");
+    const card = surface("all(lessThan(abs(uv-.5),vec2(.1)))?vec4(1.):vec4(0.)", ".75");
+    const lamp = { direction: [0, 0, -1], color: [1, 1, 1], power: 1 };
+    const result = optics.light(view, wall, [lamp]);
+    const frontal = read(result.color), normal = read(result.normal);
+    const off = read(result.visibility);
+    const support = result.report.normals.valid;
+    result.release();
+    const printed = optics.light(view, detail, [lamp]);
+    const printedNormal = read(printed.normal);
+    printed.release();
+    const dark = optics.light(view, detail, [{ ...lamp, power: 0 }]);
+    const unchanged = read(dark.color);
+    const source = read(detail.color);
+    dark.release();
+    const combined = optics.light(view, wall, [
+      { ...lamp, color: [1, 0, 0] }, { ...lamp, color: [0, 1, 0] }, { ...lamp, color: [0, 0, 1] },
+    ]);
+    const total = read(combined.color);
+    combined.release();
+    const shadow = optics.light(view, wall, [{ ...lamp, softness: 1, shadows: "visible" }], [card]);
+    const blocked = read(shadow.visibility), clear = read(shadow.visibility, 17, 18);
+    const shaded = read(shadow.color), unknown = shadow.report.lights[0].unknownFraction;
+    shadow.release();
+    const required = optics.light({ ...view, roi: [45, 36, 54, 45] }, wall, [{ ...lamp, shadows: "required" }], [card]);
+    const certain = required.report.lights[0].unknownFraction;
+    required.release();
+    const fill = optics.light(view, wall, [{ ...lamp, contact: 1 }], [card]);
+    const contact = read(fill.visibility), ambient = read(fill.color);
+    fill.release();
+    const point = { pos: [0.25, 0, 0.5], reach: 0.5, softness: 0.06, power: 1, color: [1, 0.5, 0.25] };
+    const right = optics.light(view, wall, [point]);
+    const near = read(right.color, 74, 40), far = read(right.color, 24, 40);
+    right.release();
+    const opposite = optics.light(view, wall, [{ ...point, pos: [-0.25, 0, 0.5] }]);
+    const moved = read(opposite.color, 74, 40);
+    opposite.release();
+    const twice = surface("vec4(.5,.5,.5,1.)", "2.");
+    const scale = optics.light(view, twice, [{ ...point, pos: [0.5, 0, 1], reach: 1, softness: 0.12 }]);
+    const doubled = read(scale.color, 74, 40);
+    scale.release();
+    const opposing = surface("vec4(1.,0.,0.,1.)", "1.");
+    const conflict = refusal(() => optics.light(view, { ...wall, normal: opposing.color }, [lamp]));
+    const invalid = surface("vec4(1.)", "1.", "0.", "uv.x>.7?0.:1.");
+    const depth = refusal(() => optics.light(view, invalid, [lamp]));
+    const partial = optics.light({ ...view, roi: [16, 16, 47, 64] }, invalid, [lamp]);
+    const cropped = partial.report.normals;
+    partial.release();
+    const coincident = refusal(() => optics.light(view, wall, [{ ...point, pos: [0, 0, 1] }]));
+    const unsupported = refusal(() => optics.light(view, wall, [{ ...point, pos: [3, 2, 0.5], shadows: "required" }]));
+    return {
+      renderer, frontal, normal, off, support, printedNormal, unchanged, source, total, blocked, clear, shaded,
+      unknown, certain, contact, ambient, near, far, moved, doubled, conflict, depth, cropped, coincident, unsupported,
+    };
+  } finally {
+    rig.dispose();
+  }
+}
