@@ -66,3 +66,29 @@ export interface PacketReport {
   format:Record<string,unknown>;
 }
 export const packetFields="packet=stream_index,pts,dts,pos,size,flags,duration";
+
+/** Preserve the original edit list alongside the demuxer's edited presentation index. */
+export function movieEdits(file:string){
+  const fd=fs.openSync(file,"r");
+  try{
+    const buf=movieHeader(fd);
+    const children=({start,end}:Pick<Atom,"start"|"end">)=>Array.from(boxes(buf,start,end));
+    const root=children({start:0,end:buf.length});
+    const scale=(box?:Atom)=>box&&buf.readUInt32BE(box.start+(buf[box.start]===1?20:12));
+    const movieScale=scale(root.find(b=>b.type==="mvhd"));
+    return root.filter(b=>b.type==="trak").flatMap(track=>{
+      const list=children(track), edts=list.find(b=>b.type==="edts"),mdia=list.find(b=>b.type==="mdia");
+      const edit=edts&&children(edts).find(b=>b.type==="elst");
+      if(!edit||!mdia)return [];
+      const mediaScale=scale(children(mdia).find(b=>b.type==="mdhd"));
+      const wide=buf[edit.start]===1, count=buf.readUInt32BE(edit.start+4),step=wide?20:12;
+      if(edit.start+8+step*count>edit.end)throw new Error("Truncated edit list");
+      return [{movieScale,mediaScale,entries:Array.from({length:count},(_,i)=>{
+        const p=edit.start+8+i*step;
+        return {duration:wide?buf.readBigUInt64BE(p).toString():buf.readUInt32BE(p),
+          mediaTime:wide?buf.readBigInt64BE(p+8).toString():buf.readInt32BE(p+4),
+          rate:buf.readInt32BE(p+step-4)/65536};
+      })}];
+    });
+  }finally{fs.closeSync(fd)}
+}

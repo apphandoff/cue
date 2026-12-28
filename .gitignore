@@ -10,3 +10,10 @@ scratch/
 /assets/refs/v.0.3_first-test/
 /assets/refs/v.0.3_final-test/
 /assets/statically editing/
+.env
+/_test/
+/.worktrees/
+/.models/
+.venv/
+__pycache__/
+*.pyc

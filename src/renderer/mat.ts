@@ -20,33 +20,13 @@ export function rotZ(deg: number): M4 { const m = ident(), c = Math.cos(rad(deg)
 export function rotX(deg: number): M4 { const m = ident(), c = Math.cos(rad(deg)), s = Math.sin(rad(deg)); m[5] = c; m[6] = s; m[9] = -s; m[10] = c; return m; }
 export function rotY(deg: number): M4 { const m = ident(), c = Math.cos(rad(deg)), s = Math.sin(rad(deg)); m[0] = c; m[2] = -s; m[8] = s; m[10] = c; return m; }
 export function skew(ax: number, ay: number): M4 { const m = ident(); m[4] = Math.tan(rad(ax)); m[1] = Math.tan(rad(ay)); return m; }
-export function persp(d: number): M4 { const m = ident(); if (d > 0) m[11] = -1 / d; return m; }
-
-/** Shared, column-major local transform for layout, preflight and shutter samples. */
-export function localMatrix(pose:import("../math.js").Pose,w:number,h:number,kin={tx:0,ty:0,r:0,s:1}){
-  const ox=pose.pivot_x*w,oy=pose.pivot_y*h;
-  return chain(translate(pose.x+kin.tx,pose.y+kin.ty),translate(ox,oy,pose.z),
-    rotX(pose.rotation_x_deg),rotY(pose.rotation_y_deg),rotZ(pose.rotation_deg+kin.r),
-    skew(pose.skew_x_deg,pose.skew_y_deg),scale(pose.scale_x*kin.s,pose.scale_y*kin.s),translate(-ox,-oy));
-}
-
-export function project(m: M4, x: number, y: number, z = 0): [number, number] {
-  const X = m[0] * x + m[4] * y + m[8] * z + m[12];
-  const Y = m[1] * x + m[5] * y + m[9] * z + m[13];
-  const W = m[3] * x + m[7] * y + m[11] * z + m[15];
-  const w = Math.abs(W) < 1e-6 ? 1e-6 : W;
-  return [X / w, Y / w];
-}
-export function depthOf(m: M4, x: number, y: number): number {
-  return m[2] * x + m[6] * y + m[14];
-}
-
 /** The projection of the local Z=0 plane, in row-major order. */
 export function plane(m:M4){return [m[0],m[4],m[12],m[1],m[5],m[13],m[3],m[7],m[15]];}
 export function inv3(m: number[]): number[] {
   const [a, b, c, d, e, f, g, h, i] = m;
   const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
-  const det = a * A + b * B + c * C || 1e-12;
+  const det = a * A + b * B + c * C;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-14) throw new Error("singular transform");
   return [A / det, -(b * i - c * h) / det, (b * f - c * e) / det, B / det, (a * i - c * g) / det, -(a * f - c * d) / det, C / det, -(a * h - b * g) / det, (a * e - b * d) / det];
 }
 export function mul3(a: number[], b: number[]): number[] {
@@ -54,3 +34,4 @@ export function mul3(a: number[], b: number[]): number[] {
   for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) for (let k = 0; k < 3; k++) o[r * 3 + c] += a[r * 3 + k] * b[k * 3 + c];
   return o;
 }
+
