@@ -82,7 +82,7 @@ export async function mux(req: MuxRequest) {
   const command = [
     "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-y", "-safe", "0", "-f", "concat", "-i", "chunks.ffconcat",
     ...(req.audio ? ["-i", resolve(req.audio)] : []), "-map", "0:v:0",
-    ...(req.audio ? ["-map", "1:a:0", "-c:a", "aac", "-ar", "48000", "-b:a", "192k"] : ["-an"]),
+    ...(req.audio ? ["-map", "1:a:0", "-c:a", "aac", "-ar", "48000", "-b:a", "320k"] : ["-an"]),
     "-map_metadata", "-1", "-c:v", "copy", "-bsf:v", "setts=" + retime, ...tag709,
     "-video_track_timescale", String(videoScale), "-movie_timescale", String(movieScale),
     "-use_editlist", "1", "-movflags", "+faststart+write_colr", "-f", "mp4",

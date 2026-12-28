@@ -175,16 +175,24 @@ async function decodeAudio(path: string, spec: MovieSpec) {
       "ebur128=peak=true:framelog=verbose[stats]",
     "[1:a:0]asplit=2[ref][base]",
     "[ref][sig]asdr[sdr]",
-    "[base][compare]axcorrelate=size=960:algo=best," +
-      "astats=measure_perchannel=DC_offset:measure_overall=none[corr]",
+    // Supply the sliding window its tail context on both inputs. With different
+    // source packet lengths, an early EOF otherwise truncates framesync. Keep
+    // the separate, unpadded decoded count above and assert both exact counts.
+    "[base]apad,asetnsamples=n=960:p=1[left]",
+    "[compare]apad,asetnsamples=n=960:p=1[right]",
+    "[left][right]axcorrelate=size=960:algo=best,atrim=end_sample=" + spec.samples + "," +
+      "astats=measure_perchannel=DC_offset:measure_overall=Number_of_samples[corr]",
   ].join(";");
   const { log } = await mediaCommand([
     "ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-xerror", "-err_detect", "explode",
     "-i", path, "-i", spec.audio!, "-filter_complex", filters,
     "-map", "[stats]", "-map", "[sdr]", "-map", "[corr]", "-vn", "-f", "null", "-",
   ], { signal: spec.signal });
-  const decoded = Number(/Number of samples:\s*(\d+)/.exec(log)?.[1]);
-  if (decoded !== spec.samples) invalid("Decoded AAC duration differs from reference PCM.", decoded, spec.samples);
+  const counts = [...log.matchAll(/Number of samples:\s*(\d+)/g)].map(m => Number(m[1]));
+  if (counts.length !== 2 || counts.some(n => n !== spec.samples)) {
+    invalid("Decoded AAC or correlation duration differs from reference PCM.", counts, spec.samples);
+  }
+  const decoded = counts[0];
   const peak = /Peak level dB:\s*(\S+)/.exec(log)?.[1];
   const rms = /RMS level dB:\s*(\S+)/.exec(log)?.[1];
   const correlation = [...log.matchAll(/DC offset:\s*(\S+)/g)].map(m => metric(m[1]));
