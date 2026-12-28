@@ -56,3 +56,15 @@ py -3.11 tests/vision.review.py _test desk prop park vit
 At mixed samples, signed RGBA16F storage holds `[a(F−I),a]` with a separate confidence plane. In linear BT.709 space, recover `aF = aI + residual` and `(1−a)B = (1−a)I − residual`. The sum recovers the input. With premultiplied artwork G, display `aF + (1−a)G.rgb + (1−G.a)(1−a)B`. No inferred color behind an opaque person is available. `readVisionPlane` returns raw half bits as Uint16Array. A low guide confidence remains an explicit uncertainty at an edge.
 
 The desk run uses the finger gap and microphone as negative prompts. The separate microphone run uses an extra positive on the windscreen. One point on the body alone ambiguously selected the lower shell. The stronger prompt includes the upper microphone and the mount. The first eight park and six upright kitchen frames in their respective test windows were prepared at native 2160 × 3840. Maximum measured edge recombination error was 1.2 × 10⁻⁷. Recombination tests color arithmetic independently of segmentation accuracy. Fine hair, perforated chair highlights, microphone wire and fast finger contacts still need visual judgment at the actual consumer footprint.
+
+## Camera and depth
+
+Camera and dense surface preparation use an explicit `moge` provider. A calibrated OpenCV solve is available for `solve_camera` when native intrinsics are supplied. `reconstruct` returns the selected reference gauge, per-sample K and supported world-to-camera transforms, plus R32F optical-Z, R16F uncertainty, R8 validity and boundary planes. Relative artifacts use `u` units. Metric artifacts require independently recorded K, metres-per-unit, uncertainty and provenance.
+
+The correction is fitted jointly over the requested source presentations. Static background tracks and held-out points provide camera rows. A detected moving face is fitted as a correlated rigid template. Neighboring source PTS can stabilize agreeing surfaces, while disocclusions, matte-side changes and invalid support remain zero in the validity plane. A pinned `previous` artifact freezes its shared samples and rejects a changed gauge or camera support.
+
+Replayable depth evidence is in `_test/runs/I-vision`. The real desk, park, kitchen and room solves produced dense planes for every requested sample. Aerial accepted a translating camera with measured support and nonzero T. Approach preserved a decreasing face depth as the subject moved toward camera. The following unsupported states are explicit. Metric mode without independent calibration returns `calibration_required`, contradictory pins return `constraint_conflict`, and a fixed-camera declaration against coherent kitchen motion returns `fixed_conflict`. A world request without complete pose support returns `pose_unsupported`.
+
+```powershell
+node --import tsx tests/vision.depth.ts metric desk view fixed park kitchen conflict unstable aerial approach room
+```

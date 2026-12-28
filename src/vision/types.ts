@@ -32,6 +32,18 @@ export interface VisionRequest {
   constraints?: {pts: number, uv: XY, z: number, sigma: number}[]
   /** Row-major calibrated intrinsics in oriented pixels. */
   K?: number[]
+  focal?: number
+  /** Only independently measured calibration. Relative depth never supplies these. */
+  calibration?: {
+    K: number[]
+    metresPerUnit: number
+    relativeSigma: number
+    provenance: string
+    focalMm?: number
+    activeWidthMm?: number
+  }
+  /** Optional compatible prior solve. Its shared inner support stays immutable. */
+  previous?: VisionArtifact
   /** Optional pinned input evidence, e.g. subject masks for static pose fitting. */
   subject?: VisionArtifact
 }
@@ -76,7 +88,7 @@ export interface VisionSample extends Presentation {
   H?: number[]
   mesh?: VisionMesh
   /** R=a(F-I),a in matte.rgba, R32F camera Z in z, R16F σZ in sigma. */
-  planes?: Partial<Record<'matte' | 'confidence' | 'z' | 'sigma' | 'validity' | 'normal' | 'raw', VisionPlane>>
+  planes?: Partial<Record<'matte' | 'confidence' | 'z' | 'sigma' | 'validity' | 'normal' | 'raw' | 'boundary' | 'foregroundZ' | 'backgroundZ', VisionPlane>>
   K?: number[]
   /** Row-major 4x4 world-to-camera matrix only for supported poses. */
   T?: number[]
@@ -95,6 +107,8 @@ export interface VisionArtifact {
   samples: VisionSample[]
   basisID?: string
   units?: 'u' | 'm'
+  scope?: 'view' | 'world'
+  scaleSource?: string
   limitations?: string[]
   provenance: Record<string,unknown>
 }

@@ -50,6 +50,14 @@ function profile(req: VisionRequest): {provider: string, models: string[], modul
           'Use rvm for a person, sam for an independent object, sam-rvm for a prompted person or sam-vitmatte for native transformer refinement.')
       return {provider,models:options[provider],modules:['inference','edges','transport','matte']}
     }
+    case 'solve_camera': case 'reconstruct': {
+      const provider = req.provider ?? (req.kind==='solve_camera' && (req.K || req.focal) ? 'opencv' : undefined)
+      if (provider!=='moge' && !(provider==='opencv' && req.kind==='solve_camera' && (req.K || req.focal)))
+        throw new VisionError('vision_provider_unavailable','Select a geometry provider explicitly',provider,
+          'Use moge for a local point-map prior, or supply camera intrinsics for an OpenCV camera solve.')
+      return {provider,models:provider==='opencv'?[]:['moge','pose','face'],
+        modules:['geometry','inference','person','prior','camera','gauge','surface','transport','depth']}
+    }
     case 'track_person': {
       const part = req.part ?? 'head'
       const models = ['pose']
@@ -104,6 +112,30 @@ function validateRequest(req: VisionRequest) {
     throw new VisionError('seed_invalid','Choose a seed inside the oriented source image')
   if (req.kind === 'track_surface' && (req.corners?.length !== 4 || !req.corners.every(uv)))
     throw new VisionError('surface_invalid','Supply four cyclic corners in source UV')
+  if (req.kind==='solve_camera' || req.kind==='reconstruct') {
+    const k = req.calibration?.K ?? req.K
+    if (k && (!Array.isArray(k) || k.length!==9 || !k.every(Number.isFinite) || k[0]<=0 || k[4]<=0 ||
+      k[1]!==0 || k[3]!==0 || k[6]!==0 || k[7]!==0 || k[8]!==1))
+      throw new VisionError('intrinsics_invalid','Expected rectified native camera K with positive focal length')
+    if (req.focal!==undefined && (!Number.isFinite(req.focal) || req.focal<=0 || k))
+      throw new VisionError('intrinsics_invalid','Supply either a positive native focal length or a calibrated matrix')
+    if (req.mode==='metric') {
+      const c = req.calibration
+      if (!k || !c || !c.provenance?.trim() || !Number.isFinite(c.metresPerUnit) || c.metresPerUnit<=0 ||
+          !Number.isFinite(c.relativeSigma) || c.relativeSigma<=0)
+        throw new VisionError('calibration_required','Measured scale and lens calibration require independent provenance',
+          undefined,'Register calibrated intrinsics, metres per unit and relative uncertainty, or choose relative mode.')
+      if (c.focalMm!==undefined || c.activeWidthMm!==undefined) {
+        const w = s.rotation%180?s.height:s.width
+        if (!(c.focalMm && c.activeWidthMm && c.focalMm>0 && c.activeWidthMm>0) ||
+            Math.abs(c.focalMm*w/c.activeWidthMm/k[0]-1)>.02)
+          throw new VisionError('lens_calibration_required','The supplied lens and active sensor width disagree with K')
+      }
+    }
+    if (req.constraints?.some(c=>!Number.isSafeInteger(c.pts) || !uv(c.uv) ||
+          !Number.isFinite(c.sigma) || c.sigma<=0 || !Number.isFinite(c.z) || c.z<=0))
+      throw new VisionError('constraint_invalid','Expected a source presentation, UV, positive camera Z and uncertainty')
+  }
   if (req.subject && (req.subject.source.digest !== s.digest || req.subject.source.stream !== s.stream))
     throw new VisionError('basis_conflict','Subject observation belongs to another source')
 }
@@ -232,7 +264,7 @@ export async function prepareVision(req: VisionRequest, opt: VisionOptions): Pro
   const kernels = Object.fromEntries(await Promise.all(['worker','common',...modules].map(async m=>
     [m,hash(await readFile(path.join(home,m+'.py'),'utf8').then(s=>s.replace(/\r\n/g,'\n')))])))
   const provenance = {provider,models:selected,versions,kernels}
-  const input = {...req, provider,source,subject:req.subject?.digest}
+  const input = {...req, provider,source,subject:req.subject?.digest,previous:req.previous?.digest}
   const key = hash(canonical({input,provenance}))
   const dest = path.join(opt.dir,key)
   if (await stat(dest).catch(()=>null)) {
@@ -245,7 +277,8 @@ export async function prepareVision(req: VisionRequest, opt: VisionOptions): Pro
   await mkdir(temp,{recursive:true})
   try {
     const subject = req.subject && await readVisionArtifact(opt.dir,req.subject.key,req.subject.digest)
-    const result = await executeWorker(executable,{...req,subject},temp,opt,key,selected)
+    const previous = req.previous && await readVisionArtifact(opt.dir,req.previous.key,req.previous.digest)
+    const result = await executeWorker(executable,{...req,provider,subject,previous},temp,opt,key,selected)
     const body = {...result,key,kind:req.kind,source,ref:req.ref,timeBase:source.timeBase,
       provenance:{...provenance,...result.provenance}}
     const artifact: VisionArtifact = {...body,digest:hash(canonical(body))}
