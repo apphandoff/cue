@@ -1,7 +1,7 @@
 import { OpticsError, type XY, type Rect } from "./model.js";
 
 type GL = WebGL2RenderingContext;
-export type Format = "rgba" | "float" | "z" | "sigma" | "validity";
+export type Format = "rgba" | "float" | "z" | "sigma" | "validity" | "bytes";
 export interface Target {
   texture: WebGLTexture;
   size: XY;
@@ -45,7 +45,7 @@ export class OpticalDevice {
   private readonly depth: WebGLRenderbuffer;
   private readonly dummy: WebGLTexture;
   private readonly maxTexture: number;
-  private readonly maxSamplers: number;
+  readonly maxSamplers: number;
   private readonly maxPool = 128 * 1024 * 1024;
   private poolBytes = 0;
   private attachments = 0;
@@ -57,13 +57,15 @@ export class OpticalDevice {
       throw new OpticsError("device_unavailable", "Optical rendering requires float targets and high precision.");
     }
     this.maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-    this.maxSamplers = gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS);
+    this.maxSamplers = Math.min(16, gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS));
     this.fb = resource(gl.createFramebuffer());
     this.depth = resource(gl.createRenderbuffer());
     this.dummy = resource(gl.createTexture());
+    const previous = gl.getParameter(gl.TEXTURE_BINDING_2D);
     gl.bindTexture(gl.TEXTURE_2D, this.dummy);
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 1, 1);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.bindTexture(gl.TEXTURE_2D, previous);
     this.check("initialization");
   }
 
@@ -84,7 +86,7 @@ export class OpticalDevice {
       return t;
     }
     const [internal, bytes] = {
-      rgba: [g.RGBA16F, 8], float: [g.RGBA32F, 16], z: [g.R32F, 4], sigma: [g.R16F, 2], validity: [g.R8, 1],
+      rgba: [g.RGBA16F, 8], float: [g.RGBA32F, 16], z: [g.R32F, 4], sigma: [g.R16F, 2], validity: [g.R8, 1], bytes: [g.RGBA8, 4],
     }[format];
     const texture = resource(g.createTexture());
     g.bindTexture(g.TEXTURE_2D, texture);

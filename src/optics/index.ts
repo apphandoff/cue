@@ -1,4 +1,6 @@
 import { OpticalDevice, Scope } from "./gpu.js";
+import { drawState, uploadState } from "./state.js";
+import { uploadEvidence, splitMaterials, type OpticalPlane } from "./evidence.js";
 import { resolveFocus, type ApertureDraw, type FocusResult } from "./focus.js";
 import { illuminate, type LightingResult } from "./light.js";
 import { viewBounds, type Lens, type OpticalView, type Surface, type ViewLight } from "./model.js";
@@ -6,6 +8,7 @@ import { viewBounds, type Lens, type OpticalView, type Surface, type ViewLight }
 export * from "./model.js";
 export * from "./planes.js";
 export * from "./transform.js";
+export type { OpticalPlane } from "./evidence.js";
 export type { LightingResult, VisibilityReport } from "./light.js";
 export { apertureOffset, type ApertureDraw, type ApertureView, type FocusResult } from "./focus.js";
 
@@ -20,13 +23,29 @@ export class Optics {
     viewBounds(view);
     const scope = new Scope(this.gpu, view.size);
     try {
-      const result = run(scope);
-      this.gpu.finish();
-      return result;
+      return drawState(this.gpu.gl, this.gpu.maxSamplers, () => {
+        const result = run(scope);
+        this.gpu.finish();
+        return result;
+      });
     } catch (error) {
       scope.release();
       throw error;
     }
+  }
+
+  upload(plane: OpticalPlane, raw: ArrayBuffer) {
+    const scope = new Scope(this.gpu, plane.size);
+    try {
+      return uploadState(this.gpu.gl, () => uploadEvidence(scope, plane, raw));
+    } catch (error) {
+      scope.release();
+      throw error;
+    }
+  }
+
+  split(view: OpticalView, plate: WebGLTexture, matte: WebGLTexture) {
+    return this.resolve(view, scope => splitMaterials(scope, plate, matte));
   }
 
   focus(view: OpticalView, surfaces: Surface[], lens: Lens, draw?: ApertureDraw): FocusResult {

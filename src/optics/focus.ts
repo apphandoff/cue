@@ -181,7 +181,9 @@ function prepare(scope: Scope, layer: Surface, lens: Lens, roi: Rect) {
 function shift(scope: Scope, surface: Surface, blur: Target, disk: XY, fixed: boolean, held: Target[]): Surface {
   if (fixed) {
     if (!surface.backgroundContribution) return surface;
-    const color = scope.allocate();
+    // Dividing bB by b can produce a repeating fraction. Preserve float
+    // precision until it is multiplied by transmittance in the resolve.
+    const color = scope.allocate("float");
     held.push(color);
     scope.gpu.draw(color, normalizeMaterial, { source: surface.color });
     return { ...surface, color: color.texture, backgroundContribution: false };

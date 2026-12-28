@@ -96,6 +96,88 @@ export function focusProbe() {
   }
 }
 
+export function evidenceProbe() {
+  const rig = setup([47, 39]);
+  const { optics, view, renderer, gpu, read, surface } = rig;
+  const gl = gpu.gl;
+  try {
+    const plate = surface("vec4(.25,.5,.75,1.)", "1.");
+    const count = view.size[0] * view.size[1];
+    const residual = new Uint16Array(4 * count);
+    for (let i = 0; i < count; i++) {
+      residual.set([0x2c00, 0xac00, 0, 0x3400], i * 4); // +1/16, −1/16, 0, .25
+    }
+    const input = { size: view.size, channels: 4, dtype: "f16" } as const;
+    const holder = gl.createTexture(), pack = gl.createBuffer(), unpack = gl.createBuffer();
+    const sentinel = gl.createSampler();
+    const vao = gl.createVertexArray();
+    const draw = gl.createFramebuffer(), readBuffer = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, draw);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, readBuffer);
+    gl.enable(gl.BLEND);
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.depthMask(false);
+    gl.depthFunc(gl.GREATER);
+    gl.blendFunc(gl.DST_COLOR, gl.SRC_COLOR);
+    gl.colorMask(true, false, true, false);
+    gl.bindVertexArray(vao);
+    gl.viewport(1, 2, 3, 4);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, holder);
+    gl.bindSampler(3, sentinel);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack);
+    gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, unpack);
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 65);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 8);
+    gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 2);
+    gl.pixelStorei(gl.PACK_SKIP_PIXELS, 4);
+    const retained = () => gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING) === draw &&
+      gl.getParameter(gl.READ_FRAMEBUFFER_BINDING) === readBuffer && gl.isEnabled(gl.BLEND) &&
+      gl.isEnabled(gl.DEPTH_TEST) && gl.isEnabled(gl.SCISSOR_TEST) && gl.getParameter(gl.DEPTH_FUNC) === gl.GREATER &&
+      !gl.getParameter(gl.DEPTH_WRITEMASK) && gl.getParameter(gl.BLEND_SRC_RGB) === gl.DST_COLOR &&
+      gl.getParameter(gl.COLOR_WRITEMASK).join() === "true,false,true,false" && gl.getParameter(gl.VIEWPORT).join() === "1,2,3,4" &&
+      gl.getParameter(gl.ACTIVE_TEXTURE) === gl.TEXTURE3 && gl.getParameter(gl.TEXTURE_BINDING_2D) === holder &&
+      gl.getParameter(gl.SAMPLER_BINDING) === sentinel && gl.getParameter(gl.VERTEX_ARRAY_BINDING) === vao &&
+      gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING) === pack && gl.getParameter(gl.PIXEL_UNPACK_BUFFER_BINDING) === unpack &&
+      gl.getParameter(gl.UNPACK_ROW_LENGTH) === 65 && gl.getParameter(gl.UNPACK_SKIP_ROWS) === 2 &&
+      gl.getParameter(gl.UNPACK_ALIGNMENT) === 8 && gl.getParameter(gl.PACK_SKIP_PIXELS) === 4;
+    const original = retained();
+    const matte = optics.upload(input, residual.buffer);
+    const z = optics.upload({ size: view.size, channels: 1, dtype: "f32" }, new Float32Array(count).fill(1.125).buffer);
+    const mask = optics.upload({ size: view.size, channels: 1, dtype: "u8" }, new Uint8Array(count).fill(255).buffer);
+    const uploaded = retained();
+    const sizeError = refusal(() => optics.upload(input, new ArrayBuffer(1)));
+    const split = optics.split(view, plate.color, matte.texture);
+    const splitOK = retained();
+    const light = optics.light(view, { ...plate, z: z.texture, color: split.person, validity: mask.texture },
+      [{ direction: [0, 0, -1], color: [1, 1, 1], power: 1 }]);
+    const lightOK = retained();
+    const frame = optics.focus(view, [
+      { ...plate, color: split.person }, { ...plate, color: split.background, backgroundContribution: true },
+    ], { focus: 1, gain: 24, limit: 14 });
+    const focusOK = retained();
+    const missing = refusal(() => optics.focus(view, [{ ...plate, color: split.person }], { focus: 1, gain: 24, limit: 14 }));
+    const rejectedOK = retained();
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
+    gl.pixelStorei(gl.PACK_SKIP_PIXELS, 0);
+    gl.bindSampler(3, null);
+    const result = { renderer, original, uploaded, splitOK, lightOK, focusOK, rejectedOK, sizeError, missing,
+      person: read(split.person), background: read(split.background), reconstructed: read(frame.color),
+      lit: read(light.color), depth: read(z.texture)[0], valid: read(mask.texture)[0] };
+    frame.release();
+    light.release();
+    split.release();
+    matte.release();
+    z.release();
+    mask.release();
+    return result;
+  } finally {
+    rig.dispose();
+  }
+}
+
 export function lightProbe() {
   const rig = setup([99, 81]);
   const { optics, view, surface, read, renderer } = rig;

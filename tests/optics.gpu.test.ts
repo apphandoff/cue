@@ -91,3 +91,17 @@ test("WebGL2 lights only the additional irradiance and exposes supported and unk
   assert.equal(r.coincident.code, "light_coincident");
   assert.equal(r.unsupported.code, "shadow_unknown");
 });
+
+test("prepared signed half residuals preserve both edge colors and restore the renderer state even on errors", async t => {
+  const r = await probe("evidenceProbe");
+  t.diagnostic(r.renderer);
+  for (const field of ["original", "uploaded", "splitOK", "lightOK", "focusOK", "rejectedOK"] as const) assert.equal(r[field], true, field);
+  assert.equal(r.sizeError.code, "plane_extent");
+  assert.equal(r.missing.code, "missing_background");
+  assert.deepEqual(r.person, [0.125, 0.0625, 0.1875, 0.25]);
+  assert.deepEqual(r.background, [0.125, 0.4375, 0.5625, 0.75]);
+  assert.deepEqual(r.reconstructed, [0.25, 0.5, 0.75, 1]);
+  assert.equal(r.depth, 1.125);
+  assert.equal(r.valid, 1);
+  assert.ok(r.lit[1] > r.person[1]);
+});
