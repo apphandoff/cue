@@ -1,0 +1,366 @@
+"""Prompted pose, face and anatomical hand observations.
+
+The pose establishes identity, orientation and per-frame crops. The face and
+hand models provide the actually requested landmarks, including on a distant
+person whose face would disappear after whole-frame detector resizing.
+"""
+from contextlib import ExitStack
+from dataclasses import dataclass
+import re
+
+import cv2 as cv
+import mediapipe as mp
+import numpy as np
+
+from common import VisionFailure
+from geometry import flow, norm, orientation, project, similarity, smooth
+
+
+NAMES = ("nose left_eye_inner left_eye left_eye_outer right_eye_inner right_eye right_eye_outer "
+         "left_ear right_ear mouth_left mouth_right left_shoulder right_shoulder left_elbow "
+         "right_elbow left_wrist right_wrist left_pinky right_pinky left_index right_index "
+         "left_thumb right_thumb left_hip right_hip left_knee right_knee left_ankle right_ankle "
+         "left_heel right_heel left_foot_index right_foot_index").split()
+# Forehead, eye corners, bridge and cheek points. Neither lips nor jaw are rigid.
+RIGID = [33,263,133,362,168,6,197,5,4,127,356,116,345,10,151]
+POSE_IDS = [0,2,5,7,8,11,12,23,24]
+
+
+def side_index(left, mirrored):
+    return 1 if left == mirrored else 0
+
+
+def request_part(name):
+    if name=="head":
+        return "face",[33,263]
+    if name in ("waist","chest"):
+        return "pose",([24,23] if name=="waist" else [12,11])
+    hand = re.fullmatch(r"(left|right)_(index|wrist|hand\.(\d+))",name)
+    if hand:
+        index = {"index":8,"wrist":0}.get(hand[2],int(hand[3] or 0))
+        if index<=20:
+            return "hand",[index]
+    match = re.fullmatch(r"(face|pose)\.(\d+)",name)
+    if match and int(match[2]) < (478 if match[1]=="face" else 33):
+        return match[1],[int(match[2])]
+    if name in NAMES:
+        return "pose",[NAMES.index(name)]
+    raise VisionFailure("part_invalid","Unknown or out-of-range anatomical landmark",name)
+
+
+def box_iou(a,b):
+    overlap = np.maximum(0,np.minimum(a[1],b[1])-np.maximum(a[0],b[0])).prod()
+    union = np.prod(a[1]-a[0])+np.prod(b[1]-b[0])-overlap
+    return overlap / max(1.,union)
+
+
+@dataclass
+class Detection:
+    pts: np.ndarray
+    visibility: np.ndarray
+    rect: np.ndarray
+    span: float
+    mode: str
+    crop: list
+    hint_z: np.ndarray
+
+    @classmethod
+    def from_landmarks(cls, landmarks, crop, mode):
+        left,top,width,height = crop
+        pts = np.array([(p.x*width+left,p.y*height+top) for p in landmarks])
+        z = np.array([p.z*width for p in landmarks])
+        visible = np.array([min(1. if p.visibility is None else p.visibility,
+                                1. if p.presence is None else p.presence) for p in landmarks])
+        side = {"pose":[11,12],"face":[234,454],"hand":[5,17]}[mode]
+        span = norm(pts[side[0]]-pts[side[1]])
+        support = pts[visible>.40]
+        if span<4 or len(support)<4:
+            return None
+        pad = {"pose":.18,"face":.02,"hand":.1}[mode]*span
+        rect = np.stack([support.min(0)-pad,support.max(0)+pad])
+        return cls(pts,visible,rect,span,mode,crop,z)
+
+
+def choose(candidates, seed=None, previous=None):
+    """Select by prompt once, then require agreement with a previous observation."""
+    if previous is None:
+        valid = [p for p in candidates if seed is None or
+                 ((seed>=p.rect[0]) & (seed<=p.rect[1])).all()]
+        info = {"candidates":len(candidates),"inside":len(valid)}
+        if len(valid)!=1:
+            return None,("identity_ambiguous" if len(valid)>1 else "seed_outside" if candidates else "person_missing"),info
+        return valid[0],None,info
+    options = []
+    for p in candidates:
+        if p.mode!=previous.mode:
+            continue
+        ids = np.asarray(POSE_IDS if p.mode=="pose" else RIGID)
+        visible = ids[np.minimum(p.visibility[ids],previous.visibility[ids])>.45]
+        if len(visible)<4:
+            continue
+        residual = np.median(norm(p.pts[visible]-previous.pts[visible])) / previous.span
+        overlap = box_iou(previous.rect,p.rect)
+        options.append((float(residual+1-overlap),residual,overlap,p))
+    if not options:
+        return None,"person_missing",{"candidates":len(candidates)}
+    options.sort(key=lambda v:v[0])
+    cost, residual, overlap, p = options[0]
+    info = dict(candidates=len(candidates),normalizedResidual=residual,iou=overlap)
+    if residual>=.20:
+        return None,"identity_lost",info
+    if len(options)>1:
+        info["margin"] = options[1][0]-cost
+        if info["margin"]<.15:
+            return None,"identity_ambiguous",info
+    return p,None,info
+
+
+def square(size, center, width):
+    w,h = size
+    side = int(min(w,h,max(80,round(width))))
+    left,top = np.clip(np.rint(center-side/2),[0,0],[w-side,h-side]).astype(int)
+    return [int(left),int(top),side,side]
+
+
+def image(rgb,crop,limit):
+    x,y,w,h = crop
+    array = rgb[y:y+h,x:x+w]
+    scale = min(1.,limit/max(w,h))
+    if scale<1:
+        array = cv.resize(array,None,fx=scale,fy=scale,interpolation=cv.INTER_AREA)
+    return mp.Image(image_format=mp.ImageFormat.SRGB,data=np.ascontiguousarray(array))
+
+
+class Detectors:
+    def __init__(self, models, stack):
+        self.models = {}
+        api = mp.tasks.vision
+        for part in ("pose","face","hand"):
+            if part not in models:
+                continue
+            options = {f"num_{part}s":4,f"min_{part}_detection_confidence":.42,
+                       f"min_{part}_presence_confidence":.45}
+            cls = part.capitalize()+"Landmarker"
+            settings = getattr(api,cls+"Options")(
+                base_options=mp.tasks.BaseOptions(model_asset_path=models[part]),**options)
+            self.models[part] = stack.enter_context(getattr(api,cls).create_from_options(settings))
+
+    def detect(self,rgb,kind,crop=None):
+        crop = crop or [0,0,rgb.shape[1],rgb.shape[0]]
+        result = self.models[kind].detect(image(rgb,crop,960 if kind=="pose" else 640))
+        landmarks = getattr(result,kind+"_landmarks")
+        found = []
+        for j,items in enumerate(landmarks):
+            detection = Detection.from_landmarks(items,crop,kind)
+            if detection is None:
+                continue
+            if kind=="hand":
+                label = result.handedness[j][0]
+                detection.side = label.category_name.lower()
+                detection.score = float(label.score)
+            found.append(detection)
+        return found
+
+    def face(self,rgb,body):
+        if body.mode=="face":
+            return body,None,{}
+        crop = square(rgb.shape[1::-1],body.pts[0],1.60*body.span)
+        faces = self.detect(rgb,"face",crop)
+        ranked = sorted(((norm(f.pts[1]-body.pts[0])/body.span,f) for f in faces),key=lambda v:v[0])
+        info = dict(candidates=len(faces),crop=crop)
+        if not ranked or ranked[0][0]>.25:
+            return None,"face_missing",info
+        info["relativeDistance"] = ranked[0][0]
+        if len(ranked)>1 and ranked[1][0]-ranked[0][0]<.15:
+            return None,"identity_ambiguous",info
+        return ranked[0][1],None,info
+
+    def hand(self,rgb,body,side,mirrored):
+        offset = side_index(side=="left",mirrored)
+        wrist = body.pts[15+offset]
+        opposite = body.pts[16-offset]
+        info = dict(side=side,poseJoint=15+offset,poseVisibility=body.visibility[15+offset])
+        if body.visibility[15+offset]<.45:
+            return None,"wrist_occluded",info
+        center = wrist+.21*(wrist-body.pts[13+offset])
+        region = square(rgb.shape[1::-1],center,1.42*body.span)
+        options = []
+        for crop in (region,None):
+            for p in self.detect(rgb,"hand",crop):
+                distance = norm(p.pts[0]-wrist)/body.span
+                other = norm(p.pts[0]-opposite)/body.span
+                label = p.side if not mirrored else ("left" if p.side=="right" else "right")
+                if distance>.27 or (other+.03<distance and body.visibility[16-offset]>.55):
+                    continue
+                if label!=side and p.score>.75:
+                    continue
+                cost = distance + (.1 if label!=side else 0.)
+                options.append((cost,p,distance))
+            if options:
+                break
+        if not options:
+            return None,"hand_missing",info
+        options.sort(key=lambda v:v[0])
+        if len(options)>1 and options[1][0]-options[0][0]<.15:
+            return None,"identity_ambiguous",info
+        _,p,distance = options[0]
+        info.update(crop=p.crop,detectorHand=p.side,handednessScore=p.score,wristDistance=distance)
+        return p,None,info
+
+
+def anchor(obs,kind,ids):
+    points = obs.pts
+    if np.min(obs.visibility[ids])<.50:
+        return None
+    if kind=="face":
+        a,b = points[[33,263]]
+        rigid = points[RIGID]
+    elif kind=="hand":
+        a,b = points[[5,17]]
+        rigid = points[[0,5,9,13,17]]
+    else:
+        pair = ids if len(ids)==2 else [12,11]
+        a,b = points[pair]
+        rigid = points[[11,12,23,24]]
+    if norm(b-a)<4:
+        return None
+    return np.mean(points[ids],axis=0),orientation(b-a),norm(b-a),rigid
+
+
+def refine(g0,g1,previous,current,span,rigid,rigid_before):
+    """Check a detector displacement against a local independent motion fit.
+    A failed fit never substitutes a prediction for an unseen landmark."""
+    radius = max(13.,min(110.,span*(.24 if not rigid else .66)))
+    mask = np.zeros_like(g0)
+    cv.circle(mask,tuple(np.rint(previous-.5).astype(int)),round(radius),255,-1)
+    features = cv.goodFeaturesToTrack(g0,42,.01,4,mask=mask,blockSize=5)
+    if features is None or len(features)<6:
+        return current,0.,{}
+    features = features.reshape(-1,2)+.5
+    guess = features+current-previous
+    if rigid:
+        try:
+            guess = project(similarity(rigid_before[0],rigid_before[1]),features)
+        except ValueError:
+            return current,0.,{}
+    p, valid, _ = flow(g0,g1,features,guess,fb=1.,crop=True)
+    if valid.sum()<6:
+        return current,0.,{}
+    x, y = features[valid],p[valid]
+    m, support = cv.estimateAffinePartial2D(x,y,method=cv.RANSAC,ransacReprojThreshold=2.)
+    if m is None or support.sum()<6:
+        return current,0.,{}
+    ok = support.ravel().astype(bool)
+    residual = norm(x[ok]@m[:,:2].T+m[:,2]-y[ok])
+    try:
+        h = similarity(x[ok],y[ok],1/(.5+residual**2))
+    except ValueError:
+        return current,0.,{}
+    estimate = project(h,previous)
+    error = norm(estimate-current)
+    info = dict(features=int(ok.sum()),medianError=np.median(residual),innovation=error)
+    if error>max(6.,span*.15) or np.median(residual)>1.5:
+        return current,error,info
+    # Use observed image motion to suppress detector jitter while staying tied
+    # to this frame's measured anatomy rather than integrating drift.
+    k = .58 if rigid else .26
+    return current+k*(estimate-current),error,info
+
+
+def prepare(job):
+    req = job.request
+    name = req.get("part","head")
+    kind,ids = request_part(name)
+    mirrored = req.get("mirrored",False)
+    if kind=="pose" and mirrored:
+        ids = [NAMES.index(NAMES[i].replace("left_","right_")) if NAMES[i].startswith("left_")
+               else NAMES.index(NAMES[i].replace("right_","left_")) if NAMES[i].startswith("right_")
+               else i for i in ids]
+    s = job.source
+    size = np.array(s.grid())
+    seed = np.array(req["seed"])*size if req.get("seed") is not None else None
+    job.provenance.update(grid=size,poseMaxSide=960,cropMaxSide=640,mirrored=mirrored,
+                          visibilityThreshold=.5,part=name,model=kind,landmarks=ids)
+    convert = lambda frame:s.image(frame,tuple(size))
+    completed = 0
+    with ExitStack() as stack:
+        detector = Detectors(job.models,stack)
+        for end,step in [(job.last,1),(job.first,-1)]:
+            if step<0 and job.ref==job.first:
+                continue
+            previous = None
+            last = None
+            template = None
+            identity_mode = "pose"
+            for i,rgb in s.walk(job.ref,end,convert,block=12):
+                if step<0 and i==job.ref:
+                    previous,last,template,identity_mode = initial
+                    continue
+                completed += 1
+                job.progress("landmarks",completed)
+                candidates = detector.detect(rgb,identity_mode)
+                if not candidates and i==job.ref and kind=="face":
+                    identity_mode = "face"
+                    candidates = detector.detect(rgb,"face")
+                body,reason,meta = choose(candidates,seed,previous)
+                support = dict(identity=meta,identityMode=identity_mode,model=kind,landmarks=ids)
+                observation = body
+                if body is not None:
+                    previous = body
+                    if kind=="face":
+                        observation,reason,support["face"] = detector.face(rgb,body)
+                    elif kind=="hand":
+                        side = name.split("_")[0]
+                        observation,reason,support["hand"] = detector.hand(rgb,body,side,mirrored)
+                result = anchor(observation,kind,ids) if observation else None
+                if result is None:
+                    reason = reason or "landmark_uncertain"
+                    if i==job.ref:
+                        raise VisionFailure(reason,"No unambiguous visible anchor at the reference",support,
+                            "Choose a reference showing the requested part and an interior identity seed.")
+                    job.result[i] = dict(visible=False,reason=reason,support=support)
+                    last = None
+                    continue
+                center,axes,scale,rigid = result
+                support.update(visibility=observation.visibility[ids],rawLandmarks=observation.pts[ids]/size,
+                               span=scale,crop=observation.crop)
+                if kind=="face":
+                    support.update(rigidIndices=RIGID,rigidUV=rigid/size,relativeZ=observation.hint_z[RIGID]/size[0])
+                gray = cv.cvtColor(rgb,cv.COLOR_RGB2GRAY)
+                corrected,innovation = center,0.
+                if last is not None:
+                    old,gray0,rigid0,previous_scale = last
+                    corrected,innovation,local = refine(gray0,gray,old,center,scale,kind=="face",(rigid0,rigid))
+                    support["local"] = local
+                    displacement = norm(center-old)
+                    if (displacement>max(8.,body.span*.30) and innovation>max(8.,scale*.15)
+                        or scale/previous_scale<.45 or scale/previous_scale>2.2):
+                        job.result[i] = dict(visible=False,reason="landmark_jump",support=support)
+                        last = None
+                        continue
+                if np.any(center<0) or np.any(center>=size):
+                    if i==job.ref:
+                        raise VisionFailure("landmark_offscreen","Reference landmark is outside the image")
+                    job.result[i] = dict(visible=False,reason="landmark_offscreen",support=support)
+                    last = None
+                    continue
+                if template is None:
+                    template = rigid
+                if kind=="face":
+                    # Orientation and visible span remain the eye line, even
+                    # through out-of-plane turns. Rigid fit quantifies distortion.
+                    h = similarity(template,rigid)
+                    err = norm(project(h,template)-rigid)
+                    h = similarity(template,rigid,1/(1+err**2))
+                    support["rigidResidual"] = np.median(norm(project(h,template)-rigid))
+                sigma = {"face":.008,"pose":.022,"hand":.03}[kind]*scale
+                sigma = max(.65,sigma)+min(5.,innovation*.15)
+                sigma *= min(s.size)/min(size)
+                support["detectedUV"] = center/size
+                job.result[i] = dict(visible=True,rawUV=corrected/size,axes=axes,scale=scale/size[0],
+                                     support=support,_sigma=sigma)
+                last = (corrected,gray,rigid,scale)
+                if i==job.ref:
+                    initial = (previous,last,template,identity_mode)
+    smooth(job.result,s,acceleration={"pose":4500,"face":2100,"hand":11000}[kind])
+    job.finish("mediapipe-"+kind+"-lk-rts",limitations=["2D source observation only"])
