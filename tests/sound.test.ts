@@ -1,0 +1,140 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mixAudio, validateAudio, prepareAudio, HZ, type AudioSpan } from "../src/sound/index.js";
+import { fileHash } from "../src/sound/io.js";
+
+function ffmpeg(...args: string[]) {
+  return execFileSync("ffmpeg", ["-nostdin", "-v", "error", ...args], { encoding: "utf8", windowsHide: true });
+}
+
+function measure(path: string, filter: string, key: string) {
+  const astats = "astats=metadata=1:reset=1,ametadata=mode=print:key=lavfi.astats." + key + ":file=-";
+  const text = ffmpeg("-i", path, "-af", filter + "," + astats, "-f", "null", "-");
+  const measurements = [...text.matchAll(/pts:\s*(\d+)[^\n]*\nlavfi\.astats\.[^=\r\n]+=([^\r\n]+)/g)];
+  assert(measurements.length > 0, "FFmpeg returned no astats metrics");
+  return measurements.map(m => ({ sample: Number(m[1]), level: m[2] === "-inf" ? -Infinity : Number(m[2]) }));
+}
+function decodedHash(path: string, start = 0, end?: number) {
+  const trim = "atrim=start_sample=" + start + (end == null ? "" : ":end_sample=" + end);
+  return ffmpeg("-i", path, "-vn", "-af", trim, "-c:a", "pcm_f32le", "-f", "hash", "-").trim();
+}
+function peakSample(path: string, at: number) {
+  const trim = "atrim=start_sample=" + (at - 64) + ":end_sample=" + (at + 64) + ",asetnsamples=n=1:p=0";
+  return measure(path, trim, "Overall.Peak_level").sort((a, b) => b.level - a.level)[0].sample;
+}
+async function temporary(fn: (dir: string) => Promise<void>) {
+  const dir = await mkdtemp(join(tmpdir(), "cue-sound-test-"));
+  try { await fn(dir); }
+  finally { await rm(dir, { recursive: true, force: true, maxRetries: 3 }); }
+}
+function fixture(dir: string, name: string, filter: string, length = 2) {
+  const path = join(dir, name + ".wav");
+  ffmpeg("-f", "lavfi", "-i", "aevalsrc=" + filter + ":s=48000:d=" + length, "-c:a", "pcm_f32le", "-y", path);
+  return path;
+}
+function span(path: string, id: string, duration: number): AudioSpan {
+  return { path, id, channels: 1, sourceStart: 0, sourceEnd: duration, outStart: 0, outEnd: duration };
+}
+
+test("synchronous split and range replay, automated gain, pan, duck and retime", () => temporary(async dir => {
+  const voice = fixture(dir, "voice", "0.2*sin(2*PI*440*t)|0.3*sin(2*PI*220*t)");
+  const bed = fixture(dir, "bed", "0.16");
+  const out = join(dir, "split.wav");
+  const options = { start: 0, end: 2 * HZ, out, cacheDir: dir };
+  const a = { ...span(voice, "host", HZ), channels: 2 };
+  const b = { ...a, outStart: HZ, outEnd: HZ * 2, sourceStart: HZ, sourceEnd: HZ * 2 };
+  const rendered = await mixAudio([a, b], options);
+  assert.equal(rendered.samples, HZ * 2);
+  assert.equal(rendered.clipped, 0);
+  assert.equal(decodedHash(out), decodedHash(voice), "a contiguous cut must not touch production PCM");
+  const spans: AudioSpan[] = [
+    a, { ...b, sourceStart: HZ + 12000 },
+    { ...span(bed, "bed", HZ * 2), gain: t => -5 + t / HZ, pan: t => t / HZ - 1, fade: [480, 2000],
+      duck: "host", reduction: 9 },
+  ];
+  const full = join(dir, "full.wav");
+  await mixAudio(spans, { ...options, out: full });
+  for (const [start, end] of [[15133, 22734], [46667, 74112], [87000, 96000]]) {
+    const out = join(dir, "partial.wav");
+    await mixAudio(spans, { ...options, start, end, out });
+    assert.equal(decodedHash(out), decodedHash(full, start, end));
+  }
+  const cold = join(dir, "independent.wav");
+  await mixAudio(spans, { ...options, out: cold, cacheDir: undefined });
+  assert.equal(decodedHash(cold), decodedHash(full));
+}));
+
+test("duck follows mapped pre-fader RMS, preserves silence and decays in dB", () => temporary(async dir => {
+  const voice = fixture(dir, "trigger", "if(between(t\\,0.4\\,1.2)\\,0.4\\,0)");
+  const bed = fixture(dir, "bed", "0.16");
+  const out = join(dir, "duck.wav");
+  const spans: AudioSpan[] = [
+    { ...span(voice, "host", 2 * HZ), gain: -200 },
+    { ...span(bed, "bed", 2 * HZ), pan: -1, duck: "host", reduction: 9 },
+  ];
+  await mixAudio(spans, { start: 0, end: 2 * HZ, out });
+  const db = measure(out, "asetnsamples=n=480:p=0", "1.Peak_level");
+  assert(Math.abs(db[15].level - 20 * Math.log10(0.16)) < .001);
+  assert(Math.abs(db[15].level - db[105].level - 9) < .001);
+  assert(db[130].level > db[108].level && db[130].level < db[175].level && db[175].level < db[15].level);
+}));
+
+test("positive retime holds pitch and closes on the target sample", () => temporary(async dir => {
+  const path = fixture(dir, "calibration", "0.1*sin(2*PI*440*t)");
+  for (const rate of [0.5, 1.25, 2.5]) {
+    const end = 2 * HZ / rate;
+    const out = join(dir, "stretch.wav");
+    const r = await mixAudio([{ ...span(path, "sound", HZ*2), outEnd:end }], { start: 0, end, out });
+    assert.equal(r.samples, end);
+    const crossings = measure(out, "asetnsamples=n=" + end + ":p=0", "1.Zero_crossings");
+    assert(Math.abs(crossings[0].level * HZ / (2 * end) - 440) < 1.5, "pitch changed at " + rate);
+  }
+}));
+
+test("lagging stream origin, aligned impulse and AAC priming", () => temporary(async dir => {
+  const path = fixture(dir, "marker", "if(eq(n\\,12345)\\,0.5\\,0)");
+  const origin = 500, marker = origin + 12345;
+  const out = join(dir, "diagnostic.wav");
+  const input = { ...span(path, "accent", HZ * 2), origin, pan: -1 };
+  const at = HZ + 211;
+  await mixAudio([{ ...input, outStart: at - marker, outEnd: at - marker + HZ*2 }], {
+    start: 0, end: HZ * 2, out,
+  });
+  const encoded = join(dir, "diagnostic.m4a");
+  ffmpeg("-i", out, "-c:a", "aac", "-b:a", "192k", "-y", encoded);
+  assert.equal(peakSample(out, at), at);
+  assert.equal(peakSample(encoded, at), at);
+}));
+
+test("onset selection is sample-local and excludes the decoder window boundary", {
+  skip: !process.env.CUE_TEST_SPEECH && "set CUE_TEST_SPEECH=1 to run Python acoustic analysis",
+}, () => temporary(async dir => {
+  const path = fixture(dir, "impulse", "if(eq(n\\,12345)\\,0.5\\,0)");
+  const evidence = await prepareAudio({ path, digest: await fileHash(path), start: 0, end: 2 * HZ,
+    origin: 500, channels: 1, kind: "transient", cacheDir: dir });
+  assert.equal(evidence.transients.length, 1);
+  assert.equal(evidence.transients[0].sample, 12845);
+}));
+
+test("invalid maps, sidechains, clipping and cancellation are explicit", () => temporary(async dir => {
+  const path = fixture(dir, "signal", "0.9");
+  const input = span(path, "voice", HZ);
+  assert.throws(() => validateAudio([{ ...input, sourceEnd: 0 }]), { code: "audio_reverse" });
+  assert.throws(() => validateAudio([{ ...input, channels: 0 }]), { code: "stream_missing" });
+  assert.throws(() => validateAudio([input, input]), { code: "audio_overlap" });
+  assert.throws(() => validateAudio([{ ...input, duck: "effect" }, { ...input, id: "effect", duck: "voice" }]),
+    { code: "duck_cycle" });
+  const out = join(dir, "mix.wav");
+  const r = await mixAudio([{ ...input, gain: 6 }], { start: 0, end: HZ, out });
+  assert.equal(r.clipped, 2 * HZ);
+  assert(r.peak > 1);
+  const control = new AbortController();
+  await writeFile(out, "last good");
+  await assert.rejects(mixAudio([input], { start: 0, end: HZ, out, signal: control.signal,
+    onProgress: () => control.abort() }), { name: "AbortError" });
+  assert.equal(await readFile(out, "utf8"), "last good");
+}));
