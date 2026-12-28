@@ -79,6 +79,8 @@ export interface PrepareAudioRequest extends AudioSource {
   /** Per-request permission to submit previously unobserved speech windows. */
   allowRemote?: boolean;
   timed?: TimedToken[];
+  /** Optional source evidence for preserving uniquely matched correction IDs. */
+  prior?: AudioEvidence;
   cacheDir?: string;
   signal?: AbortSignal;
   onProgress?: (done: number, total: number) => void;

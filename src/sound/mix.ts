@@ -86,10 +86,15 @@ class Envelope {
 async function resolvePieces(session: AudioSession, tracks: Map<string, Track>, req: MixRequest) {
   const pieces: Piece[] = [];
   const meters = new Map<string, Float64Array>();
-  const first = new Set<number>(), last = new Set<number>();
+  const first = new Map<number, AudioSpan[]>(), last = new Map<number, AudioSpan[]>();
+  const mark = (map: Map<number, AudioSpan[]>, key: number, span: AudioSpan) => {
+    const list = map.get(key) ?? [];
+    list.push(span);
+    map.set(key, list);
+  };
   let from = req.start;
   for (const track of tracks.values()) {
-    for (const s of track.spans) { first.add(s.outStart); last.add(s.outEnd); }
+    for (const s of track.spans) { mark(first, s.outStart, s); mark(last, s.outEnd, s); }
     if (!track.source || track.start >= req.end || track.end <= req.start) continue;
     const sidechain = tracks.get(track.source)!;
     track.meter = new Envelope();
@@ -97,16 +102,16 @@ async function resolvePieces(session: AudioSession, tracks: Map<string, Track>, 
     from = Math.min(from, sidechain.start);
   }
   for (const [id, owner] of tracks) {
-    for (const [i, span] of owner.spans.entries()) {
+    for (const span of owner.spans) {
       if (span.outStart >= req.end || span.outEnd <= (meters.has(id) ? from : req.start)) continue;
       const source = await session.decode(span);
       const duration = span.outEnd - span.outStart;
       const { plane, start } = await stretch(session, source, span.sourceStart, span.sourceEnd - span.sourceStart, duration);
-      const prev = owner.spans[i - 1], next = owner.spans[i + 1];
-      const left = prev && connected(prev, span), right = next && connected(span, next);
-      // De-click only editorial discontinuities. A split or subrange adds no ramp.
-      const rampIn = !left && last.has(span.outStart) ? Math.min(EDGE, duration) : 0;
-      const rampOut = !right && first.has(span.outEnd) ? Math.min(EDGE, duration) : 0;
+      // Continuity belongs to the recording and its controls, even when a split
+      // has given the two sides different occurrence identities.
+      const before = last.get(span.outStart), after = first.get(span.outEnd);
+      const rampIn = before && !before.some(prev => connected(prev, span)) ? Math.min(EDGE, duration) : 0;
+      const rampOut = after && !after.some(next => connected(span, next)) ? Math.min(EDGE, duration) : 0;
       pieces.push({ owner, span, plane, start, rampIn, rampOut });
     }
   }
@@ -115,7 +120,11 @@ async function resolvePieces(session: AudioSession, tracks: Map<string, Track>, 
 
 function connected(a: AudioSpan, b: AudioSpan) {
   return a.outEnd === b.outStart && a.sourceEnd === b.sourceStart &&
-    (a.digest || a.path) === (b.digest || b.path) && a.stream === b.stream && a.origin === b.origin;
+    (a.digest || a.path) === (b.digest || b.path) && a.stream === b.stream && (a.origin ?? 0) === (b.origin ?? 0) &&
+    a.duck === b.duck && (a.id === b.id || (
+      parameter(a.gain, a.outEnd - 1, 0) === parameter(b.gain, b.outStart, 0) &&
+      parameter(a.pan, a.outEnd - 1, 0) === parameter(b.pan, b.outStart, 0)
+    ));
 }
 
 function parameter(value: Control | undefined, at: number, fallback: number) {

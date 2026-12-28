@@ -6,7 +6,7 @@ import { AudioSession, asBytes, checkRange, child, fileHash, fingerprint, valida
 import { HZ, SoundError, type AudioEvidence, type AudioToken, type PrepareAudioRequest, type TimedToken, type Window } from "./types.js";
 
 import { remoteSpeech } from "./remote.js";
-import { normalizeWord } from "./words.js";
+import { normalizeWord, survivingTokenIds } from "./words.js";
 
 const worker = fileURLToPath(new URL("./evidence.py", import.meta.url));
 
@@ -59,15 +59,21 @@ function bindEvidence(data: Analysis, req: PrepareAudioRequest, key: string): Au
     origin: req.origin ?? 0, timeBase: [1, HZ],
   };
   checkTokens(data.tokens);
-  const digest = fingerprint([key, data]);
-  const tokens: AudioToken[] = data.tokens.map(t => {
+  // Reconciliation changes identity, never acoustic measurements or cache keys.
+  const prior = req.prior;
+  const old = prior && prior.metadata.source === req.digest && prior.metadata.stream === metadata.stream ? prior.tokens : [];
+  const ids = survivingTokenIds(old, data.tokens);
+  const corrected = ids.some((id, i) => id !== data.tokens[i].id);
+  const digest = corrected ? fingerprint([key, data, ids]) : fingerprint([key, data]);
+  const tokens: AudioToken[] = data.tokens.map((t, index) => {
     const normalized = normalizeWord(t.original);
     const stable = [req.digest, req.stream, t.speaker, normalized, t.startSample, t.endSample];
     return {
-      ...t, id: t.id || "w" + fingerprint(stable).slice(0, 24), normalized,
+      ...t, id: ids[index] || "w" + fingerprint(stable).slice(0, 24), normalized,
       sampleRate: HZ, sourcePTS: t.startSample, provider: t.provider ?? data.provider, evidenceDigest: digest,
     };
   });
+  checkTokens(tokens);
   const { state, provider, voice, transients, unresolved } = data;
   return {
     state, provider, digest, metadata, sampleRate: HZ,
@@ -153,7 +159,7 @@ export async function prepareAudio(req: PrepareAudioRequest): Promise<AudioEvide
     const evidence = bindEvidence(result, req, key);
     if (path) {
       const work = join(session.dir, randomUUID() + ".json");
-      await writeFile(work, JSON.stringify({ data: result, digest: evidence.digest }));
+      await writeFile(work, JSON.stringify({ data: result, digest: fingerprint([key, result]) }));
       req.signal?.throwIfAborted();
       await rename(work, path);
     }

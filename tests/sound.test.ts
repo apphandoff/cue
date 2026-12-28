@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mixAudio, validateAudio, prepareAudio, HZ, type AudioSpan } from "../src/sound/index.js";
 import { reconcileWindows, speechWindows } from "../src/sound/remote.js";
+import { survivingTokenIds } from "../src/sound/words.js";
 import { fileHash } from "../src/sound/io.js";
 
 function ffmpeg(...args: string[]) {
@@ -52,6 +53,8 @@ test("synchronous split and range replay, automated gain, pan, duck and retime",
   assert.equal(rendered.samples, HZ * 2);
   assert.equal(rendered.clipped, 0);
   assert.equal(decodedHash(out), decodedHash(voice), "a contiguous cut must not touch production PCM");
+  await mixAudio([a, { ...b, id: "continuation" }], options);
+  assert.equal(decodedHash(out), decodedHash(voice), "splitting an occurrence identity must not add a dip");
   const spans: AudioSpan[] = [
     a, { ...b, sourceStart: HZ + 12000 },
     { ...span(bed, "bed", HZ * 2), gain: t => -5 + t / HZ, pan: t => t / HZ - 1, fade: [480, 2000],
@@ -177,3 +180,14 @@ test("abrupt isolated attacks survive positive speed changes exactly once", () =
     assert(Math.abs(rms.level - 10 * Math.log10(.25 / end)) < .00001, "one impulse must not become several");
   }
 }));
+
+test("corrected transcript retains identities only for unique, monotone source overlap", () => {
+  const word = (text: string, startSample: number, endSample: number, id?: string) =>
+    ({ original: text, startSample, endSample, id });
+  const old = [word("Turn", 0, 100, "a"), word("left", 100, 200, "b"), word("left", 200, 300, "c")];
+  assert.deepEqual(survivingTokenIds(old, [word("turn.", 3, 110), word("left", 210, 282)]), ["a", "c"]);
+  assert.deepEqual(survivingTokenIds(old, [word("left", 125, 245)]), [undefined]);
+  assert.deepEqual(survivingTokenIds(old, [word("left", 125, 155), word("left", 160, 200)]), [undefined, undefined]);
+  assert.deepEqual(survivingTokenIds(old, [word("left", 110, 180, "pinned")]), ["pinned"]);
+  assert.deepEqual(survivingTokenIds(old, [word("left", 50, 120), word("turn", 51, 99)]), [undefined, undefined]);
+});
