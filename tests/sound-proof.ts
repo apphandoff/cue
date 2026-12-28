@@ -27,6 +27,7 @@ async function speech(alias: string, suffix: string, end: number, origin = 0) {
   };
   const result = await prepareAudio(request);
   assert.equal((await prepareAudio(request)).digest, result.digest);
+  assert.equal((await prepareAudio({ ...request, prior: result })).digest, result.digest);
   await writeFile(join(dir, alias + ".json"), JSON.stringify(result, null, 2));
   console.log(alias, { state: result.state, count: result.tokens.length, unresolved: result.unresolved.length });
   return { result, request };

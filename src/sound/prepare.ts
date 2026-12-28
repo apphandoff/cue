@@ -63,13 +63,15 @@ function bindEvidence(data: Analysis, req: PrepareAudioRequest, key: string): Au
   const prior = req.prior;
   const old = prior && prior.metadata.source === req.digest && prior.metadata.stream === metadata.stream ? prior.tokens : [];
   const ids = survivingTokenIds(old, data.tokens);
-  const corrected = ids.some((id, i) => id !== data.tokens[i].id);
+  const defaults = data.tokens.map(t => t.id || "w" + fingerprint([
+    req.digest, req.stream, t.speaker, normalizeWord(t.original), t.startSample, t.endSample,
+  ]).slice(0, 24));
+  const corrected = ids.some((id, i) => id != null && id !== defaults[i]);
   const digest = corrected ? fingerprint([key, data, ids]) : fingerprint([key, data]);
   const tokens: AudioToken[] = data.tokens.map((t, index) => {
     const normalized = normalizeWord(t.original);
-    const stable = [req.digest, req.stream, t.speaker, normalized, t.startSample, t.endSample];
     return {
-      ...t, id: ids[index] || "w" + fingerprint(stable).slice(0, 24), normalized,
+      ...t, id: ids[index] || defaults[index], normalized,
       sampleRate: HZ, sourcePTS: t.startSample, provider: t.provider ?? data.provider, evidenceDigest: digest,
     };
   });
