@@ -87,7 +87,7 @@ def acoustic_onsets(samples, offset, start, end):
             a = k * hop + width // 2
             b = min(len(x), (k + 1) * hop + width)
             slope = np.abs(np.diff(x[a-1:b]))
-            sample = offset + a + int(np.argmax(slope))
+            sample = int(offset + a + np.argmax(slope))
             if start <= sample < end:
                 candidates.append(dict(sample=sample, strength=float(flux[k]), channel=channel))
     # Suppress duplicates across channels and within each 50 ms neighborhood.
