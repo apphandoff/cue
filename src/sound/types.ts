@@ -21,6 +21,10 @@ export interface AudioSpan extends AudioSource {
   outEnd: number;
   sourceStart: number;
   sourceEnd: number;
+  /** Exact source/project slope before each boundary is rounded to samples. */
+  rate?: readonly [numerator: number, denominator: number];
+  /** A source discontinuity before this knot can be smaller than one sample. */
+  sourceJump?: boolean;
   gain?: Control;
   pan?: Control;
   /** Occurrence id of the mapped, pre-fader sidechain. */

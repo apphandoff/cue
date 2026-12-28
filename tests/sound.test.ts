@@ -191,3 +191,34 @@ test("corrected transcript retains identities only for unique, monotone source o
   assert.deepEqual(survivingTokenIds(old, [word("left", 110, 180, "pinned")]), ["pinned"]);
   assert.deepEqual(survivingTokenIds(old, [word("left", 50, 120), word("turn", 51, 99)]), [undefined, undefined]);
 });
+
+test("a redundant knot cannot restart the time stretch or alter surrounding PCM", () => temporary(async dir => {
+  const path = fixture(dir, "voice", "0.15*sin(2*PI*(200+37*t)*t)|0.12*cos(2*PI*(320+19*t)*t)");
+  const full = { ...span(path, "talk", 96000), channels: 2, outEnd: 76800, fade: [512, 512] as const };
+  const original = join(dir, "continuous.wav"), split = join(dir, "split.wav");
+  const options = { start: 0, end: 76800, cacheDir: dir };
+  await mixAudio([full], { ...options, out: original });
+  for (const [out, source, rate] of [
+    [20500, 25625, undefined],
+    // Exact split at source sample 25626 maps to project sample 20500.8.
+    // Rounding each boundary independently makes the integer slopes differ.
+    [20501, 25626, [5,4]],
+  ] as const) {
+    const pieces = [
+      { ...full, rate, outEnd: out, sourceEnd: source },
+      { ...full, rate, outStart: out, sourceStart: source },
+    ];
+    await mixAudio(pieces, { ...options, out: split });
+    assert.equal(decodedHash(split), decodedHash(original));
+    const start = out - 291, end = out + 10020;
+    await mixAudio(pieces, { start, end, out: split });
+    assert.equal(decodedHash(split), decodedHash(original, start, end));
+    await mixAudio([{ ...pieces[0] }, { ...pieces[1], gain: -10 }], { ...options, out: split });
+    assert.equal(decodedHash(split, 0, out), decodedHash(original, 0, out));
+    assert.notEqual(decodedHash(split, out), decodedHash(original, out));
+    // A source edit smaller than one sample still terminates the stretch.
+    await mixAudio([pieces[0], { ...pieces[1], sourceJump: true }], { ...options, out: split });
+    const trim = "atrim=start_sample=" + (out-1) + ":end_sample=" + (out+1) + ",asetnsamples=n=2:p=0";
+    assert.equal(measure(split, trim, "Overall.Peak_level")[0].level, -Infinity);
+  }
+}));

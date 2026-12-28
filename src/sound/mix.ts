@@ -34,6 +34,9 @@ export function validateAudio(spans: readonly AudioSpan[]) {
         "Mute or detach production sound on this occurrence.");
     }
     checkRange(sourceStart, sourceEnd, id);
+    if (span.rate && (span.rate.length !== 2 || span.rate.some(n => !Number.isSafeInteger(n) || n <= 0))) {
+      throw new SoundError("audio_rate", "An audio slope needs two positive integers.", id);
+    }
     if (span.fade?.some(n => n < 0 || !Number.isSafeInteger(n))) {
       throw new SoundError("fade_range", "Fade durations must be nonnegative sample counts.", id);
     }
@@ -83,6 +86,24 @@ class Envelope {
   }
 }
 
+/** Stretch one continuous change of clock, then apply authored controls on
+ * each span. A redundant split must not reset waveform alignment. */
+function* runs(spans: AudioSpan[]) {
+  let begin = 0;
+  for (let i = 1; i <= spans.length; i++) {
+    const prev = spans[i - 1], next = spans[i];
+    if (next && connected(prev, next) && sameSlope(prev, next)) continue;
+    yield spans.slice(begin, i);
+    begin = i;
+  }
+}
+
+function sameSlope(a: AudioSpan, b: AudioSpan) {
+  const [ap, aq] = a.rate ?? [a.sourceEnd - a.sourceStart, a.outEnd - a.outStart];
+  const [bp, bq] = b.rate ?? [b.sourceEnd - b.sourceStart, b.outEnd - b.outStart];
+  return BigInt(ap) * BigInt(bq) === BigInt(bp) * BigInt(aq);
+}
+
 async function resolvePieces(session: AudioSession, tracks: Map<string, Track>, req: MixRequest) {
   const pieces: Piece[] = [];
   const meters = new Map<string, Float64Array>();
@@ -102,24 +123,29 @@ async function resolvePieces(session: AudioSession, tracks: Map<string, Track>, 
     from = Math.min(from, sidechain.start);
   }
   for (const [id, owner] of tracks) {
-    for (const span of owner.spans) {
-      if (span.outStart >= req.end || span.outEnd <= (meters.has(id) ? from : req.start)) continue;
-      const source = await session.decode(span);
-      const duration = span.outEnd - span.outStart;
-      const { plane, start } = await stretch(session, source, span.sourceStart, span.sourceEnd - span.sourceStart, duration);
-      // Continuity belongs to the recording and its controls, even when a split
-      // has given the two sides different occurrence identities.
-      const before = last.get(span.outStart), after = first.get(span.outEnd);
-      const rampIn = before && !before.some(prev => connected(prev, span)) ? Math.min(EDGE, duration) : 0;
-      const rampOut = after && !after.some(next => connected(span, next)) ? Math.min(EDGE, duration) : 0;
-      pieces.push({ owner, span, plane, start, rampIn, rampOut });
+    const needed = meters.has(id) ? from : req.start;
+    for (const run of runs(owner.spans)) {
+      const a = run[0], b = run[run.length - 1];
+      if (a.outStart >= req.end || b.outEnd <= needed) continue;
+      const source = await session.decode(a);
+      const { plane, start } = await stretch(
+        session, source, a.sourceStart, b.sourceEnd - a.sourceStart, b.outEnd - a.outStart,
+      );
+      for (const span of run) {
+        if (span.outStart >= req.end || span.outEnd <= needed) continue;
+        const before = last.get(span.outStart), after = first.get(span.outEnd);
+        const edge = Math.min(EDGE, span.outEnd - span.outStart);
+        const rampIn = before && !before.some(prev => connected(prev, span)) ? edge : 0;
+        const rampOut = after && !after.some(next => connected(span, next)) ? edge : 0;
+        pieces.push({ owner, span, plane, start: start + (span.outStart - a.outStart), rampIn, rampOut });
+      }
     }
   }
   return { pieces, meters, from };
 }
 
 function connected(a: AudioSpan, b: AudioSpan) {
-  return a.outEnd === b.outStart && a.sourceEnd === b.sourceStart &&
+  return !b.sourceJump && a.outEnd === b.outStart && a.sourceEnd === b.sourceStart && a.channels === b.channels &&
     (a.digest || a.path) === (b.digest || b.path) && a.stream === b.stream && (a.origin ?? 0) === (b.origin ?? 0) &&
     a.duck === b.duck && (a.id === b.id || (
       parameter(a.gain, a.outEnd - 1, 0) === parameter(b.gain, b.outStart, 0) &&
