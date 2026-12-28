@@ -49,6 +49,10 @@ test("arc inversion preserves non-uniform speed, separate contours and exact tri
   assert.throws(() => flatten(path, 1, [0.7, 0.3]), { code: "trim_invalid" });
   const shape = parsePath("M0 0 C0 100 100 -100 100 0");
   assert.ok(flatten(shape, 10)[0].points.length > flatten(shape, 1)[0].points.length);
+  const crop = flatten(shape, 2, [0.14, 0.9])[0];
+  near(crop.points[0], point(shape, 0.14, 2));
+  near(crop.points.at(-1)!, point(shape, 0.9, 2));
+  assert.ok(crop.points.length <= flatten(shape, 2)[0].points.length * 2, "arc brackets must not become stroke geometry");
 });
 
 function area({ positions: p, frontCount }: Mesh): number {

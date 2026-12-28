@@ -2,7 +2,11 @@ import { InkError, finite, positive } from "./error.js";
 import { at, type Contour, type Outline, type Point } from "./outline.js";
 
 type Span = Point[];
-interface Arc { control: Span; start: number; end: number; contour: number }
+interface Arc {
+  control: Span; start: number; end: number; contour: number;
+  /** Original Bézier and parameter interval. Arc lookup samples must never become stroke vertices. */
+  source: Span; from: number; to: number;
+}
 interface Table { arcs: Arc[]; length: number; scale: number }
 export interface Polyline { points: Point[]; closed: boolean }
 
@@ -64,25 +68,26 @@ function complexity(): never {
 function table(outline: Outline, scale: number): Table {
   positive(scale, "scale");
   const cached = tables.get(outline);
-  if (cached && cached.scale >= scale) return cached;
+  if (cached && cached.scale === scale) return cached;
   const arcs: Arc[] = [];
   let length = 0;
   // The control polygon and chord bracket the exact length. Split the error budget
   // down the tree so the sum of all leaf errors stays below .02 design pixels.
   const count = outline.contours.reduce((n, c) => n + c.curves.length + 1, 0);
-  function add(p: Span, contour: number, budget: number, depth: number) {
+  function add(p: Span, contour: number, budget: number, depth: number, source = p, from = 0, to = 1) {
     if (depth > 28 || arcs.length > 1_000_000) complexity();
     const chord = distance(p[0], p[p.length - 1]);
     let polygon = 0;
     for (let i = 1; i < p.length; i++) polygon += distance(p[i - 1], p[i]);
     if (polygon - chord > budget) {
       const [a, b] = split(p, 0.5);
-      add(a, contour, budget / 2, depth + 1);
-      add(b, contour, budget / 2, depth + 1);
+      const mid = (from + to) / 2;
+      add(a, contour, budget / 2, depth + 1, source, from, mid);
+      add(b, contour, budget / 2, depth + 1, source, mid, to);
     } else if (polygon > 0) {
       const start = length;
       length += Math.max(chord, Math.min(polygon, integrate(p)));
-      arcs.push({ control: p, start, end: length, contour });
+      arcs.push({ control: p, start, end: length, contour, source, from, to });
     }
   }
   outline.contours.forEach((c, i) => {
@@ -211,7 +216,7 @@ export function flatten(outline: Outline, scale = 1, trim: Point = [0, 1]): Poly
   }
 
   const path = table(outline, scale);
-  const left = trim[0] * path.length, right = trim[1] * path.length;
+  const right = trim[1] * path.length;
   const paths: Polyline[] = [];
   let contour = -1, points: Point[] = [];
   function flush() {
@@ -220,11 +225,18 @@ export function flatten(outline: Outline, scale = 1, trim: Point = [0, 1]): Poly
       paths.push(finish(points, closed));
     }
   }
-  for (const arc of path.arcs) {
-    if (arc.end <= left) continue;
+  if (!path.arcs.length) return [];
+  const [start, u] = locate(path, trim[0]);
+  const [end, v] = locate(path, trim[1]);
+  const first = path.arcs[start], last = path.arcs[end];
+  for (let i = start; i <= end; i++) {
+    const arc = path.arcs[i];
     if (arc.start >= right) break;
-    const a = invert(arc, left), b = invert(arc, right);
-    let p = arc.control;
+    if (i > start && arc.source === path.arcs[i - 1].source) continue;
+    const a = arc.source === first.source ? first.from + u * (first.to - first.from) : 0;
+    const b = arc.source === last.source ? last.from + v * (last.to - last.from) : 1;
+    if (a >= b) continue;
+    let p = arc.source;
     if (b < 1) p = split(p, b)[0];
     if (a > 0) p = split(p, a / b)[1];
     if (contour !== arc.contour) {

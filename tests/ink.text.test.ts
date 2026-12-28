@@ -139,6 +139,18 @@ test("a changing fit moves a real outlined counter and leaves its glyph identity
   assert.ok(fill.vertexCount > 20);
 });
 
+test("native serif curves form consistently wound, nondegenerate triangles at upload precision", () => {
+  const run = layout("Office", { font: "serif", width: 560 });
+  for (const glyph of run.glyphs) for (const weight of [0, 4]) {
+    const m = mesh(glyph.outline, { weight, trim: [0.1, 0.9] });
+    const p = m.positions;
+    assert.ok(m.frontCount > 0);
+    for (let i = 0; i < p.length; i += 9) {
+      assert.ok((p[i + 3] - p[i]) * (p[i + 7] - p[i + 1]) - (p[i + 4] - p[i + 1]) * (p[i + 6] - p[i]) < 0);
+    }
+  }
+});
+
 test("part reconciliation follows unique words, mandatory grapheme matches and unchanged glyph identities", () => {
   const a = layout("One decision"), b = layout("One careful decision");
   assert.equal(remapPart(a, b, "word", 1), 2);

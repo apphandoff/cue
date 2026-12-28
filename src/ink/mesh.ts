@@ -150,13 +150,15 @@ function triangles(rings: Point[][], depth: number): Mesh {
     for (let i = 0; i < 6; i++) normals.push(dy / length, -dx / length, 0);
   }
   tessellate(rings, false, (p, edge) => {
-    points.push(p);
+    points.push([Math.fround(p[0]), Math.fround(p[1])]);
     edges.push(edge);
     if (points.length < 3) return;
     const [a, b, c] = points;
     // Scene +Z points away from the camera. Reverse the positive tessellator
     // winding for the front face and retain it for the rear.
-    front.push(...a, 0, ...c, 0, ...b, 0);
+    const twiceArea = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    if (twiceArea > 0) front.push(...a, 0, ...c, 0, ...b, 0);
+    if (twiceArea < 0) front.push(...a, 0, ...b, 0, ...c, 0);
     if (depth > 0) {
       if (edges[0]) wall(a, b);
       if (edges[1]) wall(b, c);
@@ -197,7 +199,13 @@ export function mesh(outline: Outline, options: MeshOptions = {}): Mesh {
   if (known) return known;
   const paths = flatten(outline, scale, weight > 0 ? options.trim : undefined);
   const rings = weight > 0 ? strokeRings(paths, weight / 2, scale, options) : fillRings(paths, outline.groups);
-  const result = triangles(rings, depth);
+  // A stroke assembled from adjacent segments contains many internal edges.
+  // Resolve their union before triangulation so only the silhouette is uploaded.
+  const edges: Point[][] = [];
+  if (weight > 0) {
+    tessellate(rings, true, p => edges[edges.length - 1].push(p), () => edges.push([]));
+  }
+  const result = triangles(weight > 0 ? edges : rings, depth);
   if (meshes.size >= 12) meshes.delete(meshes.keys().next().value!);
   meshes.set(key, result);
   return result;
