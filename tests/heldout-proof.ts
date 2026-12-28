@@ -19,6 +19,8 @@ change: hit.peak = 9f
 change: accent.fill = "#4CA6A8"`},0,true);
 const after=await send("05-after",{op:"render",rev:changed.rev!,kind:"mp4",out:file("after.mp4")});
 assert.equal(after.result.frames,120);
+assert.notEqual(after.result.digest,before.result.digest);
+assert.equal(after.result.audio.samples,192000);
 const probe=spawnSync("ffprobe",["-v","error","-show_entries","format=duration:stream=index,codec_type,nb_frames,start_time,duration","-of","json",after.result.path],{encoding:"utf8"});
 assert.equal(probe.status,0,probe.stderr);
 save("ffprobe.json",JSON.parse(probe.stdout));
