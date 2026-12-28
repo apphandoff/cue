@@ -39,6 +39,17 @@ function profile(req: VisionRequest): {provider: string, models: string[], modul
   switch (req.kind) {
     case 'track_point': case 'track_surface':
       return {provider:'opencv',models:[],modules:['geometry','patch',...(req.mode==='deform'?['deform']:[])]}
+    case 'isolate_subject': {
+      const provider = req.provider
+      const sam = ['sam_encoder','sam_decoder']
+      const options: Record<string,string[]> = {
+        rvm:['rvm'],sam,'sam-rvm':[...sam,'rvm'],'sam-vitmatte':[...sam,'rvm','vitmatte']
+      }
+      if (!provider || !Object.hasOwn(options,provider))
+        throw new VisionError('vision_provider_unavailable','Select a local matte provider explicitly',provider,
+          'Use rvm for a person, sam for an independent object, sam-rvm for a prompted person or sam-vitmatte for native transformer refinement.')
+      return {provider,models:options[provider],modules:['inference','edges','transport','matte']}
+    }
     case 'track_person': {
       const part = req.part ?? 'head'
       const models = ['pose']
@@ -89,7 +100,7 @@ function validateRequest(req: VisionRequest) {
     (i>0 && (q.pts<=a[i-1].pts || q.displayID<=a[i-1].displayID))))
     throw new VisionError('vision_samples_invalid','Expected strictly ordered source presentations and a reference PTS')
   if ((req.seed && !uv(req.seed)) || (['track_point','isolate_subject'].includes(req.kind) && !req.seed)
-    || req.negative?.some(p=>!uv(p)))
+    || req.positive?.some(p=>!uv(p)) || req.negative?.some(p=>!uv(p)))
     throw new VisionError('seed_invalid','Choose a seed inside the oriented source image')
   if (req.kind === 'track_surface' && (req.corners?.length !== 4 || !req.corners.every(uv)))
     throw new VisionError('surface_invalid','Supply four cyclic corners in source UV')

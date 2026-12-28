@@ -12,6 +12,8 @@ def run():
     kind = job.request["kind"]
     if kind in ("track_point","track_surface"):
         from patch import prepare
+    elif kind == "isolate_subject":
+        from matte import prepare
     elif kind == "track_person":
         from person import prepare
     else:

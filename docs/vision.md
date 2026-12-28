@@ -37,3 +37,22 @@ Replayable kernel requests and evidence are in `_test/runs/G-vision`. The diagno
 - A fixed-axis LK window lost support on 462 of 1136 roof presentations as the camera moved. Warping the entire measurement window by the current estimated plane recovered 1136/1136. The median withheld residual was .078 px. The worst per-frame median was .202 px. Residuals are measured on a 1080 px short side.
 - The desk shirt provided only 56 reliable corners for a 64-cell deformation. The request returned `surface_textureless`. The moving plaid textile in kitchen at PTS 860–940/600 gave five supported samples, with a worst independent median of .97 px.
 - Kitchen face tracking preserved all 24 unevenly timed presentations from 2520 to 2981/600, and the first 30 presentations in park supported a face track. Small face detection relies on the pose-derived crop.
+
+## Native edges
+
+Choose a local provider explicitly. Install weights using the same checksum-pinned installer.
+
+```powershell
+py -3.11 src/vision/install.py rvm sam_encoder sam_decoder vitmatte
+node --import tsx tests/vision.edges.ts desk prop park kitchen rvm vit
+py -3.11 tests/vision.review.py _test desk prop park vit
+```
+
+- `rvm` uses recurrent MobileNetV3 matting on the selected person. It requires one positive seed. It cannot separate a prop intersecting a person.
+- `sam` uses SAM 2.1 Hiera Tiny point prompts for independent objects. A weak or contradictory selection is rejected. Specify `positive` and `negative` lists of extra UV points for an ambiguous object.
+- `sam-rvm` combines the prompted selection with recurrent portrait coverage and bidirectional DIS flow. Small people receive a second, fixed-extent crop, inverted before accumulation. This removed an observed false foreground above the park subject caused by tree texture.
+- `sam-vitmatte` additionally runs ViTMatte-S on native 1024² trimap tiles, with halos and cosine-weighted overlap. The fixed tile size is part of the pinned ONNX graph. This is the slowest provider and the most useful for fine contacts. None of these providers uploads media or implicitly changes to another model.
+
+At mixed samples, signed RGBA16F storage holds `[a(F−I),a]` with a separate confidence plane. In linear BT.709 space, recover `aF = aI + residual` and `(1−a)B = (1−a)I − residual`. The sum recovers the input. With premultiplied artwork G, display `aF + (1−a)G.rgb + (1−G.a)(1−a)B`. No inferred color behind an opaque person is available. `readVisionPlane` returns raw half bits as Uint16Array. A low guide confidence remains an explicit uncertainty at an edge.
+
+The desk run uses the finger gap and microphone as negative prompts. The separate microphone run uses an extra positive on the windscreen. One point on the body alone ambiguously selected the lower shell. The stronger prompt includes the upper microphone and the mount. The first eight park and six upright kitchen frames in their respective test windows were prepared at native 2160 × 3840. Maximum measured edge recombination error was 1.2 × 10⁻⁷. Recombination tests color arithmetic independently of segmentation accuracy. Fine hair, perforated chair highlights, microphone wire and fast finger contacts still need visual judgment at the actual consumer footprint.

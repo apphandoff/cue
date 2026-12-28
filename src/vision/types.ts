@@ -21,6 +21,7 @@ export interface VisionRequest {
   ref: number
   /** Coordinates throughout are oriented uncropped source UV, top left (0,0). */
   seed?: XY
+  positive?: XY[]
   negative?: XY[]
   part?: string
   mirrored?: boolean
