@@ -10,6 +10,11 @@ Resumed 2026-12-28 17:38 UTC. The earlier log lagged the working tree. Public en
 - [x] F fresh held-out film. `tests/heldout-proof.ts F-heldout` created a kitchen edit, delivered before.mp4 and after.mp4 from separate revisions, then changed copy, event peak and accent color in one request. Each is 120 frames, 4.000 s with 192000 PCM samples. FFprobe reports video and AAC from time zero. Muted native playback reports 120 decoded frames and visual strips show the longer title and changed accent. The browser review dropped 7–9 callbacks under full machine load while the encoded cadence stayed exact.
 - [x] G–I and K evidence prepared. Vision commit `5826886` adds local OpenCV/MoGe camera, dense z/sigma/normals/validity and relative depth. Its real desk/park/kitchen/aerial run accepted dense samples, showed approach depth decreasing and returned explicit `calibration_required`, `constraint_conflict`, `fixed_conflict` and `pose_unsupported` refusals. Optics commits `f1acf16`, `8841d12`, docs `91a43b9` pass 10 WebGL tests and real desk evidence. A full receiver with 21% normal disagreement is refused, while split reconstruction recombines within 9.2e-5. Missing background/aperture support remains an explicit diagnostic. Backend attachment and pass export wiring are still open.
 
+## Final verification after the spatial slice
+
+- `npm run build` passes. `npm test` reports 58 passed and 1 intentionally skipped speech test. `node --import tsx --test tests/vision.test.ts` reports 2 passed. The depth negative controls run from the root cache and return the expected calibration, constraint and fixed-motion diagnostics.
+- The public backend remains intentionally explicit about unsupported diagnostic passes. `render.passes` fails with `pass_unsupported` until a producer can supply an actual plane. It does not write a counterfeit Z, normal or validity image. Captured subject/depth/light preparation is public and pinned, but final picture attachment and pass export are still Phase 2 work.
+
 ## First moving picture · initial notes
 
 Working on the backend from the reset commit 7736edf. No previous todo existed. Inputs remain read-only. Use the repository root for all commands. Runs live under `_test/runs/<gate>-<name>`. Only commit code, tests, replayable recipes, documentation and this record. Keep media, weights and credentials local.
