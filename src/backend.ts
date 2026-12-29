@@ -6,6 +6,7 @@ import {type Project,type Descriptor,type FormatInput,readProject,head,checkBase
 import {type Rat,type Range,intersect,cmp,max} from "./clock.js";
 import {checked,id,instant,literalTime,scalar,mediaNode,visible} from "./graph.js";
 import {applyDirect,mutationSchema,links,controls,type GraphMutation} from "./direct.js";
+import {inputsFor} from "./inputs.js";
 import {selector,dialogue} from "./anchors.js";
 import {Session} from "./evaluation.js";
 import {validate} from "./validate.js";
@@ -142,7 +143,7 @@ export async function execute(directory:string,input:Request,opt:ExecuteOptions=
       invalidate(s);
       const diagnostics=validate(s);
       const impact=affected(dir,old,p,changed);
-      const dependencies=Object.fromEntries(Object.entries(p.bindings).filter(([key])=>impact.nodes.includes(key.split(":").at(-1)!)));
+      const dependencies=Object.fromEntries(inputsFor(s,impact.nodes.filter(id=>p.nodes[id])).map(({key})=>[key,p.bindings[key]??[]]));
       rev=await publish(dir,p,{op,base:r.base,changed,patch:{...patch,dependencies},affected:impact},signal);
       return ready(op,rev,{changed,affected:impact,patch:{op,base:r.base,...patch},dependencies},diagnostics,diagnostics.length?"pending":"ready");
     }

@@ -38,8 +38,12 @@ export function identity(s:Session,n:Evidence) {
         fail("part_invalid","Use a face, hand landmark, person, point or plane.",{node:n.id,observed:part});
       spec={...common,kind:"track_person",part,mirrored:n.mirrored};
     }
-    const fingerprint=hash({...spec,source:{...source,path:undefined}});
-    return {occ,asset,v,spec,fingerprint};
+    // A prompt has a particular source presentation. Without a pinned
+    // reference the caller can start an independent observation at each cut.
+    // Store the actual reference PTS in every interval's artifact.
+    const referenceMode=n.ref===undefined?"interval-start":"pinned";
+    const fingerprint=hash({...spec,ref:referenceMode==="pinned"?spec.ref:referenceMode,source:{...source,path:undefined}});
+    return {occ,asset,v,spec,referenceMode,fingerprint};
   });
 }
 export function visionTask(s:Session,n:Evidence,range:Range) {
@@ -53,7 +57,7 @@ export function visionTask(s:Session,n:Evidence,range:Range) {
     samples.push({pts:frames[i].pts,displayID:i});
   }
   if(!samples.length)fail("evidence_range","No source presentations in this range.",{node:n.id});
-  const request:VisionRequest={...spec,samples};
+  const request:VisionRequest={...spec,ref:n.ref===undefined?samples[0].pts:spec.ref,samples};
   return {request,domain,source:asset.id,fingerprint};
 }
 export function description(s:Session,n:Evidence,data:VisionArtifact,blob:string):Artifact {
@@ -114,11 +118,12 @@ export function observation(e:Evaluation,id:string) {
     if(n.type==="track"&&n.part==="plane"&&!sample.H)err("homography missing");
     if(sample.confidence!=null&&(!Number.isFinite(sample.confidence)||sample.confidence<=0))err("confidence missing");
     const actual=sourceAt(occ,e.t).source;
-    const next=samples.get(ref.displayID+1)?.sample;
+    const following=samples.get(ref.displayID+1),next=following?.sample;
     // Interpolate only contiguous source presentations. Neither an occlusion
     // nor a missing next sample may be silently bridged by an old position.
     if(sample.uv&&cmp(actual,range[0])>0&&cmp(range[1],occ.pieces.at(-1)!.source[1])<0&&ref.displayID+1<frames.length) {
       if(!next)pending(id,id,[range[1],sub(instant(v,frames[ref.displayID+1].endPTS),asset.origin)]);
+      if(following!.artifact.ref!==artifact.ref)err("independent track intervals");
       if(!next.visible||!next.uv||next.pts!==stop)err(next.reason??"unsupported interpolation");
       const mix=value(div(sub(actual,range[0]),sub(range[1],range[0])));
       const uv=sample.uv.map((x,i)=>x+(next.uv![i]-x)*mix) as [number,number];

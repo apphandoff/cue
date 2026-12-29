@@ -1,7 +1,8 @@
 import {contains, tick} from "./clock.js";
 import {CueError,fail,type Diagnostic} from "./errors.js";
-import {address,getNode,pathOf,links,controls,type Address} from "./direct.js";
-import {dialogue,measuredAudio,selector} from "./anchors.js";
+import {address,getNode,pathOf,type Address} from "./direct.js";
+import {inputsFor} from "./inputs.js";
+import {dialogue,measuredAudio} from "./anchors.js";
 import {visible,evidence,fields,mediaNode,type Instant,type Node} from "./graph.js";
 import {animatable,type Session,type Evaluation} from "./evaluation.js";
 import {boundsAt,camera,cameraPoint,tracked,matrix,pieces,sourceMatrix} from "./geometry.js";
@@ -28,8 +29,8 @@ function read(x:unknown,field:string) {
 }
 function source(s:Session,n:Node) {
   if(evidence(n)) {
-    const {spec,asset}=identity(s,n);
-    return {clip:n.clip,asset:asset.id,request:spec};
+    const {spec,asset,referenceMode}=identity(s,n);
+    return {clip:n.clip,asset:asset.id,referenceMode,request:{...spec,ref:referenceMode==="pinned"?spec.ref:undefined}};
   }
   if(mediaNode(n)){
     const {asset,pieces,audio}=s.occurrence(n.id);
@@ -39,23 +40,9 @@ function source(s:Session,n:Node) {
   if(n.type==="text")return s.p.fonts[(n.font??s.p.font)!];
 }
 function related(s:Session,id:string) {
-  const seen=new Set<string>();
-  const visit=(key:string)=>{
-    if(seen.has(key))return;
-    seen.add(key);
-    const n=s.p.nodes[key];
-    if(!n)return;
-    if(mediaNode(n))for(const tag of ["speech:","transient:"])if(s.p.bindings[tag+key])seen.add(tag+key);
-    for(const t of controls(n)) {
-      const a=selector(t);
-      if(a)seen.add((a.transient?"transient:":"speech:")+dialogue(s.p,a.clip));
-    }
-    for(const ref of links(n))visit(ref);
-    for(const channel of s.list)if(channel.type==="motion"&&channel.target.startsWith(key+"."))visit(channel.id);
-  };
-  visit(id);
-  return Object.fromEntries([...seen].filter(k=>s.p.bindings[k]||s.p.nodes[k]&&evidence(s.p.nodes[k]))
-    .map(k=>[k,(s.p.bindings[k]??[]).map(ref=>s.p.artifacts[ref])]));
+  const keys=new Set(inputsFor(s,[id]).map(x=>x.key));
+  if(mediaNode(getNode(s.p,id)))for(const kind of ["speech","transient"])if(s.p.bindings[kind+":"+id])keys.add(kind+":"+id);
+  return Object.fromEntries([...keys].map(k=>[k,(s.p.bindings[k]??[]).map(ref=>s.p.artifacts[ref])]));
 }
 function sample(e:Evaluation,id:string) {
   const {artifact,sample,ref,clip}=observation(e,id);
