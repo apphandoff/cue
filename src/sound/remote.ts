@@ -15,36 +15,23 @@ interface SpeechWindow {
   own: Window;
 }
 
-/** Prefer the middle of observed silence. Keep one second of overlap at an
- * unavoidable cut in continuous speech. Cap uncompressed 16 kHz WAV under 16 MB. */
-export function speechWindows(voice: readonly Window[], start: number, end: number, length = HZ * 480) {
-  if (length < HZ * 4) throw new SoundError("speech_window", "Speech windows require at least four seconds.");
+/** Every sample sent to the provider is already inside the requested
+ * interval. Adjacent requests share a second of context, without gaps in
+ * ownership or a tiny final request with no linguistic context. */
+export function speechWindows(start: number, end: number, length = HZ * 480): SpeechWindow[] {
+  if (![start, end, length].every(Number.isSafeInteger) || start >= end || length < 4 * HZ) {
+    throw new SoundError("speech_window", "Expected an increasing interval and a valid request capacity.");
+  }
+  const count = Math.max(1, Math.ceil((end - start - HZ) / (length - HZ)));
   const windows: SpeechWindow[] = [];
-  const observed = voice.filter(([a, b]) => a < end && b > start);
-  if (!observed.length) return windows;
-  const lo = Math.max(start, observed[0][0] - HALF_SECOND);
-  const hi = Math.min(end, observed.at(-1)![1] + HALF_SECOND);
-  let at = lo;
-  while (at < hi) {
-    const stop = Math.min(at + length, hi);
-    let boundary = stop;
-    if (stop < hi) {
-      let best = -Infinity;
-      for (let i = 1; i < observed.length; i++) {
-        const a = observed[i - 1][1], b = observed[i][0];
-        const mid = Math.floor((a + b) / 2);
-        if (mid < at + length / 2 || mid > stop) continue;
-        const score = Math.min(HZ, b - a) - (stop - mid) * .025;
-        if (score > best) { best = score; boundary = mid; }
-      }
-    }
-    const filled = observed.filter(([a, b]) => a < boundary && b > at);
-    if (filled.length) {
-      const first = Math.max(at - HALF_SECOND, filled[0][0] - HALF_SECOND, lo);
-      const last = Math.min(boundary + HALF_SECOND, filled.at(-1)![1] + HALF_SECOND, hi);
-      windows.push({ send: [first, last], own: [at, boundary] });
-    }
-    at = boundary;
+  let a = start;
+  for (let i = 1; i <= count; i++) {
+    const lo = i === 1 ? a : a - HALF_SECOND;
+    const remaining = end - lo + (count - i) * HZ;
+    const hi = lo + Math.ceil(remaining / (count + 1 - i));
+    const b = i === count ? hi : hi - HALF_SECOND;
+    windows.push({ send: [lo, hi], own: [a, b] });
+    a = b;
   }
   return windows;
 }
@@ -61,7 +48,9 @@ interface ProviderResponse {
 function providerResponse(data: unknown): data is ProviderResponse {
   const obj = data as ProviderResponse;
   return obj && Array.isArray(obj.words) && Array.isArray(obj.segments)
-    && obj.words.every(w => typeof w.word === "string" && Number.isFinite(w.start) && Number.isFinite(w.end));
+    && (obj.language == null || typeof obj.language === "string")
+    && (obj.duration == null || (Number.isFinite(obj.duration) && obj.duration >= 0))
+    && obj.words.every(w => w && typeof w.word === "string" && Number.isFinite(w.start) && Number.isFinite(w.end));
 }
 
 interface Submission {
@@ -73,7 +62,6 @@ interface Copy {
   pcm: string;
   base: number;
   dir: string;
-  voice: Window[];
 }
 
 /** Submit once for this immutable source window. A committed receipt remains
@@ -86,7 +74,7 @@ async function submit(req: PrepareAudioRequest, copy: Copy, window: SpeechWindow
   const receipt = join(dir, key + ".json");
   try {
     const saved = JSON.parse(await readFile(receipt, "utf8")) as Submission;
-    if (saved.key === key && saved.digest === fingerprint([key, saved.response]) && providerResponse(saved.response)) {
+    if (saved?.key === key && saved.digest === fingerprint([key, saved.response]) && providerResponse(saved.response)) {
       return saved;
     }
     throw new SoundError("receipt_invalid", "The remote speech receipt failed validation.");
@@ -97,7 +85,7 @@ async function submit(req: PrepareAudioRequest, copy: Copy, window: SpeechWindow
   if (req.allowRemote !== true) throw new SoundError("remote_not_allowed", "Speech upload requires explicit per-request authorization.");
   if (!process.env.GROQ_API_KEY) {
     throw new SoundError("provider_unavailable", "Groq speech credentials are unavailable.",
-      undefined, "Use the local speech provider or configure GROQ_API_KEY in the backend environment.");
+      undefined, "Configure GROQ_API_KEY in the backend environment.");
   }
   const media = join(copy.dir, randomUUID() + ".flac");
   const [a, b] = window.send;
@@ -106,6 +94,14 @@ async function submit(req: PrepareAudioRequest, copy: Copy, window: SpeechWindow
     "-i", copy.pcm, "-af", "atrim=start_sample=" + (a - copy.base) + ":end_sample=" + (b - copy.base),
     "-map_metadata", "-1", "-ar", "16000", "-ac", "1", "-c:a", "flac", "-sample_fmt", "s16", "-y", media,
   ], req.signal);
+  const probe = await child("ffprobe", [
+    "-v", "error", "-show_entries", "stream=channels,sample_rate,duration_ts", "-of", "json", media,
+  ], req.signal);
+  const { streams: [format] } = JSON.parse(probe);
+  if (!format || format.channels !== 1 || format.sample_rate !== "16000" || !Number.isInteger(format.duration_ts) ||
+      Math.abs(format.duration_ts * 3 - (b - a)) > 2) {
+    throw new SoundError("audio_duration", "The speech export disagrees with its selected source interval.");
+  }
   const body = new FormData();
   body.append("model", MODEL);
   body.append("response_format", "verbose_json");
@@ -126,7 +122,7 @@ async function submit(req: PrepareAudioRequest, copy: Copy, window: SpeechWindow
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "EEXIST") {
       throw new SoundError("submission_uncertain", "This window was already submitted and has no verified response.",
-        undefined, "Review receipt " + key + " or prepare the same interval locally.");
+        undefined, "Review receipt " + key + ".");
     }
     throw e;
   }
@@ -139,7 +135,7 @@ async function submit(req: PrepareAudioRequest, copy: Copy, window: SpeechWindow
     if (!result.ok) {
       await result.body?.cancel();
       throw new SoundError("provider_rejected", "Groq rejected the speech request with HTTP " + result.status + ".",
-        undefined, "Inspect receipt " + key + " or prepare the same interval locally.");
+        undefined, "Inspect receipt " + key + ".");
     }
     payload = await result.json();
   } catch (e) {
@@ -161,75 +157,120 @@ async function submit(req: PrepareAudioRequest, copy: Copy, window: SpeechWindow
 interface Observation extends SpeechWindow {
   words: TimedToken[];
 }
-function overlaps(a: TimedToken, b: TimedToken) {
-  return Math.max(0, Math.min(a.endSample, b.endSample) - Math.max(a.startSample, b.startSample));
-}
-const middle = (w: TimedToken) => (w.startSample + w.endSample) / 2;
+const midpoint = (w: TimedToken) => (w.startSample + w.endSample) / 2;
 
-/** Reconcile overlaps using supported word identity with temporal and immediate
- * lexical neighbors. Contradictory observations at a boundary stay unresolved. */
+function sameObservation(a: TimedToken, b: TimedToken) {
+  const overlap = Math.min(a.endSample, b.endSample) - Math.max(a.startSample, b.startSample);
+  const shorter = Math.min(a.endSample - a.startSample, b.endSample - b.startSample);
+  return overlap > 0 && 4 * overlap >= shorter && normalizeWord(a.original) === normalizeWord(b.original);
+}
+
+/** A maximum monotone correspondence can have several equally good paths
+ * through repeated words. Only pairs common to all those paths are safe.
+ * Dynamic programming is restricted to the overlap, never the entire take. */
+function uniquePairs(left: TimedToken[], right: TimedToken[]) {
+  const rows = left.length, cols = right.length;
+  const table = () => Array.from({ length: rows + 1 }, () => new Uint32Array(cols + 1));
+  const forward = table(), backward = table();
+  const pairs = left.map(a => right.map(b => sameObservation(a, b)));
+  for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+    forward[i+1][j+1] = pairs[i][j] ? 1 + forward[i][j] : Math.max(forward[i][j+1], forward[i+1][j]);
+  }
+  for (let i = rows - 1; i >= 0; i--) for (let j = cols - 1; j >= 0; j--) {
+    backward[i][j] = pairs[i][j] ? 1 + backward[i+1][j+1] : Math.max(backward[i+1][j], backward[i][j+1]);
+  }
+  const count = forward[rows][cols];
+  const ranks = Array.from({ length: count }, (): [TimedToken, TimedToken][] => []);
+  for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+    const rank = forward[i][j];
+    if (pairs[i][j] && rank + 1 + backward[i+1][j+1] === count) ranks[rank].push([left[i], right[j]]);
+  }
+  return ranks.flatMap(candidates => candidates.length === 1 ? candidates : []);
+}
+
+/** Keep the observation with more context, including its exact times. Never
+ * average word boundaries or manufacture a pause across an unresolved seam. */
 export function reconcileWindows(chunks: readonly Observation[]) {
-  const suppressed = new Set<TimedToken>();
-  const included = new Set<TimedToken>();
-  const unresolved: string[] = [];
+  const dropped = new Set<TimedToken>();
+  const conflicts = new Set<TimedToken>();
   for (let i = 1; i < chunks.length; i++) {
     const left = chunks[i - 1], right = chunks[i];
-    const a = right.send[0], b = left.send[1];
-    if (a >= b) continue;
-    const earlier = left.words.filter(w => w.endSample > a);
-    const later = right.words.filter(w => w.startSample < b);
-    let last = -1;
-    for (let l = 0; l < earlier.length; l++) {
-      const word = earlier[l];
-      const text = normalizeWord(word.original);
-      const candidates = later.map((other, r) => {
-        const overlap = overlaps(word, other);
-        if (r <= last || !overlap || !text || normalizeWord(other.original) !== text) return { r, score: 0 };
-        const neighbors = [-1, 1].filter(d => earlier[l+d] && later[r+d] &&
-          normalizeWord(earlier[l+d].original) === normalizeWord(later[r+d].original)).length;
-        const length = Math.max(1, Math.min(word.endSample - word.startSample, other.endSample - other.startSample));
-        return { r, score: overlap / length + neighbors * .5 };
-      }).filter(m => m.score >= .25).sort((x, y) => y.score - x.score);
-      if (candidates.length && candidates[0].score > (candidates[1]?.score ?? 0)) {
-        last = candidates[0].r;
-        const alt = later[last];
-        const chooseLeft = b - middle(word) >= middle(alt) - a;
-        suppressed.add(chooseLeft ? alt : word);
-        included.add(chooseLeft ? word : alt);
-      }
+    const start = right.send[0], end = left.send[1];
+    if (start >= end) continue;
+    const wordsA = left.words.filter(w => w.endSample > start);
+    const wordsB = right.words.filter(w => w.startSample < end);
+    const matched = new Set<TimedToken>();
+    for (const [a, b] of uniquePairs(wordsA, wordsB)) {
+      dropped.add(end - midpoint(a) >= midpoint(b) - start ? b : a);
+      matched.add(a); matched.add(b);
     }
-    const seam = left.own[1];
-    for (const word of [...earlier, ...later]) {
-      if (included.has(word) || suppressed.has(word)) continue;
-      if (word.startSample < seam + HZ * .08 && word.endSample > seam - HZ * .08) {
-        suppressed.add(word);
-        unresolved.push(word.original);
-      }
+    for (const word of [...wordsA, ...wordsB]) {
+      if (matched.has(word)) continue;
+      // A word cut by the edge of the *other* request still has one full
+      // observation outside the overlap. Keep that source observation.
+      if (word.startSample < start || word.endSample > end) continue;
+      conflicts.add(word);
     }
   }
-  const tokens = chunks.flatMap(chunk => chunk.words.filter(w =>
-    !suppressed.has(w) && (included.has(w) || (middle(w) >= chunk.own[0] && middle(w) < chunk.own[1]))));
-  return { tokens, unresolved };
+  const tokens = chunks.flatMap(chunk => chunk.words.filter(w => !dropped.has(w) && !conflicts.has(w)))
+    .sort((a, b) => a.startSample - b.startSample || a.endSample - b.endSample);
+  return { tokens, unresolved: [...conflicts].map(w => w.original),
+    gaps: [...conflicts].map(w => [w.startSample, w.endSample] as Window) };
+}
+
+/** Interpret only actual word records. The provider's segment text, summary,
+ * and estimated segment confidence are not token timestamps. */
+export function sourceWords(words: Word[], [a, b]: Window) {
+  const tokens: TimedToken[] = [], unresolved: string[] = [], gaps: Window[] = [];
+  let previous = a;
+  for (const word of words) {
+    const original = word.word.trim();
+    if (!normalizeWord(original)) continue;
+    const startSample = Math.max(a, a + Math.round(word.start * HZ));
+    const endSample = Math.min(b, a + Math.round(word.end * HZ));
+    if (endSample <= startSample || startSample < previous ||
+        !Number.isSafeInteger(startSample) || !Number.isSafeInteger(endSample)) {
+      unresolved.push(original);
+      const lo = Math.max(a, Math.min(b - 1, startSample, endSample));
+      const hi = Math.min(b, Math.max(lo + 1, startSample, endSample));
+      gaps.push([lo, hi]);
+      continue;
+    }
+    previous = startSample;
+    tokens.push({ original, startSample, endSample });
+  }
+  return { tokens, unresolved, gaps };
 }
 
 export async function remoteSpeech(req: PrepareAudioRequest, copy: Copy) {
-  const windows = speechWindows(copy.voice, req.start, req.end);
   const observations: Observation[] = [];
-  const receipts = [];
+  const receipts = [], gaps: Window[] = [], unresolved: string[] = [];
   let language = req.language;
-  for (const window of windows) {
+  for (const window of speechWindows(req.start, req.end)) {
     req.signal?.throwIfAborted();
     const receipt = await submit(req, copy, window);
-    language ??= receipt.response.language;
-    const [a, b] = window.send;
-    const words = receipt.response.words.map(w => ({
-      original: w.word.trim(), startSample: Math.max(a, a + Math.round(w.start * HZ)),
-      endSample: Math.min(b, a + Math.round(w.end * HZ)),
-    })).filter(w => normalizeWord(w.original));
-    observations.push({ ...window, words });
-    receipts.push({ ...receipt, ...window });
+    const response = receipt.response;
+    language ??= response.language;
+    if (response.duration != null && Math.abs(response.duration * HZ - (window.send[1] - window.send[0])) > HZ / 20) {
+      throw new SoundError("receipt_invalid", "Groq duration disagrees with the authorized source interval.");
+    }
+    const parsed = sourceWords(response.words, window.send);
+    if (!parsed.tokens.length && !parsed.unresolved.length) {
+      throw new SoundError("speech_missing", "Groq reported no timed words in the requested interval.");
+    }
+    observations.push({ ...window, words: parsed.tokens });
+    gaps.push(...parsed.gaps);
+    unresolved.push(...parsed.unresolved);
+    receipts.push({ ...window, key: receipt.key, digest: receipt.digest,
+      language: response.language, duration: response.duration, segments: response.segments });
   }
-  return { ...reconcileWindows(observations), metadata: {
-    language: language === "english" ? "en" : language, model: MODEL, receipts,
+  const joined = reconcileWindows(observations);
+  unresolved.push(...joined.unresolved);
+  gaps.push(...joined.gaps);
+  if (!joined.tokens.length) {
+    throw new SoundError("speech_ambiguous", "No word has unambiguous source support.");
+  }
+  return { tokens: joined.tokens, unresolved, gaps, metadata: {
+    language: language?.toLowerCase() === "english" ? "en" : language, model: MODEL, receipts,
   } };
 }

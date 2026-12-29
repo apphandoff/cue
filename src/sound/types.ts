@@ -75,15 +75,12 @@ export interface PrepareAudioRequest extends AudioSource {
   digest: string;
   start: number;
   end: number;
-  kind: "speech" | "transient" | "activity";
+  kind: "speech" | "transient";
   language?: string;
-  transcript?: string;
-  /** Local inference by default. Only set groq after explicit upstream authorization. */
-  provider?: "local" | "groq";
-  /** Per-request permission to submit previously unobserved speech windows. */
+  provider?: "groq";
+  /** Required only to submit a previously unobserved speech window. */
   allowRemote?: boolean;
-  timed?: TimedToken[];
-  /** Optional source evidence for preserving uniquely matched correction IDs. */
+  /** A matching token in an earlier source window retains its original ID. */
   prior?: AudioEvidence;
   cacheDir?: string;
   signal?: AbortSignal;
@@ -102,7 +99,7 @@ export interface AudioEvidence {
   pauses: Window[];
   transients: { sample: number; strength: number; channel: number }[];
   unresolved: string[];
-  /** Provider spans and model provenance, kept in project evidence, never logged. */
+  /** Measured support, source identity, provider and receipt references. */
   metadata: Record<string, unknown>;
 }
 

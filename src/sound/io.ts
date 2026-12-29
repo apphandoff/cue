@@ -19,12 +19,12 @@ export async function fileHash(path: string, signal?: AbortSignal) {
 /** Helpers only write media to regular files. A failing process cannot print a transcript,
  * audio bytes, an access token or a raw provider exception to the command transport. */
 export async function child(
-  executable: string, args: string[], signal?: AbortSignal, env: NodeJS.ProcessEnv = process.env,
+  executable: string, args: string[], signal?: AbortSignal,
 ): Promise<string> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const worker = spawn(executable, args, {
-      windowsHide: true, env, stdio: ["ignore", "pipe", "pipe"], signal,
+      windowsHide: true, env: { ...process.env, GROQ_API_KEY: undefined }, stdio: ["ignore", "pipe", "pipe"], signal,
     });
     let error: Error | undefined;
     let text = "";

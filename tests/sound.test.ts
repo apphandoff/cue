@@ -4,8 +4,9 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mixAudio, validateAudio, prepareAudio, HZ, type AudioSpan } from "../src/sound/index.js";
-import { reconcileWindows, speechWindows } from "../src/sound/remote.js";
+import { mixAudio, validateAudio, prepareAudio, HZ, type AudioSpan, type TimedToken } from "../src/sound/index.js";
+import { observedPauses } from "../src/sound/prepare.js";
+import { reconcileWindows, sourceWords, speechWindows } from "../src/sound/remote.js";
 import { survivingTokenIds } from "../src/sound/words.js";
 import { fileHash } from "../src/sound/io.js";
 
@@ -114,9 +115,7 @@ test("lagging stream origin, aligned impulse and AAC priming", () => temporary(a
   assert.equal(peakSample(encoded, at), at);
 }));
 
-test("onset selection is sample-local and excludes the decoder window boundary", {
-  skip: !process.env.CUE_TEST_SPEECH && "set CUE_TEST_SPEECH=1 to run Python acoustic analysis",
-}, () => temporary(async dir => {
+test("onset selection is sample-local and excludes the decoder window boundary", () => temporary(async dir => {
   const path = fixture(dir, "impulse", "if(eq(n\\,12345)\\,0.5\\,0)");
   const evidence = await prepareAudio({ path, digest: await fileHash(path), start: 0, end: 2 * HZ,
     origin: 500, channels: 1, kind: "transient", cacheDir: dir });
@@ -144,28 +143,103 @@ test("invalid maps, sidechains, clipping and cancellation are explicit", () => t
 }));
 
 
-test("permitted speech windows prefer silence, preserve repeats and reject uncertain joins", () => {
-  const windows = speechWindows([[0, 160000], [180000, 340000]], 0, 340000, 4 * HZ);
-  assert.deepEqual(windows, [
-    { send: [0, 184000], own: [0, 170000] },
-    { send: [156000, 340000], own: [170000, 340000] },
-  ]);
-  const word = (original: string, startSample: number) => ({ original, startSample, endSample: startSample + 7200 });
-  const a = word("head", 156000), b = word("head", 173000);
-  const aligned = reconcileWindows([
-    { ...windows[0], words: [a, b] },
-    { ...windows[1], words: [word("head", 156120), word("head", 173120)] },
-  ]);
-  assert.deepEqual(aligned.tokens.map(t => t.startSample), [156000, 173120]);
-  assert.deepEqual(aligned.unresolved, []);
-  const uncertain = reconcileWindows([
-    { ...windows[0], words: [word("form", 166000)] },
-    { ...windows[1], words: [word("from", 166000)] },
-  ]);
-  assert.equal(uncertain.tokens.length, 0);
-  assert.deepEqual(uncertain.unresolved, ["form", "from"]);
-  assert.deepEqual(speechWindows([], 30000, 90000), []);
+test("every Groq request stays inside the mapped interval, including overlap", () => {
+  for (const duration of [1, HZ, 4*HZ, 4*HZ+1, 6*HZ, 10*HZ, 111*HZ+333]) {
+    const start = 48113, end = start + duration;
+    const windows = speechWindows(start, end, 4*HZ);
+    assert.equal(windows[0].send[0], start);
+    assert.equal(windows.at(-1)!.send[1], end);
+    assert.equal(windows[0].own[0], start);
+    assert.equal(windows.at(-1)!.own[1], end);
+    for (const [i, { send: [a,b], own: [x,y] }] of windows.entries()) {
+      assert(start <= a && a <= x && x < y && y <= b && b <= end);
+      assert(b - a <= 4*HZ);
+      if (i) {
+        assert.equal(windows[i-1].own[1], x);
+        assert.equal(windows[i-1].send[1] - a, HZ);
+      }
+    }
+  }
+  assert.throws(() => speechWindows(1001, 1000), { code: "speech_window" });
 });
+
+test("reconcile by lexical identity and time without guessing through conflicts", () => {
+  const windows = speechWindows(0, 6 * HZ, 4 * HZ);
+  assert.deepEqual(windows, [
+    { send: [0, 168000], own: [0, 144000] },
+    { send: [120000, 288000], own: [144000, 288000] },
+  ]);
+  const word = (original: string, startSample: number, length = 7200) =>
+    ({ original, startSample, endSample: startSample + length });
+  const merge = (a: TimedToken[], b: TimedToken[]) =>
+    reconcileWindows([{ ...windows[0], words: a }, { ...windows[1], words: b }]);
+  const left = word("Head", 130000), right = word("head", 145000);
+  const aligned = merge([left, right], [word("head.", 130120), word("head!", 145120)]);
+  assert.deepEqual(aligned.tokens.map(t => t.startSample), [130000, 145120]);
+  assert.deepEqual(aligned.unresolved, []);
+  const uncertain = merge([word("form", 141000)], [word("from", 141100)]);
+  assert.deepEqual(uncertain.tokens, []);
+  assert.deepEqual(uncertain.unresolved, ["form", "from"]);
+  const ambiguous = merge([left, right], [word("head", 131000, 19000)]);
+  assert.deepEqual(ambiguous.tokens, []);
+  assert.equal(ambiguous.unresolved.length, 3);
+  const sequence = merge([left, right], [word("head", 131000, 19000), word("head", 146000)]);
+  assert.deepEqual(sequence.tokens.map(t => t.startSample), [130000, 146000]);
+  assert.deepEqual(merge([word("a", 130000)], [word("a", 149000)]).tokens, []);
+});
+
+test("clip timestamps once, exclude unsupported spans and preserve provider punctuation", () => {
+  const result = sourceWords([
+    { word: "  It's", start: -.02, end: .04 },
+    { word: "early.", start: .04, end: .07 },
+    { word: "lost", start: .07, end: .07 },
+    { word: "reversed", start: .04, end: .03 },
+    { word: "now.", start: .08, end: .15 },
+    { word: "outside", start: .31, end: .41 },
+  ], [552, 5352]);
+  assert.deepEqual(result.tokens, [
+    { original: "It's", startSample: 552, endSample: 2472 },
+    { original: "early.", startSample: 2472, endSample: 3912 },
+    { original: "now.", startSample: 4392, endSample: 5352 },
+  ]);
+  assert.deepEqual(result.unresolved, ["lost", "reversed", "outside"]);
+  assert(result.gaps.every(([a,b]) => a >= 552 && b <= 5352 && a < b));
+});
+
+test("pauses need quiet support between measured words and cannot bridge unresolved speech", () => {
+  const words = [
+    { original: "wait", startSample: 480, endSample: 4800 },
+    { original: "here", startSample: 24000, endSample: 28320 },
+  ];
+  const power = new Float64Array(140);
+  assert.deepEqual(observedPauses(words, [], { base: 0, power }).pauses, [[4800,24000]]);
+  assert.deepEqual(observedPauses(words, [[8000,8500]], { base: 0, power }).pauses, []);
+  power.fill(.02, 60, 90);
+  assert.deepEqual(observedPauses(words, [], { base: 0, power }).pauses, [[4800,14400],[21600,24000]]);
+  power.fill(.02);
+  assert.deepEqual(observedPauses(words, [], { base: 0, power }).pauses, []);
+});
+
+test("silent intervals, missing speech, stale media and unauthorized transfers are explicit", () => temporary(async dir => {
+  const path = fixture(dir, "silence", "0");
+  const req = { path, digest: await fileHash(path), start: 0, end: 100000,
+    origin: 500, channels: 1, cacheDir: dir, kind: "speech" as const };
+  const result = await prepareAudio(req);
+  assert.equal(result.state, "silent");
+  assert.deepEqual([result.start, result.end], [500, 96500]);
+  assert.equal(result.tokens.length + result.pauses.length + result.voice.length, 0);
+  await assert.rejects(prepareAudio({ ...req, end: 500 }), { code: "audio_empty" });
+  await assert.rejects(prepareAudio({ ...req, digest: "old" }), { code: "source_changed" });
+  await assert.rejects(prepareAudio({ ...req, channels: 0 }), { code: "stream_missing" });
+  await assert.rejects(prepareAudio(Object.assign({}, req, { transcript: "invented" })), { code: "speech_input" });
+  const tone = fixture(dir, "tone", "0.2*sin(2*PI*190*t)");
+  const audible = { ...req, path: tone, digest: await fileHash(tone) };
+  await assert.rejects(prepareAudio(audible), { code: "remote_not_allowed" });
+  await assert.rejects(prepareAudio({ ...audible, cacheDir: undefined }), { code: "receipt_required" });
+  const inverted = fixture(dir, "cancelled", ".12|-.12");
+  await assert.rejects(prepareAudio({ ...req, channels: 2, path: inverted, digest: await fileHash(inverted) }),
+    { code: "speech_missing" });
+}));
 
 test("abrupt isolated attacks survive positive speed changes exactly once", () => temporary(async dir => {
   const path = fixture(dir, "accent", "if(eq(n\\,12345)\\,0.5\\,0)");
@@ -181,7 +255,7 @@ test("abrupt isolated attacks survive positive speed changes exactly once", () =
   }
 }));
 
-test("corrected transcript retains identities only for unique, monotone source overlap", () => {
+test("overlapping observations retain identities only for unique, monotone source overlap", () => {
   const word = (text: string, startSample: number, endSample: number, id?: string) =>
     ({ original: text, startSample, endSample, id });
   const old = [word("Turn", 0, 100, "a"), word("left", 100, 200, "b"), word("left", 200, 300, "c")];

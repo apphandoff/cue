@@ -39,31 +39,31 @@ function align(tail: Float32Array, input: Float32Array, channels: number,
 /** A repeated high-frequency onset sounds like a second hit. Detect abrupt
  * rises relative to the previous 12.5 ms on *either* channel. A falling step
  * lacks the energy rise and cannot create a second protection interval. */
-async function attacks(plane: Plane, start: number, length: number, signal?: AbortSignal) {
+export async function attacks(plane: Plane, start: number, length: number, signal?: AbortSignal, history = 0) {
   const hop = 120, block = hop * 400, channels = plane.channels;
   const recent = new Float64Array(5);
   const prior = new Float64Array(channels);
   let power = 0, index = 0;
-  const events: { at: number; strength: number }[] = [];
+  const events: { at: number; strength: number; channel: number }[] = [];
   for (let base = 0; base < length; base += block) {
     await setImmediate(undefined, { signal });
     const count = Math.min(block, length - base);
     const values = plane.read(start + base, count);
     for (let i = 0; i < count; i += hop) {
-      let peak = 0, energy = 0, at = i;
+      let peak = 0, energy = 0, at = i, channel = 0;
       const end = Math.min(i + hop, count);
       for (let k = i; k < end; k++) {
         for (let c = 0; c < channels; c++) {
           const sample = values[k * channels + c];
           const rise = Math.abs(sample - prior[c]);
           energy += sample * sample;
-          if (rise > peak) { at = k; peak = rise; }
+          if (rise > peak) { at = k; peak = rise; channel = c; }
           prior[c] = sample;
         }
       }
       const baseline = Math.max(1e-14, power / recent.length);
-      if (energy > baseline * 8 && peak > 1e-6 && peak * peak * hop > baseline * 12) {
-        const candidate = { at: base + at, strength: peak * Math.log1p(energy / baseline) };
+      if (base + at >= history && energy > baseline * 8 && peak > 1e-6 && peak * peak * hop > baseline * 12) {
+        const candidate = { at: base + at, channel, strength: peak * Math.log1p(energy / baseline) };
         const last = events.at(-1);
         if (last && candidate.at - last.at < 2400) {
           if (candidate.strength > last.strength) events[events.length - 1] = candidate;
@@ -74,7 +74,7 @@ async function attacks(plane: Plane, start: number, length: number, signal?: Abo
       index = (index + 1) % recent.length;
     }
   }
-  return events.map(event => event.at);
+  return events;
 }
 
 function position(source: number, length: number, target: number) {
@@ -154,7 +154,7 @@ export async function stretch(
   }
   if (length === target) return { plane: source, start };
   const original = length;
-  const events = await attacks(source, start, length, session.signal);
+  const events = (await attacks(source, start, length, session.signal)).map(event => event.at);
   while (length !== target) {
     const count = Math.max(Math.ceil(length * 2 / 3), Math.min(target, Math.floor(length * 1.5)));
     if (count === length) throw new SoundError("rate_support", "Insufficient waveform to stretch this knot.");
