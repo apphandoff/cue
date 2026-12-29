@@ -60,7 +60,8 @@ const file=z.strictObject({kind:z.enum(["video","audio","image"]).optional(),pat
     range:str.optional(),chroma:str.optional(),provenance:str.optional()}).optional()});
 const fields={requestId:str.optional()};
 const query={...fields,rev:integer.optional(),at:instant.optional(),id:str.optional(),path:str.optional()};
-const delivery={...fields,rev:integer,out:str,cache:z.enum(["off","use","refresh"]).optional(),op:z.literal("render")};
+const delivery={...fields,rev:integer,out:str,op:z.literal("render")};
+const cache=z.enum(["off","use","refresh"]).optional();
 const requests=z.discriminatedUnion("op",[
   z.strictObject({...fields,op:z.literal("create"),root:str.optional(),format:format.optional(),font:id.optional(),
     assets:z.record(id,z.union([file,font])).optional(),fonts:z.record(id,font).optional()}),
@@ -71,8 +72,8 @@ const requests=z.discriminatedUnion("op",[
   z.strictObject({...query,op:z.literal("measure"),what:z.enum(["box","words","pauses","transients","track","projection",
     "plan","time","outline","coverage","source","value"]).optional(),point:z.tuple([scalar,scalar,scalar]).optional()}),
   z.discriminatedUnion("kind",[
-    z.strictObject({...delivery,kind:z.literal("mp4"),size:size.optional(),range:interval.optional(),transfer:z.literal("bt709").optional()}),
-    z.strictObject({...delivery,kind:z.literal("wav"),range:interval.optional()}),
+    z.strictObject({...delivery,cache,kind:z.literal("mp4"),size:size.optional(),range:interval.optional(),transfer:z.literal("bt709").optional()}),
+    z.strictObject({...delivery,cache,kind:z.literal("wav"),range:interval.optional()}),
     z.strictObject({...delivery,kind:z.literal("png"),size:size.optional(),at:instant,transfer:z.enum(["srgb","bt709"]).optional()})
   ])
 ]);

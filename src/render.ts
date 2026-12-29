@@ -23,7 +23,7 @@ import type {Instant} from "./graph.js";
 
 export interface RenderRequest {
   kind:"mp4"|"png"|"wav";out:string;at?:Instant;range?:[string|Rat,string|Rat];size?:Pair;
-  passes?:string[];cache?:"off"|"use"|"refresh";transfer?:"bt709"|"srgb";
+  cache?:"off"|"use"|"refresh";transfer?:"bt709"|"srgb";
 }
 export interface RenderOptions {signal?:AbortSignal;progress?:Progress}
 const here=path.dirname(fileURLToPath(import.meta.url));
@@ -73,7 +73,7 @@ function validCache(file:string,key:string){
     return data.key===key?data:undefined;
   }catch(e){if(e instanceof SyntaxError)return;throw e}
 }
-async function pcm(env:Session,range:Range,request:RenderRequest,options:RenderOptions,version:unknown){
+async function pcm(env:Session,range:Range,request:RenderRequest,options:RenderOptions,version:unknown,temporaryMix?:string){
   const {signal,progress}=options;
   const spans=env.spans();
   const [start,end]=range.map(t=>tick(t));
@@ -83,15 +83,16 @@ async function pcm(env:Session,range:Range,request:RenderRequest,options:RenderO
   }
   const cacheDir=path.join(env.dir,"cache","sound");
   const key=hash([version,env.soundKey(range)]);
-  const file=path.join(cacheDir,key+".wav");
-  const stored=validCache(file,key);
-  if(stored&&(!request.cache||request.cache==="use")&&stored.digest===await fileDigest(file,signal)){
+  const file=temporaryMix??path.join(cacheDir,key+".wav");
+  const useCache=!request.cache||request.cache==="use";
+  const stored=useCache&&validCache(file,key);
+  if(stored&&stored.digest===await fileDigest(file,signal)){
     progress?.("audio_cached",end-start,end-start,"samples");
     return {...stored,path:file,samples:end-start,cached:true};
   }
-  const mixed=await mixAudio(spans,{start,end,out:file,cacheDir:request.cache==="off"?undefined:cacheDir,signal,
+  const mixed=await mixAudio(spans,{start,end,out:file,cacheDir:useCache?cacheDir:undefined,signal,
     onProgress:(done,total)=>progress?.("audio",done,total,"samples")});
-  writeJSON(file+".json",{...mixed,key});
+  if(!temporaryMix)writeJSON(file+".json",{...mixed,key});
   return {...mixed,key,cached:false};
 }
 class Executor {
@@ -152,7 +153,6 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
   const {signal,progress}=opt;
   checkAbort(signal);
   if(!["mp4","png","wav"].includes(req.kind)||!req.out)fail("output_required","Choose mp4, png or wav and an output path.");
-  if(req.passes?.length)fail("pass_unsupported","No producer for the requested diagnostic plane.",{observed:req.passes},3);
   const out=destination(dir,p,req.out);
   const size=req.size??p.format.size,fps=p.format.fps;
   if(!Array.isArray(size)||size.length!==2||size.some(k=>!Number.isInteger(k)||k<1||k>16384)||
@@ -165,6 +165,7 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
   const env=new Session(dir,p),e=env,picture=new Picture(env),v=await version();
   const range=renderRange(e,req);
   const executor=new Executor(env,opt);
+  const temporaryMix=req.cache==="off"?temporary(out+".wav"):undefined;
   const diagnostics:Diagnostic[]=[];
   const checked=new Set<string>();
   const checkSubjects=async({plan}:FrameBundle)=>{
@@ -217,7 +218,7 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
         if(!hit)misses.push(entry);
       }
     }
-    const audio=await pcm(env,range,req,opt,v);
+    const audio=await pcm(env,range,req,opt,v,temporaryMix);
     if(audio?.clipped)diagnostics.push({severity:"warning",code:"audio_clipping",message:"Float mix exceeds full scale.",observed:{peak:audio.peak,clipped:audio.clipped},repair:"Lower the gain or author the mix with more headroom."});
     if(req.kind==="wav"){
       const tmp=temporary(out);
@@ -230,8 +231,9 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
     }
     const reused=frames-misses.length;
     if(reused)progress?.("video_cached",reused,frames,"frames");
-    fs.mkdirSync(directory,{recursive:true});
-    const staging=fs.mkdtempSync(path.join(directory,".encoding-"));
+    const scratch=req.cache==="off"?path.dirname(out):directory;
+    fs.mkdirSync(scratch,{recursive:true});
+    const staging=fs.mkdtempSync(path.join(scratch,".encoding-"));
     try{
       async function* pictures(){
         for(let i=0;i<misses.length;i+=24){
@@ -247,18 +249,32 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
         checkAbort(signal);
         const packet=path.join(staging,String(i).padStart(8,"0")+".h264");
         entry.digest=await fileDigest(packet,signal);
-        if(req.cache==="off"){entry.path=packet;continue}
-        fs.renameSync(packet,entry.path);
-        writeJSON(entry.path+".json",{key:entry.key,digest:entry.digest});
+        entry.path=packet;
       }
       checkAbort(signal);
       progress?.("mux",0,1,"movie");
       const result=await mux({chunks:chunks.map(c=>c.path),independent:true,audio:audio?.path,frames,size,fps,duration:sub(range[1],range[0]),
         samples:audio?.samples??0,out,signal});
+      // A cache entry is reusable only after the packets pass the actual
+      // mux and decode. Publishing a verified export has already succeeded.
+      if(req.cache!=="off")try{
+        for(const entry of misses){
+          const file=path.join(directory,entry.key+".h264");
+          fs.renameSync(entry.path,file);
+          writeJSON(file+".json",{key:entry.key,digest:entry.digest});
+        }
+      }catch(err){
+        diagnostics.push({severity:"warning",code:"cache_write_failed",
+          message:"The movie passed verification but some pictures could not be cached.",observed:(err as Error).message});
+      }
       progress?.("published",1,1,"movie");
-      return {result:{...result,fps,size,range,frames,indices:[start,end],audio,sources:provenance(p,[...refs.values()]),
+      return {result:{...result,fps,size,range,frames,indices:[start,end],audio:temporaryMix&&audio?{...audio,path:undefined}:audio,
+        sources:provenance(p,[...refs.values()]),
         subjectArtifacts:[...checked],device:executor.info,shutter:[...counts],versions:v,encoder,
         chunks:chunks.map(({path,...entry})=>entry),reused},diagnostics};
     }finally{fs.rmSync(staging,{recursive:true,force:true,maxRetries:5})}
-  }finally{await executor.close()}
+  }finally{
+    if(temporaryMix)fs.rmSync(temporaryMix,{force:true,maxRetries:3});
+    await executor.close();
+  }
 }
