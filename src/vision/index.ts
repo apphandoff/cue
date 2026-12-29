@@ -202,6 +202,10 @@ function validateResult(req: VisionRequest, artifact: VisionArtifact) {
     artifact.samples.some((s,i)=>s.pts !== req.samples[i].pts || s.displayID !== req.samples[i].displayID ||
       typeof s.visible !== 'boolean' || (!s.visible && !s.reason)))
     throw new VisionError('evidence_invalid','Result does not cover the submitted source presentations')
+  if (typeof artifact.provenance.confidenceSource !== 'string' || !artifact.provenance.confidenceSource ||
+      artifact.samples.some(s=>typeof s.confidence!=='number' ||
+        (s.visible ? !(s.confidence>0 && s.confidence<=1) : s.confidence!==0)))
+    throw new VisionError('evidence_invalid','Missing or invalid provider confidence')
   if (req.kind==='isolate_subject') for (const sample of artifact.samples) {
     if (!sample.visible) continue
     const expected = [['matte','f16',4],['confidence','u8',1],['validity','u8',1]] as const
@@ -210,9 +214,8 @@ function validateResult(req: VisionRequest, artifact: VisionArtifact) {
       if (!plane || plane.width!==w || plane.height!==h || plane.dtype!==dtype || plane.channels!==channels)
         throw new VisionError('evidence_invalid','Missing or invalid native human evidence',{pts:sample.pts,slot})
     }
-    if (!sample.separation || sample.separation.encoding!=='linear-opposite-residual-v1' ||
-        typeof sample.confidence!=='number' || !(sample.confidence>=0 && sample.confidence<=1))
-      throw new VisionError('evidence_invalid','Missing native separation support or sample confidence',sample.pts)
+    if (sample.separation?.encoding!=='linear-opposite-residual-v1')
+      throw new VisionError('evidence_invalid','Missing native separation support',sample.pts)
   }
 }
 

@@ -93,7 +93,7 @@ def observe_point(x,y,hold,pixel,seed,size,support):
     domain = x[~hold][inlier]
     hull = cv.convexHull(np.float32(domain)).reshape(-1,2)
     spread = np.linalg.eigvalsh(np.cov(domain.T))**.5/pixel
-    support.update(inliers=int(len(domain)),medianError=np.median(e[inlier])/pixel,
+    support.update(inliers=int(len(domain)),inlierRatio=float(inlier.mean()),medianError=np.median(e[inlier])/pixel,
                    hull=hull/size,spread=spread)
     if hold.any():
         support["heldOutError"] = np.median(norm(project(h,x[hold])-y[hold]))/pixel
@@ -103,7 +103,7 @@ def observe_point(x,y,hold,pixel,seed,size,support):
     uv = project(h,seed)/size
     if np.any(uv<0) or np.any(uv>1):
         return None
-    return dict(visible=True,confidence=float(inlier.mean())/(1.+support["medianError"]),
+    return dict(visible=True,confidence=support["inlierRatio"]/(1.+support["medianError"]),
                 rawUV=uv,scale=norm(h[:2,0]),axes=orientation(h[:2,0]),
                 _sigma=max(.12, support["medianError"])/pixel, support=support)
 
@@ -145,7 +145,7 @@ def observe_plane(x,y,hold,pixel,origin,size,support):
     t = h@origin
     quad = project(t,UNIT)
     w = UNIT@t[2,:2]+t[2,2]
-    support.update(inliers=int(inlier.sum()),quadrants=quadrants,
+    support.update(inliers=int(inlier.sum()),inlierRatio=float(inlier.mean()),quadrants=quadrants,
                    medianError=np.median(e[inlier])/pixel if inlier.any() else None,
                    heldOutError=np.median(norm(project(h,x[hold])-y[hold]))/pixel,
                    projectedCorners=quad/size,covarianceBasis="normalized DLT")
@@ -156,7 +156,7 @@ def observe_plane(x,y,hold,pixel,origin,size,support):
             np.float32(project(origin,UNIT)),oriented=True)<=0):
         return None
     matrix = np.diag([1./size[0],1./size[1],1.])@t
-    return dict(visible=True,confidence=float(inlier.mean())/(1.+support["heldOutError"]),
+    return dict(visible=True,confidence=support["inlierRatio"]/(1.+support["heldOutError"]),
                 H=(matrix/matrix[2,2]).ravel(),covariance=cov.ravel(),support=support)
 
 
@@ -193,8 +193,11 @@ def prepare(job):
         hold[:] = False
     material = project(np.linalg.inv(origin),features) if origin is not None else None
     job.provenance.update(grid=size, normalizedErrors="px at short side 1080",
-        referenceFeatures=len(features), holdOut="every fifth reference feature",
-        flow={"method":"LK","window":21,"levels":4,"roundTrip":1.})
+        precision="uint8 luma, float32 LK, float64 geometry",
+        referenceFeatures=len(features), holdOut="every fifth reference feature" if hold.any() else "none",
+        inlierRatio="inliers / (correspondences - heldOut)",
+        model="Shi-Tomasi, pyramidal LK and RANSAC " + ("similarity" if is_point else "homography"),
+        flow={"method":"LK","window":21,"maxLevel":4,"roundTrip":pixel,"units":"analysis grid px"})
     completed = 0
     for end, step in [(job.last,1),(job.first,-1)]:
         if step<0 and job.ref==job.first:
@@ -264,4 +267,6 @@ def prepare(job):
     if is_point:
         smooth(job.result, s, acceleration=1500., reference=job.ref)
     method = "similarity" if is_point else ("arap" if deform else "plane")
-    job.finish("opencv-lk-"+method,limitations=["2D source observation only"])
+    error = "medianError" if is_point else "heldOutError"
+    job.finish("opencv-lk-"+method,limitations=["2D source observation only"],
+               confidence_source=f"inlierRatio / (1 + {error})")

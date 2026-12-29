@@ -51,7 +51,7 @@ class Job:
     def progress(self, stage, completed, total=None):
         emit(stage=stage, completed=completed, total=total if total is not None else self.count)
 
-    def finish(self, method, **extra):
+    def finish(self, method, *, confidence_source, **extra):
         samples = []
         spans = []
         for stamp in self.samples:
@@ -63,23 +63,21 @@ class Job:
             if not sample["visible"]:
                 sample["confidence"] = 0.
                 continue
-            if "confidence" not in sample:
-                evidence = sample.get("support",{})
-                if "visibility" in evidence:
-                    sample["confidence"] = float(np.clip(np.min(evidence["visibility"]),0.,1.))
-                elif "medianError" in evidence:
-                    error = evidence.get("heldOutError",evidence["medianError"])
-                    sample["confidence"] = float(1./(1.+(error/2.)**2))
+            # Only the provider knows what it measured. Never derive a score
+            # from generic support fields or accept one from a request stamp.
+            confidence = self.result[i].get("confidence")
+            if (isinstance(confidence, bool) or
+                    not isinstance(confidence, (float, int, np.floating, np.integer)) or
+                    not 0. < confidence <= 1.):
+                raise VisionFailure("evidence_invalid", "Visible sample lacks valid provider confidence",
+                                    dict(method=method,displayID=i,pts=stamp["pts"]))
             if spans and spans[-1]["display"][1]==i:
                 spans[-1]["display"][1] = i+1
                 spans[-1]["pts"][1] = self.source.end_pts(i)
             else:
                 spans.append(dict(display=[i,i+1],pts=[stamp["pts"],self.source.end_pts(i)]))
         self.provenance["validIntervals"] = spans
-        self.provenance["confidenceSource"] = {
-            "isolate_subject":"native separation and temporal agreement",
-            "track_person":"minimum visibility of the requested landmarks",
-        }.get(self.request["kind"],"1 / (1 + (independent reprojection error at 1080 / 2)^2)")
+        self.provenance["confidenceSource"] = confidence_source
         data = dict(method=method, size=self.source.size, samples=samples,
                     provenance=self.provenance, **extra)
         (self.temp / "result.json").write_text(json.dumps(data, default=serial, allow_nan=False), "utf8")

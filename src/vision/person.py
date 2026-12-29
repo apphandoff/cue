@@ -57,7 +57,7 @@ def box_iou(a,b):
 @dataclass
 class Detection:
     pts: np.ndarray
-    visibility: np.ndarray
+    visibility: np.ndarray | None
     rect: np.ndarray
     span: float
     mode: str
@@ -69,11 +69,19 @@ class Detection:
         left,top,width,height = crop
         pts = np.array([(p.x*width+left,p.y*height+top) for p in landmarks])
         z = np.array([p.z*width for p in landmarks])
-        visible = np.array([min(1. if p.visibility is None else p.visibility,
-                                1. if p.presence is None else p.presence) for p in landmarks])
+        # The pinned face and hand models emit positions without landmark
+        # visibility. Only pose supplies visibility and presence measurements.
+        visible = None
+        if mode=="pose":
+            scores = np.array([(p.visibility,p.presence) for p in landmarks],dtype=float)
+            if not np.all((0.<=scores) & (scores<=1.)):
+                return None
+            visible = scores.min(axis=1)
+        if not np.isfinite(pts).all() or not np.isfinite(z).all():
+            return None
         side = {"pose":[11,12],"face":[234,454],"hand":[5,17]}[mode]
         span = norm(pts[side[0]]-pts[side[1]])
-        support = pts[visible>.40]
+        support = pts if visible is None else pts[visible>.40]
         if span<4 or len(support)<4:
             return None
         pad = {"pose":.18,"face":.02,"hand":.1}[mode]*span
@@ -95,7 +103,7 @@ def choose(candidates, seed=None, previous=None):
         if p.mode!=previous.mode:
             continue
         ids = np.asarray(POSE_IDS if p.mode=="pose" else RIGID)
-        visible = ids[np.minimum(p.visibility[ids],previous.visibility[ids])>.45]
+        visible = ids if p.mode=="face" else ids[np.minimum(p.visibility[ids],previous.visibility[ids])>.45]
         if len(visible)<4:
             continue
         residual = np.median(norm(p.pts[visible]-previous.pts[visible])) / previous.span
@@ -161,9 +169,19 @@ class Detectors:
             found.append(detection)
         return found
 
-    def face(self,rgb,body):
+    def face(self,rgb,body,ids=RIGID):
         if body.mode=="face":
-            return body,None,{}
+            # A face-only reference lacks pose witnesses. Measure repeatability
+            # at the requested landmarks under a second crop of the same frame.
+            crop = square(rgb.shape[1::-1],body.pts[1],2.*body.span)
+            if crop==body.crop:
+                return None,"landmark_uncertain",dict(crop=crop)
+            peer,reason,info = choose(self.detect(rgb,"face",crop),previous=body)
+            info["crop"] = crop
+            if peer is None:
+                return None,reason,info
+            info["cropDisagreement"] = np.max(norm(peer.pts[ids]-body.pts[ids]))
+            return body,None,info
         crop = square(rgb.shape[1::-1],body.pts[0],1.60*body.span)
         faces = self.detect(rgb,"face",crop)
         ranked = sorted(((norm(f.pts[1]-body.pts[0])/body.span,f) for f in faces),key=lambda v:v[0])
@@ -210,7 +228,7 @@ class Detectors:
 
 def anchor(obs,kind,ids):
     points = obs.pts
-    if np.min(obs.visibility[ids])<.50:
+    if obs.visibility is not None and np.min(obs.visibility[ids])<.50:
         return None
     if kind=="face":
         a,b = points[[33,263]]
@@ -234,37 +252,41 @@ def refine(g0,g1,previous,current,span,rigid,rigid_before):
     mask = np.zeros_like(g0)
     cv.circle(mask,tuple(np.rint(previous-.5).astype(int)),round(radius),255,-1)
     features = cv.goodFeaturesToTrack(g0,42,.01,4,mask=mask,blockSize=5)
+    info = dict(corners=0 if features is None else len(features))
     if features is None or len(features)<6:
-        return current,0.,{}
+        return None,info
     features = features.reshape(-1,2)+.5
     guess = features+current-previous
     if rigid:
         try:
             guess = project(similarity(rigid_before[0],rigid_before[1]),features)
         except ValueError:
-            return current,0.,{}
-    p, valid, _ = flow(g0,g1,features,guess,fb=1.,crop=True)
+            return None,info
+    p, valid, fb = flow(g0,g1,features,guess,fb=1.,crop=True)
+    info["matches"] = int(valid.sum())
     if valid.sum()<6:
-        return current,0.,{}
+        return None,info
     x, y = features[valid],p[valid]
     m, support = cv.estimateAffinePartial2D(x,y,method=cv.RANSAC,ransacReprojThreshold=2.)
-    if m is None or support.sum()<6:
-        return current,0.,{}
+    info["features"] = 0 if m is None else int(support.sum())
+    if info["features"]<6:
+        return None,info
     ok = support.ravel().astype(bool)
+    info["roundTripMax"] = np.max(fb[valid][ok])
     residual = norm(x[ok]@m[:,:2].T+m[:,2]-y[ok])
     try:
         h = similarity(x[ok],y[ok],1/(.5+residual**2))
     except ValueError:
-        return current,0.,{}
+        return None,info
     estimate = project(h,previous)
     error = norm(estimate-current)
-    info = dict(features=int(ok.sum()),medianError=np.median(residual),innovation=error)
+    info.update(medianError=np.median(residual),innovation=error)
     if error>max(6.,span*.15) or np.median(residual)>1.5:
-        return current,error,info
+        return None,info
     # Use observed image motion to suppress detector jitter while staying tied
     # to this frame's measured anatomy rather than integrating drift.
     k = .58 if rigid else .26
-    return current+k*(estimate-current),error,info
+    return current+k*(estimate-current),info
 
 
 def prepare(job):
@@ -279,7 +301,12 @@ def prepare(job):
     s = job.source
     size = np.array(s.grid())
     seed = np.array(req["seed"])*size if req.get("seed") is not None else None
+    noise = {"face":.008,"pose":.022,"hand":.03}[kind]
     job.provenance.update(grid=size,poseMaxSide=960,cropMaxSide=640,mirrored=mirrored,
+                          confidenceThreshold=.35,visibility="minimum of pose visibility and presence",
+                          precisionFactor="1 / (1 + sigmaGrid / (0.08 * span))",
+                          sigmaGrid=f"max(0.65, {noise} * span) plus min(5, 0.15 * innovation) when measured",
+                          flow=dict(method="pyramidal LK",roundTrip=1.,minInliers=6,units="analysis grid px"),
                           visibilityThreshold=.5,part=name,model=kind,landmarks=ids)
     convert = lambda frame:s.image(frame,tuple(size))
     completed = 0
@@ -308,7 +335,7 @@ def prepare(job):
                 if body is not None:
                     previous = body
                     if kind=="face":
-                        observation,reason,support["face"] = detector.face(rgb,body)
+                        observation,reason,support["face"] = detector.face(rgb,body,ids)
                     elif kind=="hand":
                         side = name.split("_")[0]
                         observation,reason,support["hand"] = detector.hand(rgb,body,side,mirrored)
@@ -322,22 +349,34 @@ def prepare(job):
                     last = None
                     continue
                 center,axes,scale,rigid = result
-                support.update(visibility=observation.visibility[ids],rawLandmarks=observation.pts[ids]/size,
-                               span=scale,crop=observation.crop)
+                support.update(rawLandmarks=observation.pts[ids]/size,span=scale,crop=observation.crop)
+                if body.mode=="face":
+                    witness = 1./(1.+support["face"]["cropDisagreement"]/(.08*scale))
+                else:
+                    joints = ([0,2,5] if kind=="face" else
+                              [support["hand"]["poseJoint"]] if kind=="hand" else ids)
+                    support.update(visibility=body.visibility[joints],visibilityLandmarks=joints)
+                    witness = np.min(support["visibility"])
+                support["witness"] = witness
                 if kind=="face":
                     support.update(rigidIndices=RIGID,rigidUV=rigid/size,relativeZ=observation.hint_z[RIGID]/size[0])
                 gray = cv.cvtColor(rgb,cv.COLOR_RGB2GRAY)
-                corrected,innovation = center,0.
+                corrected = center
+                sigma = max(.65,noise*scale)
                 if last is not None:
                     old,gray0,rigid0,previous_scale = last
-                    corrected,innovation,local = refine(gray0,gray,old,center,scale,kind=="face",(rigid0,rigid))
+                    corrected,local = refine(gray0,gray,old,center,scale,kind=="face",(rigid0,rigid))
                     support["local"] = local
-                    displacement = norm(center-old)
-                    if (displacement>max(8.,body.span*.30) and innovation>max(8.,scale*.15)
-                        or scale/previous_scale<.45 or scale/previous_scale>2.2):
-                        job.result[i] = dict(visible=False,reason="landmark_jump",support=support)
-                        last = None
+                    jump = (scale/previous_scale<.45 or scale/previous_scale>2.2 or
+                            ("innovation" in local and norm(center-old)>max(8.,body.span*.30)
+                             and local["innovation"]>max(8.,scale*.15)))
+                    if corrected is None or jump:
+                        job.result[i] = dict(visible=False,reason="landmark_jump" if jump else "flow_gap",support=support)
+                        # The next pair can verify fresh detector positions.
+                        # Never carry a failed motion estimate into that fit.
+                        last = (center,gray,rigid,scale)
                         continue
+                    sigma += min(5.,local["innovation"]*.15)
                 if np.any(center<0) or np.any(center>=size):
                     if i==job.ref:
                         raise VisionFailure("landmark_offscreen","Reference landmark is outside the image")
@@ -353,22 +392,27 @@ def prepare(job):
                     err = norm(project(h,template)-rigid)
                     h = similarity(template,rigid,1/(1+err**2))
                     support["rigidResidual"] = np.median(norm(project(h,template)-rigid))
-                sigma = {"face":.008,"pose":.022,"hand":.03}[kind]*scale
-                sigma = max(.65,sigma)+min(5.,innovation*.15)
-                sigma *= min(s.size)/min(size)
-                support["detectedUV"] = center/size
-                precision = 1./(1.+sigma/(.08*scale*min(s.size)/min(size)))
-                confidence = np.min(observation.visibility[ids])*precision
-                if confidence<.35:
+                precision = 1./(1.+sigma/(.08*scale))
+                support.update(detectedUV=center/size,sigmaGrid=sigma,precisionFactor=precision)
+                confidence = witness*precision
+                if confidence<.35 or (body.mode=="pose" and witness<.5):
                     if i==job.ref:
                         raise VisionFailure("track_gap","The selected landmark lacks reference support",support)
                     job.result[i] = dict(visible=False,reason="landmark_uncertain",support=support)
                     last = None
                     continue
                 job.result[i] = dict(visible=True,confidence=confidence,rawUV=corrected/size,axes=axes,scale=scale/size[0],
-                                     support=support,_sigma=sigma)
+                                     support=support,_sigma=sigma*min(s.size)/min(size))
                 last = (corrected,gray,rigid,scale)
                 if i==job.ref:
                     initial = (previous,last,template,identity_mode)
     smooth(job.result,s,acceleration={"pose":4500,"face":2100,"hand":11000}[kind])
-    job.finish("mediapipe-"+kind+"-lk-rts",limitations=["2D source observation only"])
+    limits = ["2D source observation only"]
+    if kind=="hand":
+        limits.append("Pose visibility measures the wrist only. Handedness helps identify the hand. "
+                      "The detector supplies no fingertip visibility.")
+    if kind=="face":
+        limits.append("Face landmarks have no individual visibility scores.")
+    job.provenance["witness"] = ("1 / (1 + face.cropDisagreement / (0.08 * span))"
+                                 if identity_mode=="face" else "min(visibility) over visibilityLandmarks")
+    job.finish("mediapipe-"+kind+"-lk-rts",limitations=limits,confidence_source="witness * precisionFactor")

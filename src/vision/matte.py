@@ -180,4 +180,5 @@ def prepare(job):
     limitations = ["Opaque human pixels have no observed background"]
     if not prompted:
         limitations.append("RVM previews one principal person without target identity prompts")
-    job.finish(req["provider"],limitations=limitations)
+    job.finish(req["provider"],limitations=limitations,
+               confidence_source="mean(native separation and temporal agreement confidence plane) / 255")
