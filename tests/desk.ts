@@ -10,7 +10,7 @@ console.log("Proof directory",run);
 assert.match(run,/^[\w-]+$/);
 const {root,dir,send,save,file}=client(run);
 const phase=process.argv[3]??"all";
-if(!["all","setup","track","matte","direct","original","revise","revision"].includes(phase))throw Error("Unknown proof phase");
+if(!["all","setup","track","matte","direct","original","revise","revision","rerender"].includes(phase))throw Error("Unknown proof phase");
 if((phase==="all"||phase==="setup")&&fs.existsSync(path.join(root,"HEAD")))throw Error("Choose a fresh proof directory under _test/runs.");
 const seed=[.47,.46],ref="13f";
 const range:["0s","317f"]=["0s","317f"];
@@ -81,7 +81,7 @@ if(phase==="direct"||phase==="all") {
   save("pins.json",{original:rev,part:glyph.result.part.id,project:old.result.schema});
 }
 const loadPins=()=>JSON.parse(fs.readFileSync(file("pins.json"),"utf8"));
-if(phase==="original"||phase==="all"){
+if(phase==="original"||phase==="all"||phase==="rerender"){
   const rev=loadPins().original;
   const film=await call("20-original",{op:"render",kind:"mp4",rev,range,out:file("original.mp4")});
   assert.equal(film.result.audit.video.decoded,317);assert.equal(film.result.audit.audio.decoded,507200);
@@ -105,11 +105,14 @@ if(phase==="revise"||phase==="all"){
   assert.deepEqual(change.result.dependencies["speech:talk"],old.result.bindings["speech:talk"]);
   save("pins.json",{...pins,revision:rev});
 }
-if(phase==="revision"||phase==="all"){
+if(phase==="revision"||phase==="all"||phase==="rerender"){
   const rev=loadPins().revision;
   const movie=await call("29-revision",{op:"render",kind:"mp4",rev,range,out:file("revised.mp4")},true);
   assert.equal(movie.result.audit.video.decoded,317);
-  assert.equal(movie.result.reused,279);
+  // A fully warm repeat can also reuse the revised headline. Check the exact
+  // cross-revision plan keys and decoded frames in desk-compare.
+  if(phase==="rerender")assert.ok(movie.result.reused>=279);
+  else assert.equal(movie.result.reused,279);
   await call("30-revised",{op:"render",kind:"png",rev,at:"65f",out:file("revised.png")});
   const wav=await call("31-wav",{op:"render",kind:"wav",rev,range,out:file("revised.wav")});
   assert.equal(wav.result.verification.decoded,507200);
