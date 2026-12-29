@@ -1,0 +1,4 @@
+{"op":"apply","base":6,"set":[
+  {"path":"tag.at","value":"word:navigate.end"},
+  {"path":"tag.follow.offset","value":[2,-180]}
+]}
