@@ -12,6 +12,7 @@ import {Decoder} from "./media/decode.js";
 import {mixAudio,type AudioSpan} from "./sound/index.js";
 import {Gpu} from "./renderer/browser.js";
 import {type Mesh,type FramePlan,type DeviceInfo} from "./renderer/plan.js";
+import {verifyWav} from "./delivery/wav.js";
 import {encodeChunk,mux} from "./delivery/index.js";
 import {Picture,type FrameBundle} from "./picture.js";
 import {Session} from "./evaluation.js";
@@ -207,9 +208,12 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
     if(audio?.clipped)diagnostics.push({severity:"warning",code:"audio_clipping",message:"Float mix exceeds full scale.",observed:{peak:audio.peak,clipped:audio.clipped},repair:"Lower the gain or author the mix with more headroom."});
     if(req.kind==="wav"){
       const tmp=temporary(out);
-      try{fs.copyFileSync(audio!.path,tmp);checkAbort(signal);fs.renameSync(tmp,out)}
-      finally{fs.rmSync(tmp,{force:true})}
-      return {result:{...audio,path:out,range,grid:range.map(t=>tick(t)),sampleRate:48000,channels:2},diagnostics};
+      try{
+        fs.copyFileSync(audio!.path,tmp);
+        const verification=await verifyWav(tmp,audio!.samples,signal);
+        checkAbort(signal);fs.renameSync(tmp,out);
+        return {result:{...audio,path:out,range,grid:range.map(t=>tick(t)),sampleRate:48000,channels:2,verification},diagnostics};
+      }finally{fs.rmSync(tmp,{force:true})}
     }
     const start=tick(range[0],fps),end=tick(range[1],fps),frames=end-start;
     const chunkLength=Math.max(1,Math.round(fps[0]/fps[1]));
