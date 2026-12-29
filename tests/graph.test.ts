@@ -86,3 +86,24 @@ test("camera, effects and direct motion share one frame evaluator",async t=>{
   await send({op:"apply",base:1,set:[{path:"plate.z",value:5}]},"behind_camera");
   await send({op:"apply",base:1,remove:["eye"]},"unknown_id");
 });
+
+
+test("removing the last channel releases its selector and ignored static writes reject",async t=>{
+  const send=fixture(t);await send(create);
+  const turn={id:"turn",target:"title.glyph[4].rotation",keys:[{at:"1f",value:-5},{at:"10f",value:4}]};
+  await send({op:"apply",base:0,add:[title,turn]});
+  await send({op:"apply",base:1,set:[{path:"title.glyph[4].rotation",value:30}]},"driven_field");
+  await send({op:"apply",base:1,set:[{path:"turn.keys[1].value",value:30}]});
+  assert.equal((await send({op:"measure",path:"title.glyph[4].rotation",at:"20f"})).result.value,30);
+  await send({op:"apply",base:2,remove:["turn"],set:[{path:"title.text",value:"TOP TIER"}]});
+  assert.deepEqual((await send({op:"inspect"})).result.parts,{});
+});
+test("reject recursive paint and ambiguous layout without publishing",async t=>{
+  const send=fixture(t);await send(create);
+  await send({op:"apply",base:0,add:[{id:"g",type:"group"},{...title,parent:"g",mask:{source:"g.coverage"}}]},"dependency_cycle");
+  await send({op:"apply",base:0,add:[{id:"g",type:"group"}]},"empty_group");
+  await send({op:"apply",base:0,add:[{...title,size:80}]},"fit_conflict");
+  await send({op:"apply",base:0,add:[{id:"plate",type:"group",mode:"plate",size:[200,200]},
+    {...title,parent:"plate"},{id:"mask",type:"shape",geometry:"ellipse",size:[50,100],mask:{source:"title.glyph[1].coverage"}}]},"basis_mismatch");
+  assert.equal((await send({op:"inspect"})).rev,0);
+});

@@ -37,6 +37,7 @@ function structure(s:Session,n:Node) {
     !camera&&s.list.some(w=>w.type==="motion"&&w.target.startsWith(n.id+".")&&/\.(yaw|tilt|z)$/.test(w.target)))
     fail("camera_required","Author a camera to use z, yaw or tilt.",{node:n.id});
   if(n.type==="group") {
+    if(!s.children.get(n.id)?.length)fail("empty_group","Include a live child in this group.",{node:n.id});
     if(n.mode==="unbound"&&!camera)fail("camera_required","An unbound group needs a perspective camera.",{node:n.id});
     if(n.mode==="plate"&&(!n.size||!n.size.every(x=>Number.isInteger(x)&&x<=16384)))
       fail("plate_size","A plate requires a positive integer size up to 16384.",{node:n.id});
@@ -51,6 +52,13 @@ function structure(s:Session,n:Node) {
     const a=address(p,n.mask.source);
     if(a.field!=="coverage"||!visible(getNode(p,a.owner)))fail("coverage_required","Use a live object or glyph coverage.",{node:n.id});
     if(a.owner===n.id)fail("dependency_cycle","An object cannot mask itself.",{node:n.id});
+    const basis=(id:string)=>{
+      for(let item=getNode(p,id);visible(item)&&item.parent;){
+        item=getNode(p,item.parent);
+        if(item.type==="group"&&item.mode==="plate")return item.id;
+      }
+    };
+    if(basis(n.id)!==basis(a.owner))fail("basis_mismatch","A mask and its target must share a drawing surface.",{node:n.id});
   }
   const checkTrack=(id:string)=>{
     const track=getNode(p,id);
@@ -59,13 +67,14 @@ function structure(s:Session,n:Node) {
   };
   if(n.follow) {
     const track=checkTrack(n.follow.track);
-    if(n.follow.offset&&(n.position||driven("position")))fail("placement_conflict","Choose position or follow.offset for the offset.",{node:n.id});
+    if((n.follow.offset||driven("follow.offset"))&&(n.position||driven("position")))fail("placement_conflict","Choose position or follow.offset for the offset.",{node:n.id});
     if(track.clip===n.id)fail("dependency_cycle","A source cannot follow its own track.",{node:n.id});
     for(let g=parent;g&&g.type==="group";g=g.parent&&getNode(p,g.parent))
       if(g.mode==="plate")fail("basis_mismatch","Follow the plate itself in output space.",{node:n.id});
   }
   if(n.type==="video"&&n.lock) {
     if(checkTrack(n.lock.track).clip!==n.id)fail("basis_mismatch","Lock and track must use the same occurrence.",{node:n.id});
+    if(n.position||n.pivot||driven("position"))fail("placement_conflict","A camera lock owns the source position. Move lock.anchor instead.",{node:n.id});
     if(n.parent||camera||n.follow||n.radius)fail("crop_unsupported","Lock a flat full-frame source.",{node:n.id});
   }
   if(n.type==="video"&&n.cutout) {
@@ -97,6 +106,18 @@ function cycles(s:Session) {
     path.delete(n.id);done.add(n.id);
   };
   s.list.forEach(visit);
+  // The mask evaluation graph follows groups down to their painted children.
+  // This has the opposite direction to inherited parent-space transforms.
+  done.clear();
+  const paint=(n:Node)=>{
+    if(done.has(n.id)||!visible(n))return;
+    if(path.has(n.id))fail("dependency_cycle","Circular painted coverage.",{node:n.id,observed:[...path,n.id]});
+    path.add(n.id);
+    if(n.mask)paint(getNode(s.p,n.mask.source.split(".")[0]));
+    if(n.type==="group")for(const child of s.children.get(n.id)??[])paint(child);
+    path.delete(n.id);done.add(n.id);
+  };
+  s.list.forEach(paint);
 }
 const partialCodes=new Set(["track_gap","matte_gap","word_ambiguous","word_missing","speech_ambiguous",
   "speech_silent","transient_missing","pause_missing","background_unsupported"]);

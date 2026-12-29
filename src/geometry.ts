@@ -126,7 +126,7 @@ export function matrix(e:Evaluation,n:Visual,locked=true):M4 {
 }
 export function sourceMatrix(e:Evaluation,n:NodeOf<"video">,locked=true):M4 {
   const {size:[w,h],uv:[x,y,u,v]}=fit(e,n);
-  return chain(matrix(e,n,locked),translate(-w/2,-h/2),scale(w/u,h/v),translate(-x,-y));
+  return chain(plateToOutput(e,n),matrix(e,n,locked),translate(-w/2,-h/2),scale(w/u,h/v),translate(-x,-y));
 }
 export function tracked(e:Evaluation,id:string,locked=true) {
   const obs=observation(e,id),v=e.node(obs.clip);
@@ -149,7 +149,7 @@ function lock(e:Evaluation,n:NodeOf<"video">):M4 {
   });
 }
 export function pieces(e:Evaluation,n:Visual,selected?:Part):Piece[] {
-  return e.memo("pieces/"+n.id+"/"+(selected?.id??""),()=>{
+  return e.memo("pieces/"+n.id+"/"+(selected?selected.kind+selected.index:""),()=>{
     const m=matrix(e,n);
     if(n.type!=="text") {
       const path=outline(e,n);
@@ -173,7 +173,7 @@ export function pieces(e:Evaluation,n:Visual,selected?:Part):Piece[] {
     });
   });
 }
-function plateToOutput(e:Evaluation,n:Visual):M4 {
+export function plateToOutput(e:Evaluation,n:Visual):M4 {
   const p=parent(e,n);
   if(!p)return ident();
   if(p.mode!=="plate")return plateToOutput(e,p);

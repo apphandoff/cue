@@ -3,7 +3,7 @@ import {getNode,layout,address,type Address} from "./direct.js";
 import {resolve} from "./anchors.js";
 import {linear,mediaNode,visible,type Instant,type Channel,type Node,type Visual,type Style} from "./graph.js";
 import {fail} from "./errors.js";
-import {mapOccurrence,audioSpans,sourceAt,type Occurrence} from "./editorial.js";
+import {mapOccurrence,audioSpans,sourceAt,mapLinear,type Occurrence} from "./editorial.js";
 import {curve,validateEase,type Numeric,type Ease} from "./kinematics/curve.js";
 import {sampleAt,streamRange,type Pair} from "./media/index.js";
 import {validateAudio,type AudioSpan} from "./sound/index.js";
@@ -174,7 +174,18 @@ export class Session {
       const occ=this.occurrence(n.id);
       if(!occ.audio)continue;
       const fade=n.fade?.map(t=>tick(literal(t,this.p.format.fps))) as Pair|undefined;
-      spans.push(...audioSpans(occ,{gain:this.control(n.id,"gain",n.gain??0),pan:this.control(n.id,"pan",n.pan??0),fade}));
+      // A video inside a plate contributes synchronized audio only while its
+      // ancestors are live. Clip in rational time before either sample rounding.
+      let play=occ;
+      if(n.type==="video"&&n.parent) {
+        const window=this.live(n);
+        if(!window)continue;
+        play={...occ,pieces:occ.pieces.flatMap(piece=>{
+          const out=intersect(piece.out,window);
+          return out?[{...piece,out,source:out.map(t=>mapLinear(t,piece.out,piece.source)) as Range}]:[];
+        })};
+      }
+      spans.push(...audioSpans(play,{gain:this.control(n.id,"gain",n.gain??0),pan:this.control(n.id,"pan",n.pan??0),fade}));
     }
     validateAudio(spans);
     return spans;

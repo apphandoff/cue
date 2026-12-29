@@ -114,6 +114,7 @@ export function applyDirect(old:Project,input:GraphMutation) {
     const a=address(p,key);
     if(a.field)fail("remove_invalid","Remove whole objects or text selections.",{address:key});
     if(a.part) {
+      if([...writes].some(k=>k.startsWith(pathOf(a)+".")))fail("write_conflict","Cannot change and remove a selection.",{address:key});
       if(!p.parts[a.part.id])fail("part_orphaned","No such authored selection.",{address:key});
       delete p.parts[a.part.id];
     } else {
@@ -129,8 +130,24 @@ export function applyDirect(old:Project,input:GraphMutation) {
     if(n.type==="motion")n.target=pathOf(address(p,n.target,true,old));
     if(visible(n)&&n.mask)n.mask.source=pathOf(address(p,n.mask.source,true,old));
   }
+  // Channels own their whole target for their lifetime. A set to the
+  // underlying property would otherwise be accepted and then disappear.
+  const referenced=new Set<string>();
+  for(const n of Object.values(p.nodes)) {
+    const link=n.type==="motion"?n.target:visible(n)?n.mask?.source:undefined;
+    if(!link)continue;
+    const a=address(p,link);
+    if(a.part)referenced.add(a.part.id);
+    if(n.type==="motion"&&old.nodes[n.id])for(const key of writes) {
+      if(key===link||key.startsWith(link+"[")||link.startsWith(key+"."))
+        fail("driven_field","The channel owns this property.",{node:n.id,address:key,
+          repair:"Change "+n.id+".keys or remove that channel in the transaction."});
+    }
+  }
   for(const part of Object.values(p.parts)) {
     part.style=checked(selection,part.style,"part_invalid",part.id);
+    // A deleted mask or channel must release its otherwise invisible selector.
+    if(!referenced.has(part.id)&&!Object.keys(part.style).length){delete p.parts[part.id];continue}
     const before=old.nodes[part.owner],after=p.nodes[part.owner];
     if(before?.type==="text"&&after.type==="text"&&touched.has(after.id))
       part.index=remapPart(layout(old,before),layout(p,after),part.kind,part.index);

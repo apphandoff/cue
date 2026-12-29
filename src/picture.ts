@@ -112,12 +112,16 @@ export class Picture {
           if(draw)out.push(draw);
         }
       };
-      if(style.weight)paint(style.stroke??"#000000",style.weight);
+      const weight=style.weight??(style.stroke?1:0);
+      if(weight)paint(style.stroke??"#000000",weight);
       paint(style.fill??"#FFFFFF"); i++;
     }
     return out;
   }
   object(e:Evaluation,n:Visual,mask=false,part?:Part,art:Visual[]=[]):Layer {
+    return e.memo("layer/"+JSON.stringify([n.id,mask,part?.kind,part?.index,art.map(x=>x.id)]),()=>this.build(e,n,mask,part,art));
+  }
+  private build(e:Evaluation,n:Visual,mask:boolean,part:Part|undefined,art:Visual[]):Layer {
     if(!e.activeAt(n.id))fail(mask?"mask_inactive":"occurrence_inactive","Inactive picture during this edit.",{node:n.id,project:[e.t,e.t]});
     let layers:Layer[];
     if(n.type==="group"&&n.mode!=="plate")layers=this.children(e,n.id,!!cameraID(e,n));
