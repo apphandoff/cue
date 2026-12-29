@@ -1,19 +1,21 @@
 import path from "node:path";
 import fs from "node:fs";
 import sharp from "sharp";
-import {cmp, sub, add, mul, div, rat, min, tick, type Rat, type Range} from "../clock.js";
+import {cmp, sub, add, mul, div, rat, min, tick, value, type Rat, type Range} from "../clock.js";
 import {fail} from "../errors.js";
 import {fileDigest, hash, readJSON, writeJSON} from "../io.js";
 import {packetFields,type Packet, movieEdits} from "./iso.js";
 import {run} from "./ffprobe.js";
 
 export type Pair=[number,number];
-export interface Color {
+interface ColorTags {
   transfer:string; primaries:string; range:string; matrix:string; chroma:string;
-  assumption?:{fields:Partial<Color>;provenance:string};
+}
+export interface Color extends ColorTags {
+  assumption?:{fields:Partial<ColorTags>;provenance:string;recorded?:ColorTags};
 }
 export interface AssetInput {
-  path?:string; color?:Partial<Pick<Color,"transfer"|"primaries"|"matrix"|"range"|"chroma">>&{provenance?:string};
+  path?:string; color?:Partial<ColorTags>&{provenance?:string};
   videoStream?:number;audioStream?:number;
 }
 export interface Stream {
@@ -65,6 +67,31 @@ function stream(s:ProbeStream,packets:Packet[]):Stream{
 }
 export const instant=(s:Stream,pts:number)=>mul(rat(pts),s.timeBase);
 export const streamRange=(a:MediaAsset,s:Stream):Range=>[sub(instant(s,s.startPTS),a.origin),sub(instant(s,s.endPTS),a.origin)];
+
+/** A track's duration can include an empty edit or encoder priming. Never expose
+ * an audio-only trim past the last sample. Padding may already be reflected in
+ * packet.duration, so resolve ambiguous tails from decoded timing metadata. */
+async function audioEnd(file:string,info:Stream,last:ProbePacket,rate:number,padding:number,signal?:AbortSignal){
+  const ticks=(samples:number)=>tick(rat(samples,rate),[info.timeBase[1],info.timeBase[0]]);
+  const packetEnd=last.duration?last.pts+last.duration:info.endPTS;
+  let end=Math.min(info.endPTS,packetEnd);
+  if(padding&&packetEnd-ticks(padding)<end){
+    const readTail=async(seek:number)=>{
+      const probe=await run("ffprobe",["-v","error","-select_streams",String(info.index),
+        ...(seek>0?["-read_intervals",seek+"%"]:[]),"-show_frames","-show_entries","frame=pts,nb_samples","-of","json",file],{signal});
+      const {frames}=JSON.parse(probe.stdout.toString()) as {frames?:{pts:number;nb_samples:number}[]};
+      return frames?.at(-1);
+    };
+    // An indexed seek can return no audio frames on an edited MOV.
+    const seek=Math.floor(value(instant(info,last.pts)))-1;
+    const tail=await readTail(seek)??(seek>0?await readTail(0):undefined);
+    if(!tail||!Number.isSafeInteger(tail.pts)||!Number.isSafeInteger(tail.nb_samples)||tail.nb_samples<=0)
+      fail("timing_missing","Cannot verify the last audio sample.",{observed:info.index},3);
+    end=Math.min(end,tail.pts+ticks(tail.nb_samples));
+  }
+  if(end<=info.startPTS)fail("timing_missing","No presentable audio samples.",{observed:info.index},3);
+  return end;
+}
 export function displayIndex(info:Stream,packets:Packet[]):DisplayIndex {
   let keyPacket=0;
   const frames=packets.map((p,packet)=>{
@@ -102,11 +129,15 @@ function interpretation(s:ProbeStream,input:AssetInput):Color {
   const {provenance,...fields}=input.color??{};
   if(Object.keys(fields).length&&!provenance?.trim())
     fail("color_provenance","Document the source color interpretation.",{repair:"Supply color.provenance alongside the assumed fields."});
-  return {range:s.color_range??"unknown",primaries:s.color_primaries??"unknown",transfer:s.color_transfer??"unknown",
-    matrix:s.color_space??"unknown",chroma:s.chroma_location??"unknown",...fields,...(Object.keys(fields).length?{assumption:{fields,provenance:provenance!}}:{})};
+  const recorded={range:s.color_range??"unknown",primaries:s.color_primaries??"unknown",transfer:s.color_transfer??"unknown",
+    matrix:s.color_space??"unknown",chroma:s.chroma_location??"unknown"};
+  return Object.keys(fields).length?{...recorded,...fields,assumption:{fields,provenance:provenance!,recorded}}:recorded;
 }
 export function requireColor(v:Video,asset:string) {
   const c=v.color;
+  if([c.transfer,c.assumption?.recorded?.transfer].some(t=>t==="arib-std-b67"||t==="smpte2084"))
+    fail("color_unsupported","HLG and PQ footage requires conversion to SDR.",{node:asset,observed:c,
+      repair:"Register a tone-mapped SDR source. Overriding a tag does not convert HDR samples."},3);
   if(c.transfer==="unknown"||c.transfer==="unspecified")
     fail("transfer_unknown","The recorded transfer curve is unknown.",{node:asset,observed:c,repair:"Register a new alias with an explicit color.transfer and color.provenance."},3);
   if(!["bt709","iec61966-2-1","srgb","linear","bt2020-10","bt2020-12","smpte170m"].includes(c.transfer)||
@@ -167,11 +198,17 @@ export async function importMedia(dir:string,id:string,file:string,input:AssetIn
   }
   if(a){
     const ap=packets.filter(p=>p.stream_index===a.index),info=stream(a,ap);
+    let i=ap.length-1;
+    while(i>=0&&ap[i].flags.includes("D"))i--;
+    const last=ap[i];
+    if(!last)fail("timing_missing","No presentable audio packets.",{node:id},3);
+    const sampleRate=Number(a.sample_rate),discardPadding=last.side_data_list?.find(s=>s.discard_padding)?.discard_padding??0;
+    info.endPTS=await audioEnd(file,info,last,sampleRate,discardPadding,signal);
     const at=instant(info,info.startPTS);
     result.origin=v?min(at,result.origin):at;
-    result.audio={...info,channels:a.channels,sampleRate:Number(a.sample_rate),
+    result.audio={...info,channels:a.channels,sampleRate,discardPadding,
       skip:ap[0]?.side_data_list?.find(s=>s.skip_samples)?.skip_samples??0,
-      discardPadding:ap.at(-1)?.side_data_list?.find(s=>s.discard_padding)?.discard_padding??0,origin:tick(sub(at,result.origin))};
+      origin:tick(sub(at,result.origin))};
   }
   return result;
 }
