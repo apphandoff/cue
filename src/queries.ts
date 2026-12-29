@@ -1,139 +1,150 @@
-import {fail,CueError} from "./errors.js";
-import {type Project,type Node,head,readBlob} from "./project.js";
-import {sessionFor} from "./picture.js";
-import {writable,ordered,direct,fieldType,node} from "./addresses.js";
-import {expression,addrKey,type Address,obj,mapExpr,type Expr} from "./language.js";
-import {isSpeech,audioTask,boundAudio,audioData,resolveAnchor} from "./anchors.js";
-import {dependencies} from "./compile.js";
-import {contains,tick,cmp,type Rat,type Range} from "./clock.js";
-import {isVision,visionData} from "./observations.js";
-import {validate} from "./validate.js";
-import {type Evaluation,type Session} from "./evaluation.js";
-import {type Datum,isTime,isHandle,isOutline,seconds} from "./values.js";
-import {type Geometry} from "./geometry.js";
+import {contains, tick} from "./clock.js";
+import {CueError,fail,type Diagnostic} from "./errors.js";
+import {address,getNode,pathOf,links,controls,type Address} from "./direct.js";
+import {dialogue,measuredAudio,selector} from "./anchors.js";
+import {visible,evidence,fields,mediaNode,type Instant,type Node} from "./graph.js";
+import {animatable,type Session,type Evaluation} from "./evaluation.js";
+import {boundsAt,camera,cameraPoint,tracked,matrix,pieces,sourceMatrix} from "./geometry.js";
+import {observation,identity} from "./observations.js";
+import {Picture} from "./picture.js";
 import {select} from "./ink/index.js";
-import {sourceAt} from "./editorial.js";
 import {hash} from "./io.js";
 
 export interface Query {
-  id?:string;cursor?:string|number;limit?:number;at?:string|Rat;path?:string;expr?:string;
-  range?:[string|Rat,string|Rat];
+  id?:string;path?:string;at?:Instant;point?:[number,number,number];
+  what?:"box"|"words"|"pauses"|"transients"|"track"|"projection"|"plan"|"time"|"outline"|"coverage"|"source"|"value";
 }
-function page<T>(list:T[],q:Query){
-  const at=Number(q.cursor??0),limit=q.limit??50;
-  if(!Number.isInteger(at)||at<0||!Number.isInteger(limit)||limit<1||limit>1000)
-    fail("pagination","Expected a nonnegative cursor and a limit from 1 to 1000.");
-  return {rows:list.slice(at,at+limit),count:list.length,nextCursor:at+limit<list.length?String(at+limit):null};
+function selected(s:Session,r:Query) {
+  if(r.id&&r.path)fail("query_invalid","Specify a single ID or path.");
+  if(!(r.id||r.path))fail("id_required","Name an object or text selection.");
+  return address(s.p,(r.id??r.path)!);
 }
-function values(x:unknown):unknown{
-  if(isTime(x))return x.time;
-  if(Array.isArray(x))return x.map(values);
-  if(x&&typeof x==="object")return Object.fromEntries(Object.entries(x).map(([k,v])=>[k,values(v)]));
+function read(x:unknown,field:string) {
+  for(const key of field.replace(/\[(\d+)\]/g,".$1").split(".")) {
+    if(!x||typeof x!=="object"||!Object.hasOwn(x,key))fail("path_invalid","No such effective property.",{address:field});
+    x=(x as Record<string,unknown>)[key];
+  }
   return x;
 }
-export function inspect(dir:string,p:Project,q:Query){
-  const session=sessionFor(dir,p),e=session.base();
-  if(!q.id){
-    const {rows,count,nextCursor}=page(session.list.filter(n=>n.origin.author==="agent"&&!n.origin.slot),q);
-    const pending=[...session.list].filter(n=>(isVision(n)||isSpeech(n.op))&&!p.bindings[n.id]&&!p.anchors[n.id]).map(n=>n.id);
-    return {schema:p.schema,id:p.id,rev:p.rev,format:p.format,font:p.font,assets:p.assets,fonts:p.fonts,
-      roots:rows.map(n=>({id:n.id,kind:n.kind,op:n.op,parent:direct(n.p.parent)??null,order:n.order})),
-      tools:Object.keys(p.tools),bindings:p.bindings,pending,count,nextCursor};
+function source(s:Session,n:Node) {
+  if(evidence(n)) {
+    const {spec,asset}=identity(s,n);
+    return {clip:n.clip,asset:asset.id,request:spec};
   }
-  const id=q.id;
-  if(Object.hasOwn(p.assets,id))return {asset:p.assets[id]};
-  if(Object.hasOwn(p.fonts,id))return {font:p.fonts[id]};
-  if(Object.hasOwn(p.tools,id))return {tool:p.tools[id]};
-  let a:Address;
-  if(Object.hasOwn(p.nodes,id))a=[id,null];
-  else if(Object.hasOwn(p.parts,id))a=[p.parts[id].owner,id];
-  else {
-    const request=Object.values(p.nodes).find(n=>isSpeech(n.op)&&audioTask(e,n).id===id);
-    a=request?[request.id,null]:e.reference(expression(id));
+  if(mediaNode(n)){
+    const {asset,pieces,audio}=s.occurrence(n.id);
+    return {asset:asset.id,digest:asset.digest,origin:asset.origin,pieces,audio,video:asset.video,sound:asset.audio};
   }
-  const n=e.node(a[0]);
-  const result:Record<string,unknown>={id:n.id,node:n,address:a,writable:writable(p,a),slots:n.slots,
-    parts:Object.values(p.parts).filter(x=>x.owner===n.id),dependencies:[...dependencies(n)],
-    dependents:session.list.filter(other=>other.id!==n.id&&dependencies(other).has(n.id)).map(x=>x.id),
-    drivers:[...session.writers.values()].flat().filter(w=>w.address[0]===n.id&&(!a[1]||w.address[1]===a[1]))
-      .map(w=>({id:w.channel.id,path:writable(p,w.address),rank:w.rank,mode:w.mode,fields:w.channel.p})),
-    overrides:Object.fromEntries(Object.entries(p.overrides).filter(([key])=>JSON.parse(key)[0]===n.id||JSON.parse(key)[0].startsWith(n.id+"/"))),
-    binding:p.anchors[n.id]??p.bindings[n.id],evidence:p.artifacts[p.bindings[n.id]]};
-  if(n.op==="compose.text"&&!n.memberOp){
-    const l=e.layout(n.id);
-    const part=a[1]&&p.parts[a[1]];
-    if(part)result.selection=select(l,part.kind,part.index);
-    const {rows,count,nextCursor}=page(l.glyphs,q);
-    result.layout={box:l.box,advance:l.advance,baseline:l.baseline,em:l.size,lines:l.lines,chars:l.chars,words:l.words,
-      glyphs:rows.map(({outline,...g})=>({...g,contours:outline.contours.length})),count,nextCursor};
-  }
-  if(isSpeech(n.op)){
-    const task=audioTask(e,n);
-    const bound=p.artifacts[p.anchors[n.id]?.anchor[2]]??boundAudio(p,task);
-    if(!bound)return {...result,pending:task.id,domain:task.domain,source:task.source};
-    const data=audioData(dir,p,bound);
-    const {rows,count,nextCursor}=page(data.tokens,q);
-    Object.assign(result,{request:task.id,evidence:bound,provider:data.provider,state:data.state,tokens:rows,sampleRate:data.sampleRate,
-      voice:data.voice,pauses:data.pauses,transients:page(data.transients,q).rows,count,nextCursor,unresolved:data.unresolved});
-  }
-  if(isVision(n)){
-    if(!p.bindings[n.id])return {...result,pending:n.id};
-    const art=visionData(e,n.id);
-    const {rows,count,nextCursor}=page(art.samples,q);
-    Object.assign(result,{samples:rows,count,nextCursor,method:art.method,provenance:art.provenance,basis:art.basisID,limitations:art.limitations,ref:art.ref});
-  }
-  if(n.op==="footage"||n.op==="sound"){
-    try{
-      const {asset,...mapped}=e.occurrence(n.id);
-      result.mapping={...mapped,asset:asset.id};
-    }catch(err){if(!(err instanceof CueError)||err.code!=="evidence_pending")throw err;result.pending=err.diagnostic.requestId}
-  }
-  return result;
+  if(n.type==="image")return s.p.assets[n.asset];
+  if(n.type==="text")return s.p.fonts[(n.font??s.p.font)!];
 }
-function samples(e:Evaluation){
-  return [...e.session.occurrences.values()].filter(o=>o.asset.video&&contains([o.at,o.end],e.t)).map(o=>({
-    occurrence:o.id,...sourceAt(o,e.t),...e.source(o.id)
-  }));
+function related(s:Session,id:string) {
+  const seen=new Set<string>();
+  const visit=(key:string)=>{
+    if(seen.has(key))return;
+    seen.add(key);
+    const n=s.p.nodes[key];
+    if(!n)return;
+    if(mediaNode(n))for(const tag of ["speech:","transient:"])if(s.p.bindings[tag+key])seen.add(tag+key);
+    for(const t of controls(n)) {
+      const a=selector(t);
+      if(a)seen.add((a.transient?"transient:":"speech:")+dialogue(s.p,a.clip));
+    }
+    for(const ref of links(n))visit(ref);
+    for(const channel of s.list)if(channel.type==="motion"&&channel.target.startsWith(key+"."))visit(channel.id);
+  };
+  visit(id);
+  return Object.fromEntries([...seen].filter(k=>s.p.bindings[k]||s.p.nodes[k]&&evidence(s.p.nodes[k]))
+    .map(k=>[k,(s.p.bindings[k]??[]).map(ref=>s.p.artifacts[ref])]));
 }
-function unit(e:Evaluation,x:Expr,y:Datum){
-  if(isTime(y))return "s";
-  if(isOutline(y))return "local";
-  if(obj(x)&&"call" in x&&["box","project"].includes(x.call))return "px";
-  if(obj(x)&&"ref" in x&&x.sel?.length){
-    const a=e.reference(x),type=fieldType(e.node(a[0]),a[2],a[1]);
-    if(type==="angle")return "deg";
-    if(type==="color"||type==="paint")return typeof y==="string"?"sRGB":"linear";
-    if(type==="px"||type==="px2"||a[2]==="xy")return "px";
-    if(["position","length","size"].includes(type??""))return e.spatial(a[0])?"u":"px";
-  }
-  return typeof y==="number"?"scalar":typeof y;
+function sample(e:Evaluation,id:string) {
+  const {artifact,sample,ref,clip}=observation(e,id);
+  const position=sample.uv?{output:tracked(e,id).xy,unlocked:tracked(e,id,false).xy}:{};
+  return {clip,artifact:artifact.digest,provider:artifact.method,source:ref,...sample,...position};
 }
-export function query(dir:string,p:Project,q:Query,explain:boolean){
-  const session=sessionFor(dir,p),instant=q.at!=null?session.base().requestTime(q.at):p.format.range[0];
-  const e=session.at(instant);
-  const raw=explain?q.path:q.expr;
-  if(!raw)fail("query_missing","Supply a read-only expression or property path.");
-  const expr=expression(raw);
-  session.tracing=explain;
-  const a=explain?e.reference(expr):undefined;
-  const y=e.expr(expr);
-  const units=unit(e,expr,y);
-  const result:Record<string,unknown>={value:values(y),at:instant,units,basis:units==="u"?"scene":"project",sourceSamples:samples(e)};
-  if(isTime(y))result.sample=tick(y.time);
-  if(a){
-    const n=e.node(a[0]),trace=session.trace,step=trace.filter(s=>s.canonical[0]===a[0]&&s.canonical[1]===a[1]&&s.canonical[2]===a[2]).at(-1);
-    const drivers=session.writers.get(addrKey(a.slice(0,3) as Address))??[];
-    const involved=new Set<string>(),visit=(id:string)=>{
-      if(involved.has(id))return;
-      involved.add(id);
-      const item=e.node(id);for(const dep of dependencies(item))visit(dep);
-    };
-    visit(n.id);for(const w of drivers)visit(w.channel.id);
-    const anchors=[...involved].filter(id=>p.anchors[id]).map(id=>({id,binding:p.anchors[id],mapped:resolveAnchor(e,e.node(id)).time}));
-    Object.assign(result,{path:raw,canonical:a,trace:values(trace),authored:step?.authored,base:values(step?.base),
-      drivers:values(step?.drivers??[]),maskedBy:drivers.filter(w=>w.mode==="replace").map(w=>w.channel.id),anchors,
-      writable:[writable(p,a),...drivers.flatMap(w=>[w.channel.id+".at",w.channel.id+".keys"])]});
-    if(n.kind==="object"&&n.op!=="sound")result.matrix=(session.geometry as Geometry).matrix(e,n.id);
+function valueAt(e:Evaluation,a:Address) {
+  const n=e.node(a.owner);
+  const v=a.part?{...n,...e.style(a.part)}:n;
+  return a.field?read(v,a.field):v;
+}
+function geometry(e:Evaluation,a:Address,what:string) {
+  const n=e.visual(a.owner);
+  if(!e.activeAt(n.id))fail("object_inactive","Measure an instant in the visible interval.",{node:n.id,project:e.t});
+  const box=boundsAt(e,n,a.part);
+  if(what==="box")return {box};
+  if(n.type==="group"&&n.mode!=="plate")fail("outline_unavailable","A group of surfaces has no single outline.",{node:n.id});
+  const shapes=pieces(e,n,a.part);
+  if(what==="outline")return {box,outlines:shapes.map(({matrix,outline,glyph})=>({matrix,outline,glyph}))};
+  return {box,coverage:{source:pathOf({...a,field:"coverage"}),glyphs:shapes.map(p=>p.glyph),
+    layer:new Picture(e.session).object(e,n,true,a.part)}};
+}
+export function inspect(s:Session,r:Query) {
+  const {p}=s;
+  const diagnostics:Diagnostic[]=[];
+  const attempt=<T>(fn:()=>T)=>{
+    try{return fn()}catch(err){
+      if(!(err instanceof CueError)||err.status!==3)throw err;
+      if(!diagnostics.some(d=>d.code===err.code&&d.node===err.diagnostic.node))
+        diagnostics.push({...err.diagnostic,severity:"warning"});
+    }
+  };
+  if(!r.id&&!r.path) {
+    if(r.at!=null)fail("id_required","Choose a node to inspect at a time.");
+    const {schema,format,assets,fonts,font,nodes,order,parts,bindings,artifacts}=p;
+    return {diagnostics,result:{schema,format,assets,fonts,font,nodes,order,parts,bindings,
+      artifacts:Object.fromEntries([...new Set(Object.values(bindings).flat())].map(d=>[d,artifacts[d]]))}};
   }
-  return result;
+  const a=selected(s,r),n=getNode(p,a.owner),part=a.part;
+  const key=part?"@"+part.id:n.id;
+  const authored=part?.style??n;
+  const base=part?.id==="query"?(r.id??r.path)!.replace(/\][.].*$/,"]"):pathOf({...a,field:""});
+  const drivers=n.type==="motion"?[n]:s.writers.get(key)??[];
+  const range=visible(n)||n.type==="audio"?attempt(()=>s.window(n.id)):undefined;
+  const at=attempt(()=>r.at!==undefined?s.time(r.at):range?.[0]??p.format.range[0]);
+  const e=at&&s.at(at);
+  const active=e&&range?attempt(()=>e.activeAt(n.id)):undefined;
+  const effective=e&&attempt(()=>a.field==="outline"||a.field==="coverage"?geometry(e,a,a.field):valueAt(e,a));
+  const text=n.type==="text"?s.layout(n.id):undefined;
+  const result={node:n,part,authored,at,range,active,effective,
+    source:attempt(()=>source(s,n)),evidence:related(s,n.id),
+    writable:fields(n,!!part).map(k=>base+"."+k),animatable:animatable(n,!!part).map(k=>base+"."+k),
+    drivers:drivers.map(d=>({channel:d,keys:attempt(()=>s.driver(d).keys)})),
+    parts:part?undefined:s.parts.get(n.id),
+    text:text&&(part?select(text,part.kind,part.index):{size:text.size,glyphs:text.glyphs.length,words:text.words.length,box:text.box}),
+    observation:e&&evidence(n)&&r.at!==undefined?attempt(()=>sample(e,n.id)):undefined,
+    box:e&&active&&visible(n)?attempt(()=>boundsAt(e,e.visual(n.id),part)):undefined};
+  return {diagnostics,result};
+}
+
+export function measure(s:Session,r:Query):Record<string,unknown> {
+  if(r.what==="plan"||r.what==="time") {
+    if(r.id||r.path||r.point||r.at===undefined)fail("query_invalid","Use at alone for a plan or time measurement.");
+    const at=s.time(r.at);
+    if(r.what==="time")return {at,frame:tick(at,s.p.format.fps),sample:tick(at)};
+    if(!contains(s.p.format.range,at))fail("render_range","Measure a frame within the project.");
+    const {plan}=new Picture(s).frame(at);
+    return {at,plan,digest:hash(plan)};
+  }
+  const a=selected(s,r),n=getNode(s.p,a.owner);
+  const what=r.what??(a.field==="outline"||a.field==="coverage"?a.field:a.field?"value":evidence(n)?"track":n.type==="camera"?"projection":"box");
+  if(a.field&&what!=="value"&&what!==a.field||r.point&&what!=="projection")fail("query_invalid","Query and property disagree.");
+  if(what==="words"||what==="pauses"||what==="transients") {
+    if(r.at!==undefined||a.part)fail("query_invalid","Audio measurements cover the selected occurrence.");
+    const data=measuredAudio(s,dialogue(s.p,n.id),what==="transients"?"transient":"speech");
+    const {words,pauses,transients,...meta}=data;
+    return {...meta,[what]:data[what]};
+  }
+  const at=r.at!==undefined?s.time(r.at):visible(n)?s.window(n.id)[0]:s.p.format.range[0],e=s.at(at);
+  const base={id:n.id,at};
+  switch(what) {
+    case "value":return {...base,value:valueAt(e,a)};
+    case "track":return {...base,...sample(e,n.id)};
+    case "projection":return {...base,camera:camera(e,n.id),...(r.point?cameraPoint(e,n.id,r.point):{})};
+    case "source": {
+      if(n.type!=="video")fail("video_required","Measure the source presentation of a video.");
+      return {...base,sample:e.source(n.id),matrix:sourceMatrix(e,e.node(n.id) as typeof n)};
+    }
+    case "box":case "outline":case "coverage":return {...base,...geometry(e,a,what)};
+    default:fail("query_invalid","Unknown measurement.");
+  }
 }

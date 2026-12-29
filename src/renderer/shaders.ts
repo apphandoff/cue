@@ -75,12 +75,41 @@ uniform float opacity;
 uniform bool screen,textured;
 uniform vec2 extent;
 uniform sampler2D src;
+uniform sampler2D splitPlane,artwork;
+uniform int splitMode;
 out vec4 result;
+// A native mixed pixel stores R=a(F-I) and a. The opposite signed
+// contribution reconstructs (1-a)B exactly. Split BEFORE bilinear filtering.
+void contributions(ivec2 q,float w,inout vec4 person,inout vec3 wall){
+  q=clamp(q,ivec2(0),textureSize(src,0)-1);
+  vec3 I=texelFetch(src,q,0).rgb;
+  vec4 packet=texelFetch(splitPlane,q,0);
+  person+=w*vec4(I*packet.a+packet.rgb,packet.a);
+  wall+=w*(I*(1.-packet.a)-packet.rgb);
+}
+vec4 composeSubject(vec2 pos){
+  vec2 coord=pos*vec2(textureSize(src,0))-.5;
+  ivec2 q=ivec2(floor(coord));
+  vec2 f=fract(coord),b=1.-f;
+  vec4 person=vec4(0.);
+  vec3 wall=vec3(0.);
+  contributions(q,b.x*b.y,person,wall);
+  contributions(q+ivec2(1,0),f.x*b.y,person,wall);
+  contributions(q+ivec2(0,1),b.x*f.y,person,wall);
+  contributions(q+ivec2(1),f.x*f.y,person,wall);
+  if(splitMode==1)return person;
+  vec4 art=texture(artwork,gl_FragCoord.xy/extent);
+  vec3 seenBackground=wall*(1.-art.a)+(1.-person.a)*art.rgb;
+  return vec4(person.rgb+seenBackground,1.);
+}
 void main(){
   vec4 ink=mix(top,bottom,clamp(local.y,0.,1.));
   ink.rgb*=ink.a;
   vec2 p=screen?gl_FragCoord.xy/extent:local;
-  if(textured)ink*=texture(src,crop.xy+crop.zw*p);
+  if(textured){
+    vec2 pos=crop.xy+crop.zw*p;
+    ink*=splitMode==0?texture(src,pos):composeSubject(pos);
+  }
   result=ink*opacity;
 }`;
 // Projected coverage is already antialiased. Locate its half-coverage isoline

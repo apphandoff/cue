@@ -1,0 +1,106 @@
+import { z } from "zod";
+import { fail } from "./errors.js";
+import { parseColor, srgbToLinear, type RGBA } from "./color.js";
+
+// Validate JSON at the edge. These are also the objects in each immutable snapshot.
+export const id = z.string().regex(/^[A-Za-z_][A-Za-z0-9_-]*$/)
+  .refine(s => !(s in Object.prototype) && s !== "prototype", "Reserved object name");
+export const scalar = z.number().finite();
+const positive = scalar.positive(), radius = scalar.nonnegative();
+const pair = z.tuple([scalar, scalar]), size = z.tuple([positive, positive]);
+const unit = scalar.min(0).max(1), uv = z.tuple([unit, unit]);
+const color = z.string().refine(s => {
+  try { return parseColor(s).every(x => Number.isFinite(x) && x >= 0 && x <= 1) }
+  catch { return false }
+}, "Use an sRGB color such as #F4BD44.");
+const limb = z.union([z.number().int(), z.string().regex(/^-?\d{1,128}$/)]);
+export const literalTime = z.union([z.string(), z.tuple([limb, limb])]);
+const phase = z.enum(["start", "end", "mid", "peak"]);
+const anchor = z.strictObject({
+  clip: id.optional(), word: z.string().min(1).optional(), token: z.string().min(1).optional(),
+  pause: z.number().int().positive().optional(), transient: z.number().int().positive().optional(),
+  nth: z.number().int().positive().optional(), phase: phase.optional(), offset: literalTime.optional()
+});
+export const instant = z.union([literalTime, anchor]);
+export type Instant = z.infer<typeof instant>;
+export type AnchorSelector = z.infer<typeof anchor>;
+const windowFields = { at: instant.optional(), until: instant.optional() };
+const pose = {
+  position: pair.optional(), pivot: pair.optional(), scale: z.union([positive, size]).optional(),
+  rotation: scalar.optional(), tilt: scalar.optional(), yaw: scalar.optional()
+};
+const light = {
+  opacity: unit.optional(), blur: radius.optional(),
+  glow: z.strictObject({ strength: radius, spread: positive }).optional()
+};
+const paint = { fill: color.optional(), stroke: color.optional(), weight: radius.optional() };
+export const selection = z.strictObject({...pose, ...paint, ...light});
+export type Style = z.infer<typeof selection>;
+const picture = {
+  ...windowFields, ...pose, ...light,
+  parent: id.optional(), camera: id.optional(), z: scalar.optional(),
+  shadow: z.strictObject({offset: pair, blur: radius, color}).optional(),
+  grade: z.strictObject({exposure: scalar.optional(), contrast: radius.optional(), saturation: radius.optional()})
+    .refine(x => Object.keys(x).length > 0).optional(),
+  grain: radius.optional(),
+  mask: z.strictObject({source: z.string(), invert: z.boolean().optional()}).optional(),
+  follow: z.strictObject({track: id, offset: pair.optional()}).optional(),
+  behind: id.optional()
+};
+const sound = {
+  ...windowFields, asset: id, src: z.tuple([literalTime, literalTime]).optional(), rate: positive.optional(),
+  gain: scalar.optional(), pan: scalar.min(-1).max(1).optional(),
+  fade: z.tuple([literalTime, literalTime]).optional()
+};
+const rectangle = { width: positive.optional(), size: size.optional(), radius: radius.optional() };
+const media = { ...rectangle, fit: z.enum(["cover", "contain"]).optional() };
+const video = z.strictObject({ id, type: z.literal("video"), ...picture, ...sound, ...media,
+  audio: z.boolean().optional(), cutout: id.optional(), lock: z.strictObject({track:id, anchor:pair, zoom:positive.optional()}).optional() });
+const image = z.strictObject({id, type:z.literal("image"), ...picture, asset:id, ...media});
+const text = z.strictObject({id, type:z.literal("text"), ...picture, ...paint, text:z.string().min(1),
+  font:id.optional(), width:positive.optional(), size:positive.optional(), tracking:scalar.optional(), leading:positive.optional(),
+  align:z.enum(["left","center","right"]).optional()});
+const shape = z.strictObject({id, type:z.literal("shape"), ...picture, ...paint, ...rectangle,
+  geometry:z.string().min(1)});
+const group = z.strictObject({id, type:z.literal("group"), ...picture,
+  mode:z.enum(["canvas","plate","unbound"]).optional(), size:size.optional(), width:positive.optional()});
+const camera = z.strictObject({id, type:z.literal("camera"), focal:positive.optional(), position:z.tuple([scalar,scalar,scalar]).optional(),
+  rotation:scalar.optional(), tilt:scalar.optional(), yaw:scalar.optional(), shutter:scalar.min(0).max(360).optional()});
+const audio = z.strictObject({id, type:z.literal("audio"), ...sound});
+const track = z.strictObject({id, type:z.literal("track"), clip:id, part:z.string().min(1),
+  ref:literalTime.optional(), mirrored:z.boolean().optional(), seed:uv.optional(),
+  corners:z.tuple([uv,uv,uv,uv]).optional()});
+const matte = z.strictObject({id, type:z.literal("matte"), clip:id, ref:literalTime.optional(), seed:uv.optional(),
+  positive:z.array(uv).optional(), negative:z.array(uv).optional(),
+  provider:z.enum(["rvm","edgesam-matanyone-e"]).optional(), flow:z.enum(["neuflow-v2","dis"]).optional()});
+const ease = z.union([z.enum(["linear","smooth","out","step"]),
+  z.strictObject({bezier:z.tuple([unit,scalar,unit,scalar])}),
+  z.strictObject({spring:z.tuple([positive,radius,scalar])})]);
+const key = z.strictObject({at:instant, value:z.union([scalar,z.array(scalar).min(2).max(3),color])});
+export const channel = z.strictObject({id, type:z.literal("motion"), target:z.string().min(3), keys:z.array(key).min(2),
+  ease:ease.optional()});
+export const nodeSchema = z.discriminatedUnion("type",[video,audio,image,text,shape,group,camera,track,matte,channel]);
+export type Node = z.infer<typeof nodeSchema>;
+export type NodeOf<T extends Node["type"]> = Extract<Node,{type:T}>;
+export type Visual = NodeOf<"video"|"image"|"text"|"shape"|"group">;
+export type Evidence = NodeOf<"track"|"matte">;
+export type Channel = NodeOf<"motion">;
+export const visible = (n:Node):n is Visual => ["video","image","text","shape","group"].includes(n.type);
+export const evidence = (n:Node):n is Evidence => n.type==="track" || n.type==="matte";
+export const mediaNode = (n:Node):n is NodeOf<"audio"|"video"> => n.type==="video" || n.type==="audio";
+
+export function checked<S extends z.ZodType>(schema:S, input:unknown, code:string, node?:string):z.output<S> {
+  const result = schema.safeParse(input);
+  if (result.success) return result.data;
+  const first = result.error.issues[0], path = [node,...first.path].filter(k => k!==undefined).join(".");
+  fail(first.code==="unrecognized_keys" ? "unknown_field" : code, first.message,
+    {node,address:path,observed:first.code==="unrecognized_keys"?first.keys:undefined});
+}
+export function fields(n:Node, part=false) {
+  const shape = part ? selection.shape : nodeSchema.options.find(o => o.shape.type.value===n.type)!.shape;
+  return Object.keys(shape).filter(f=>f!=="id"&&f!=="type");
+}
+export function linear(s:string):RGBA {
+  const [r,g,b,a]=parseColor(s);
+  return [srgbToLinear(r),srgbToLinear(g),srgbToLinear(b),a];
+}

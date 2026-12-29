@@ -15,7 +15,7 @@ try{
   const {values}=parseArgs({args,options:{project:{type:"string"},request:{type:"string",default:"-"},quiet:{type:"boolean"}}});
   const text=values.request==="-"?fs.readFileSync(0,"utf8"):fs.readFileSync(values.request!,"utf8");
   const request=JSON.parse(text.replace(/^\uFEFF/,"")) as Request;
-  if(!values.project&&request.op!=="capabilities")fail("project_required","Pass --project with a Cue project directory.");
+  if(!values.project)fail("project_required","Pass --project with a Cue project directory.");
   let last=0,stage="";
   reply=await execute(values.project??".",request,{signal:controller.signal,onProgress:e=>{
     const now=Date.now();

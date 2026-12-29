@@ -2,15 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import {randomUUID} from "node:crypto";
 import {setTimeout as delay} from "node:timers/promises";
-import {checkAbort,fail,type SourceSpan} from "./errors.js";
+import {checkAbort,fail} from "./errors.js";
 import {hash,atomic,stable,readJSON,writeJSON,fileDigest} from "./io.js";
 import {cmp,literal,rat,type Rat,type Range} from "./clock.js";
-import {identifier,type Address,type Definition,type Fields,type Expr} from "./language.js";
+import {checked,id,type Node,type Style} from "./graph.js";
 import {loadFont,resolveFont,type FontDescriptor,type FontRef,type PartKind} from "./ink/index.js";
 import {parseColor} from "./color.js";
 import {importMedia,indexPath,type AssetInput,type MediaAsset,type Pair} from "./media/index.js";
-import type {TimedToken} from "./sound/index.js";
-import type {Kind} from "./catalog.js";
+export type {Node} from "./graph.js";
 
 export interface Format {
   size:Pair;fps:Pair;range:Range;audioHz:48000;primaries:"bt709";transfer:"bt709";seed:number;background:string;
@@ -19,31 +18,21 @@ export interface FormatInput {
   size?:Pair;fps?:Pair;range?:[string|Rat,string|Rat];audioHz?:number;primaries?:string;transfer?:string;
   seed?:number;background?:string;
 }
-export type Descriptor=AssetInput&FontDescriptor&{kind?:"font"|"video"|"image"|"audio";tokens?:TimedToken[];transcript?:string};
-export interface Origin {author:"agent"|"tool"|"inline";span?:SourceSpan;instance?:string;version?:string;localID?:string;slot?:string;owner?:string}
-export interface Slot {key:string;ref:string}
-export interface Node {
-  id:string;kind:Kind;op:string;order:number;p:Fields;origin:Origin;slots?:Slot[];
-  memberOp?:string;locals?:Record<string,string>;shared?:Fields;inline?:string[];
-}
-export interface Part {id:string;owner:string;kind:PartKind;index:number|[number,number];p:Fields}
+export type Descriptor=AssetInput&FontDescriptor&{kind?:"font"|"video"|"image"|"audio"};
+/** index is the current lookup into shaped geometry. Selectors and channels refer to id. */
+export interface Part {id:string;owner:string;kind:PartKind;index:number;style:Style}
 export interface Artifact {
   digest:string;blob:string;kind:string;source:string;assetDigest:string;stream:number;domain:Range;
-  method:string;fingerprint:string;state:string;basis?:string;dependencies:string[];refPTS?:number;
-}
-export interface Anchor {
-  anchor:[occurrence:string,segment:string,artifact:string,token:string,phase:string];
-  query:string;start:number;end:number;peak?:number;strength?:number;
+  method:string;fingerprint:string;state:string;valid:Range[];gaps:{range:Range;code:string}[];
 }
 export interface Project {
-  schema:"cue/1";id:string;rev:number;format:Format;font?:string;
-  assets:Record<string,MediaAsset & {tokens?:TimedToken[];transcript?:string}>;fonts:Record<string,FontRef>;
-  nodes:Record<string,Node>;parts:Record<string,Part>;tools:Record<string,Definition & {digest:string}>;
-  bindings:Record<string,string>;artifacts:Record<string,Artifact>;anchors:Record<string,Anchor>;
-  overrides:Record<string,Expr>;nextOrder:number;nextPart:number;
+  schema:"cue/json-1";id:string;rev:number;format:Format;font?:string;
+  assets:Record<string,MediaAsset>;fonts:Record<string,FontRef>;
+  nodes:Record<string,Node>;order:string[];parts:Record<string,Part>;nextPart:number;
+  bindings:Record<string,string[]>;artifacts:Record<string,Artifact>;
 }
 export interface Receipt {
-  base:number|null;op:string;changed:Address[];cue?:string;patch?:unknown;fromRev?:number;time?:string;
+  base:number|null;op:string;changed:string[];patch?:unknown;time?:string;
   affected?:{nodes:string[];ranges:Range[]};
 }
 interface Pointer {schema:string;rev:number;blob:string;receipt:Receipt;previous?:string}
@@ -62,14 +51,14 @@ export function newProject(input:FormatInput={},font?:string):Project{
   const background=input.background??"#000000",seed=input.seed??0;
   if(!Number.isSafeInteger(seed))fail("invalid_seed","Use a safe integer project seed.");
   try{if(parseColor(background)[3]!==1)throw Error()}catch{fail("background","Use an opaque background color.",{observed:background})}
-  return {schema:"cue/1",id:randomUUID(),rev:0,format:{size,fps,range,audioHz:48000,primaries:"bt709",transfer:"bt709",background,seed},
-    font,nodes:{},assets:{},fonts:{},bindings:{},parts:{},tools:{},artifacts:{},anchors:{},overrides:{},nextOrder:0,nextPart:0};
+  return {schema:"cue/json-1",id:randomUUID(),rev:0,format:{size,fps,range,audioHz:48000,primaries:"bt709",transfer:"bt709",background,seed},
+    font,nodes:{},order:[],assets:{},fonts:{},bindings:{},parts:{},artifacts:{},nextPart:1};
 }
 
 export async function register(dir:string,p:Project,inputs:Record<string,Descriptor>,root:string,signal?:AbortSignal){
-  const changed:Address[]=[];
+  const changed:string[]=[];
   for(const [name,d] of Object.entries(inputs)){
-    checkAbort(signal);identifier(name);
+    checkAbort(signal);checked(id,name,"invalid_name");
     if(!d||typeof d!=="object"||(!d.path&&!d.fontPackage))fail("asset_path","Register a file path or a pinned font package.",{node:name});
     const file=d.path&&path.resolve(root,d.path);
     const old=p.assets[name]??p.fonts[name];
@@ -77,7 +66,7 @@ export async function register(dir:string,p:Project,inputs:Record<string,Descrip
       if(file&&await fileDigest(file,signal)===old.digest){
         if(old.path!==file){
           if(fs.existsSync(old.path))fail("alias_exists","An imported alias is immutable. Use a different name.",{node:name});
-          old.path=file;changed.push([name,null,"path"]);
+          old.path=file;changed.push(name+".path");
         }
         continue;
       }
@@ -90,9 +79,9 @@ export async function register(dir:string,p:Project,inputs:Record<string,Descrip
       if(!file)fail("asset_path","Missing input file.",{node:name});
       const media=await importMedia(dir,name,file,d,signal);
       if(d.kind&&media.kind!==d.kind)fail("asset_kind","Wrong input kind.",{node:name,required:d.kind,observed:media.kind});
-      p.assets[name]={...media,tokens:d.tokens,transcript:d.transcript};
+      p.assets[name]=media;
     }
-    changed.push([name,null]);
+    changed.push(name);
   }
   if(p.font&&!Object.hasOwn(p.fonts,p.font))fail("font_missing","The project font must name a registered face.",{node:p.font});
   for(const font of Object.values(p.fonts))for(const id of font.fallback??[])
@@ -130,12 +119,12 @@ export function head(dir:string):Pointer|undefined{
 export function readProject(dir:string,revision?:number):Project{
   const current=head(dir);
   if(!current)fail("project_missing","Create a Cue project in this directory first.");
-  if(current.schema!=="cue/1")fail("schema_unsupported","Unsupported project version.",{required:"cue/1",observed:current.schema},3);
+  if(current.schema!=="cue/json-1")fail("schema_unsupported","Unsupported project version.",{required:"cue/json-1",observed:current.schema},3);
   const rev=revision??current.rev;
   if(!Number.isSafeInteger(rev)||rev<0||rev>current.rev)fail("revision_missing","Unknown project revision.",{observed:rev,required:{max:current.rev}});
   const ptr=rev===current.rev?current:readJSON<Pointer>(pointerPath(dir,rev));
   const p=readBlob<Project>(dir,ptr.blob);
-  if(p.schema!=="cue/1"||p.rev!==rev)fail("revision_invalid","Invalid saved project.",{observed:p.schema,required:"cue/1"},4);
+  if(p.schema!=="cue/json-1"||p.rev!==rev)fail("revision_invalid","Invalid saved project.",{observed:p.schema,required:"cue/json-1"},4);
   return p;
 }
 export function checkBase(dir:string,base:number|null){
@@ -175,10 +164,10 @@ export async function publish(dir:string,project:Project,receipt:Receipt,signal?
   try{
     const prior=checkBase(dir,receipt.base);
     checkAbort(signal);
-    if(prior&&receipt.op!=="restore"&&hash(project)===prior.blob)return prior.rev;
+    if(prior&&hash(project)===prior.blob)return prior.rev;
     project.rev=(prior?.rev??-1)+1;
     const blob=writeBlob(dir,project);
-    const pointer:Pointer={schema:"cue/1",rev:project.rev,blob,receipt:{...receipt,time:new Date().toISOString()},previous:prior?.blob};
+    const pointer:Pointer={schema:"cue/json-1",rev:project.rev,blob,receipt:{...receipt,time:new Date().toISOString()},previous:prior?.blob};
     const bytes=stable(pointer)+"\n";
     atomic(pointerPath(dir,project.rev),bytes);
     checkAbort(signal);

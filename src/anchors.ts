@@ -1,141 +1,98 @@
-import type {Anchor,Project,Node,Artifact} from "./project.js";
-import {readBlob} from "./project.js";
-import {cmp,rat,tick,sub,type Range,type Rat} from "./clock.js";
-import {node,ordered,direct} from "./addresses.js";
-import {streamRange} from "./media/index.js";
-import {inverseCandidates,invert,mapOccurrence,sourceBounds,type Occurrence,type Mapped} from "./editorial.js";
-import {normalizeWord,type AudioEvidence,type AudioToken,type PrepareAudioRequest} from "./sound/index.js";
-import {hash} from "./io.js";
+import {add,cmp,contains,intersect,literal,rat,sub,tick,type Rat,type Range} from "./clock.js";
+import {getNode} from "./direct.js";
+import {inverseCandidates, mapLinear, type Occurrence} from "./editorial.js";
 import {fail} from "./errors.js";
-import {str,num,seconds,stamp,type Datum} from "./values.js";
-import type {Expr} from "./language.js";
+import {checked,instant,mediaNode,type AnchorSelector,type Instant} from "./graph.js";
+import {readBlob,type Project,type Artifact} from "./project.js";
+import {normalizeWord,type AudioEvidence} from "./sound/index.js";
 
-export interface AnchorContext {
-  project:Project;dir:string;
-  occurrence(id:string):Occurrence;
-  expr(e:Expr):Datum;
-  anchor(id:string):Anchor;
-}
-export function dialogue(p:Project,n:Node){
-  const explicit=direct(n.p.in??n.p.clip);
-  if(explicit)return explicit;
-  const options=ordered(p).filter(item=>item.op==="footage"&&item.p.audio!==false&&typeof item.p.asset==="string"&&p.assets[item.p.asset]?.audio);
-  if(options.length!==1)fail("dialogue_ambiguous","Name the dialogue occurrence with in=.",{node:n.id,observed:options.map(x=>x.id)});
-  return options[0].id;
-}
-export const isSpeech=(op:string)=>["word","pause","speech_align","transient"].includes(op);
-export interface AudioTask {
-  id:string;kind:"speech"|"transient";source:string;occ:Occurrence;domain:Range;fingerprint:string;request:PrepareAudioRequest;
-}
-export function audioTask(ctx:AnchorContext,n:Node):AudioTask {
-  const p=ctx.project;
-  if(n.op==="pause"){
-    const parent=direct(n.p.after);
-    if(!parent||node(p,parent).op!=="word")fail("pause_binding","A pause requires a specific spoken word.",{node:n.id});
-    return audioTask(ctx,node(p,parent));
+export type Timing = {p:Project;dir:string;occurrence:(id:string)=>Occurrence;window:(id:string)=>Range};
+export function dialogue(p:Project,clip?:string) {
+  if(clip) {
+    const n=getNode(p,clip);
+    if(!mediaNode(n)||!p.assets[n.asset]?.audio)fail("stream_missing","This occurrence has no audio.",{node:clip});
+    return clip;
   }
-  const kind=n.op==="transient"?"transient":"speech";
-  let occ:Occurrence;
-  if(kind==="transient"&&typeof n.p.in==="string"){
-    const asset=p.assets[n.p.in];
-    if(!asset?.audio)fail("stream_missing","No audio stream for this marker.",{node:n.id});
-    const range=streamRange(asset,asset.audio);
-    occ=mapOccurrence({asset,id:"@"+asset.id,audio:true,source:range,limit:range,at:range[0]});
-  }else occ=ctx.occurrence(dialogue(p,n));
-  const asset=p.assets[occ.asset.id],stream=asset.audio;
-  if(!stream)fail("stream_missing","The requested source has no audio stream.",{node:n.id,observed:asset.id});
-  const chosen=n.op==="speech_align"?n:ordered(p).find(x=>x.op==="speech_align"&&direct(x.p.clip)===occ.id);
-  const get=(field:string)=>chosen?.p[field]!=null?str(ctx.expr(chosen.p[field])):undefined;
-  const provider=get("provider")??"local";
-  if(provider!=="local"&&provider!=="groq")fail("provider_unavailable","Unsupported speech provider.",{node:n.id,observed:provider},3);
-  const domain=sourceBounds(occ),start=tick(domain[0]),end=tick(domain[1]);
-  const request:PrepareAudioRequest={path:asset.path,digest:asset.digest,stream:stream.index,origin:stream.origin,channels:stream.channels,
-    start,end,kind,provider,language:get("language"),transcript:get("transcript")??asset.transcript,timed:asset.tokens};
-  const identity={...request,path:undefined,start:undefined,end:undefined};
-  return {id:kind==="speech"&&chosen?chosen.id:kind+":"+occ.id,kind,source:asset.id,occ,domain,fingerprint:hash(identity),request};
+  const options=p.order.filter(key=>{
+    const n=p.nodes[key];
+    return mediaNode(n)&&(n.type==="audio"||n.audio!==false)&&p.assets[n.asset]?.audio;
+  });
+  if(options.length!==1)fail("dialogue_ambiguous","Specify the clip in a structured word anchor.",{observed:options});
+  return options[0];
 }
-export function boundAudio(p:Project,task:AudioTask,full=true){
-  const compatible=(a:Artifact|undefined)=>a&&a.fingerprint===task.fingerprint&&(!full||
-    cmp(a.domain[0],task.domain[0])<=0&&cmp(a.domain[1],task.domain[1])>=0);
-  const current=p.artifacts[p.bindings[task.id]];
-  return compatible(current)?current:Object.values(p.artifacts).find(a=>compatible(a));
+export function sourceDomain(occ:Occurrence,range:Range) {
+  const piece=occ.pieces[0], active=intersect(piece.out,range);
+  if(!active)fail("evidence_range","The interval does not intersect the occurrence.",{node:occ.id,project:range});
+  return active.map(t=>mapLinear(t,piece.out,piece.source)) as Range;
 }
-export function needed(n:Node,id:string,source:string,domain:Range):never{
-  fail("evidence_pending","This binding needs prepared source observations.",{
-    node:n.id,requestId:id,observed:{source,domain},repair:"Prepare "+n.id+" and inspect the resulting observations."},3);
+export function pending(key:string,node:string,domain?:Range):never {
+  fail("evidence_pending","Prepare this consumer on the missing interval.",{node,requestId:key,observed:{domain}},3);
 }
-const evidence=new WeakMap<Project,Map<string,AudioEvidence>>();
-export function audioData(dir:string,p:Project,a:Artifact){
-  let stored=evidence.get(p);
-  if(!stored){stored=new Map();evidence.set(p,stored)}
-  const prior=stored.get(a.blob);
-  if(prior)return prior;
-  const data=readBlob<AudioEvidence>(dir,a.blob);
-  if(data.digest!==a.digest||data.metadata.source!==a.assetDigest)fail("evidence_stale","Audio evidence no longer matches its source.",{observed:a.digest},3);
-  stored.set(a.blob,data);return data;
-}
-function observed(t:AudioToken){return {start:t.startSample,end:t.endSample,peak:t.peakSample}}
-function bind(n:Node,task:AudioTask,a:Artifact,data:AudioEvidence,ctx:AnchorContext):Anchor{
-  const occ=task.occ,query=hash(n.p);
-  const pick=(token:string,segment:string,start:number,end:number,peak?:number,strength?:number):Anchor=>
-    ({anchor:[occ.id,segment,a.digest,token,"start"],query,start,end,peak,strength});
-  const nth=n.p.nth!=null?num(ctx.expr(n.p.nth)):undefined;
-  if(nth!==undefined&&(!Number.isInteger(nth)||nth<1))fail("ordinal_invalid","nth is one-based.",{node:n.id});
-  if(n.op==="pause"){
-    const prev=ctx.anchor(direct(n.p.after)!);
-    const min=n.p.min==null?8640:tick(seconds(ctx.expr(n.p.min)));
-    const gap=data.pauses.find(([start,end])=>start>=prev.end&&end-start>=min);
-    if(!gap)fail("pause_missing","No measured speech-free gap meets the minimum.",{node:n.id,observed:{after:prev.end,min}},3);
-    const mapped=invert(occ,{start:gap[0],end:gap[1]},prev.anchor[1],n.id);
-    return pick("gap:"+gap[0],mapped.segment,...gap);
+const cache=new WeakMap<Project,Map<string,AudioEvidence>>();
+export function audioArtifact(ctx:Timing,a:Artifact) {
+  let store=cache.get(ctx.p);
+  if(!store)cache.set(ctx.p,store=new Map());
+  let data=store.get(a.digest);
+  if(!data) {
+    data=readBlob<AudioEvidence>(ctx.dir,a.blob);
+    if(data.digest!==a.digest||data.metadata.source!==a.assetDigest)fail("evidence_stale","Audio source identity changed.",{observed:a.digest},3);
+    store.set(a.digest,data);
   }
-  if(n.op==="transient"){
-    const all=data.transients.flatMap(onset=>inverseCandidates(occ,{start:onset.sample,end:onset.sample}).result.map(t=>({onset,t})))
-      .sort((a,b)=>cmp(a.t.start,b.t.start));
-    const found=all[(nth??1)-1];
-    if(!found)fail("transient_missing","No supported onset at that ordinal.",{node:n.id,observed:all.length},3);
-    const {sample,strength}=found.onset;
-    return pick("onset:"+sample,found.t.segment,sample,sample,sample,strength);
-  }
-  if(data.state==="silent"||data.state==="unvoiced")fail("speech_"+data.state,"There is no supported speech in the requested source interval.",{node:n.id},3);
-  if((n.p.word==null)===(n.p.token==null))fail("word_selector","Supply exactly one spelling or token ID.",{node:n.id});
-  const speaker=n.p.speaker==null?undefined:str(ctx.expr(n.p.speaker));
-  if(speaker&&!data.tokens.some(t=>t.speaker))fail("speaker_unknown","This recording has no speaker assignments.",{node:n.id},3);
-  const text=n.p.word==null?undefined:normalizeWord(str(ctx.expr(n.p.word)));
-  const id=n.p.token!=null?str(ctx.expr(n.p.token)):undefined;
-  const matched=data.tokens.filter(t=>(speaker==null||speaker===t.speaker)&&(id?t.id===id:t.normalized===text));
-  const candidates=matched.flatMap(t=>inverseCandidates(occ,observed(t)).result.map(m=>({t,m}))).sort((x,y)=>cmp(x.m.start,y.m.start));
-  const selected=nth?candidates[nth-1]:candidates.length===1?candidates[0]:undefined;
-  if(!selected){
-    if(!candidates.length&&matched.length===1)invert(occ,observed(matched[0]),undefined,n.id);
-    fail(!nth&&candidates.length>1?"word_ambiguous":"word_missing","Select one supported spoken occurrence.",{node:n.id,
-      observed:{candidates:candidates.map(({t,m})=>({token:t.id,sample:t.startSample,segment:m.segment}))},
-      repair:"Inspect speech tokens and specify nth or token."},3);
-  }
-  const {t,m}=selected;
-  return pick(t.id,m.segment,t.startSample,t.endSample,t.peakSample);
+  return data;
 }
-
-export function resolveAnchor(ctx:AnchorContext,n:Node,commit=false):{binding:Anchor;time:Mapped}{
-  const p=ctx.project,task=audioTask(ctx,n);
-  const prior=p.anchors[n.id],artifact=prior&&p.artifacts[prior.anchor[2]];
-  let binding=prior;
-  if(!binding||prior.query!==hash(n.p)||artifact?.fingerprint!==task.fingerprint||prior.anchor[0]!==task.occ.id){
-    const a=boundAudio(p,task);
-    if(!a)needed(n,task.id,task.source,task.domain);
-    binding=bind(n,task,a,audioData(ctx.dir,p,a),ctx);
-    if(commit){p.anchors[n.id]=binding;p.bindings[task.id]=a.digest}
-  }else audioData(ctx.dir,p,artifact);
-  const time=invert(task.occ,binding,binding.anchor[1],n.id);
-  if(commit&&time.segment!==binding.anchor[1])binding.anchor[1]=time.segment;
-  return {binding,time};
+export function measuredAudio(ctx:Timing,clip:string,kind:"speech"|"transient"="speech") {
+  const occ=ctx.occurrence(clip),key=kind+":"+clip, binding=ctx.p.bindings[key];
+  if(!binding?.length)pending(key,clip,occ.pieces[0].source);
+  const a=ctx.p.artifacts[binding[0]];
+  if(!a||a.assetDigest!==occ.asset.digest||a.stream!==occ.asset.audio?.index||a.kind!==kind)
+    fail("evidence_stale","Audio must be prepared on the selected source.",{node:clip,requestId:key},3);
+  const data=audioArtifact(ctx,a);
+  const mapped=(start:number,end:number,peak?:number)=>inverseCandidates(occ,{start,end,peak}).result
+    .map(t=>({...t,source:[start,end],clip}));
+  const words=data.tokens.flatMap(x=>mapped(x.startSample,x.endSample,x.peakSample)
+    .map(t=>({...t,word:x.original,normalized:x.normalized,token:x.id})));
+  const pauses=data.pauses.flatMap(([start,end])=>mapped(start,end));
+  const transients=data.transients.flatMap(x=>mapped(x.sample,x.sample).map(t=>({...t,strength:x.strength,channel:x.channel})));
+  return {words,pauses,transients,state:data.state,provider:data.provider,sampleRate:data.sampleRate,artifact:a.digest,
+    unresolved:data.unresolved,valid:a.valid,gaps:a.gaps};
 }
-export function anchorOutput(ctx:AnchorContext,n:Node,field:string,commit=false):Datum{
-  const {binding,time}=resolveAnchor(ctx,n,commit);
-  if(field==="token")return binding.anchor[3];
-  if(field==="source")return stamp(rat(binding.start,48000));
-  if(field==="strength"&&binding.strength!=null)return binding.strength;
-  const t=time[field as "start"|"mid"|"end"|"peak"];
-  if(!t||!Array.isArray(t))fail("anchor_unsupported","No evidence supports this anchor phase.",{node:n.id,address:n.id+"."+field},3);
-  return stamp(t,true);
+export function selector(t:Instant):AnchorSelector|undefined {
+  if(Array.isArray(t))return;
+  if(typeof t==="string") {
+    const match=/^word:(.+)\.(start|end|mid|peak)([+-](?:\d+(?:\.\d+)?|\.\d+)(?:s|ms|f|samples?))?$/.exec(t);
+    if(!match)return;
+    return {word:match[1],phase:match[2] as AnchorSelector["phase"],offset:match[3]};
+  }
+  if([t.word,t.token,t.pause,t.transient].filter(x=>x!==undefined).length!==1||
+    t.nth!==undefined&&t.word===undefined)
+    fail("anchor_invalid","Name one word, token, pause or transient. Only a word accepts nth.",{observed:t});
+  return t;
+}
+export function endpoint(t:Instant) {
+  if(typeof t!=="string")return;
+  const m=/^([A-Za-z_][\w-]*)\.(start|end)([+-].+)?$/.exec(t);
+  if(m)return {id:m[1],end:m[2]==="end",offset:m[3]};
+}
+export function resolve(ctx:Timing,raw:Instant):Rat {
+  const t=checked(instant,raw,"time_invalid"), fps=ctx.p.format.fps;
+  const ref=endpoint(t);
+  if(ref)return add(ctx.window(ref.id)[+ref.end],literal(ref.offset??"0s",fps));
+  const a=selector(t);
+  if(!a)return literal(t,fps);
+  const clip=dialogue(ctx.p,a.clip),offset=literal(a.offset??"0s",fps);
+  const measured=measuredAudio(ctx,clip,a.transient?"transient":"speech");
+  if(measured.state==="silent")fail("speech_silent","The requested audio interval is silent.",{node:clip},3);
+  const matches=a.transient?measured.transients:a.pause?measured.pauses:
+    measured.words.filter(t=>a.token?t.token===a.token:t.normalized===normalizeWord(a.word!));
+  const nth=a.transient??a.pause??a.nth;
+  const m=nth?matches[nth-1]:matches.length===1?matches[0]:undefined;
+  if(!m) {
+    const code=a.transient?"transient_missing":a.pause?"pause_missing":!nth&&matches.length>1?"word_ambiguous":
+      measured.unresolved.length?"speech_ambiguous":"word_missing";
+    fail(code,"No unique supported speech or audio anchor.",{node:clip,observed:{selector:a,candidates:matches},
+      repair:"Measure the prepared interval and select a token or an explicit ordinal."},3);
+  }
+  const target=m[a.phase??"start"];
+  if(!target)fail("phase_unsupported","No such measured phase.",{node:clip,observed:a},3);
+  return add(target,offset);
 }

@@ -128,7 +128,7 @@ class Device {
     const g=this.gl;
     g.bindFramebuffer(g.FRAMEBUFFER,t.fb);
     g.viewport(0,0,...t.size);
-    if(clear){g.clearColor(clear[0],clear[1],clear[2],clear[3]);g.clearDepth(1);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT)}
+    if(clear){g.depthMask(true);g.clearColor(clear[0],clear[1],clear[2],clear[3]);g.clearDepth(1);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT)}
     g.depthMask(depth);if(depth){g.enable(g.DEPTH_TEST);g.depthFunc(g.LESS)}else g.disable(g.DEPTH_TEST);
     if(blend==="off")g.disable(g.BLEND);
     else {g.enable(g.BLEND);g.blendFunc(g.ONE,blend==="sum"?g.ONE:g.ONE_MINUS_SRC_ALPHA)}
@@ -150,6 +150,12 @@ class Device {
     const turn=((-plane.rotation/90)%4+4)%4;
     const size:Pair=turn%2?[h,w]:[w,h];
     const out=this.target(size);
+    if(plane.format==="residual"){
+      if(raw.byteLength!==w*h*8)throw Error("Invalid native subject plane");
+      g.bindTexture(g.TEXTURE_2D,out.texture!);
+      g.texSubImage2D(g.TEXTURE_2D,0,0,0,w,h,g.RGBA,g.HALF_FLOAT,new Uint16Array(raw));
+      this.check("subject upload");this.images.set(plane.key,out);return;
+    }
     this.begin(out);
     this.use("unpack/"+high+"/"+rgba,full,unpack(high,rgba));
     const planes:WebGLTexture[]=[];
@@ -200,6 +206,10 @@ class Device {
     const plate=d.plate&&this.scene(d.plate,d.plate.size,transparent);
     const tex=plate??(d.paint.image?this.images.get(d.paint.image):undefined);
     if(!tex&&d.paint.image)throw Error("Sample not resident for "+d.id);
+    const split=d.split&&this.images.get(d.split.key);
+    if(d.split&&(!split||!tex||split.size[0]!==tex.size[0]||split.size[1]!==tex.size[1]))
+      throw Error("Subject and oriented source sizes differ for "+d.id);
+    const art=d.split?.behind&&this.scene({layers:d.split.behind,size:design},dst.size,transparent);
     this.begin(dst,undefined,"over",!!d.depth);
     this.use("ink",meshVertex,ink);
     g.uniformMatrix4fv(this.u("matrix"),false,d.matrix);
@@ -214,8 +224,12 @@ class Device {
     g.uniform1i(this.u("screen"),d.paint.screen?1:0);
     g.uniform4fv(this.u("crop"),d.paint.uv??[0,0,1,1]);
     this.bind("src",0,tex?.texture);
+    this.bind("splitPlane",1,split?.texture);
+    this.bind("artwork",2,art?.texture);
+    g.uniform1i(this.u("splitMode"),split?art?2:1:0);
     g.bindVertexArray(mesh.vao);g.drawArrays(g.TRIANGLES,0,mesh.vertices);
     if(plate)this.release(plate);
+    if(art)this.release(art);
   }
   private pass(out:Target,op:number,a:Target,args:number[]=transparent,b?:Target,m?:Target,tint=white,blend:"over"|"sum"|"off"="off",seed=0){
     const g=this.gl;
@@ -283,16 +297,10 @@ class Device {
     if(layer.op==="draw"){this.draw(dst,design,layer);return}
     const isolate=(layers:Layer[])=>this.scene({size:design,layers},dst.size,transparent);
     if(layer.op==="stack"){
-      if(layer.spatial){for(const child of layer.layers)this.paint(dst,design,child);return}
       if(!layer.filters.length&&layer.opacity===1){for(const child of layer.layers)this.paint(dst,design,child);return}
       const t=this.filter(isolate(layer.layers),layer,design);
       this.pass(dst,0,t,[layer.opacity,0,0,0],undefined,undefined,white,"over");this.release(t);return;
     }
-    const a=isolate([layer.a]),b=isolate([layer.b]);
-    let m=layer.mask&&isolate([layer.mask]);
-    if(m&&layer.expand!==0)m=this.expand(m,layer.expand*dst.size[0]/design[0]);
-    this.pass(dst,6,a,[m?-1:1-layer.progress,layer.mix,0,0],b,m,layer.tint,"over");
-    this.release(a);this.release(b);if(m)this.release(m);
   }
   private scene(scene:Scene,size:Pair,bg:number[]){
     const ms=this.target(size,"ms");

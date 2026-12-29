@@ -1,3 +1,4 @@
+import type {VisionPlane} from "../vision/types.js";
 import type {RGBA} from "../color.js";
 import type {Rat} from "../clock.js";
 import type {M4} from "./mat.js";
@@ -15,20 +16,22 @@ export type Filter =
 export interface Draw {
   op:"draw";id:string;part?:string;matrix:M4;mesh:string;bounds:[number,number,number,number];
   paint:Paint; opacity:number; depth?:boolean; plate?:Scene;
+  split?:{key:string;behind?:Layer[]};
 }
 export interface Stack {op:"stack";id:string;layers:Layer[];opacity:number;filters:Filter[];spatial?:boolean}
-export interface Transition {
-  op:"transition";id:string;a:Layer;b:Layer;mask?:Layer;expand:number;tint:RGBA;mix:number;progress:number;
+export type Layer=Draw|Stack;
+export interface Subject {
+  key:string;artifact:string;pts:number;
+  matte:VisionPlane;validity:VisionPlane;confidence:VisionPlane;
 }
-export type Layer=Draw|Stack|Transition;
 export interface Scene { size:Pair;layers:Layer[] }
 export interface Exposure extends Scene {time:Rat;weight:number}
 export interface FramePlan {
-  index:number; design:Pair; size:Pair; background:RGBA; samples:SampleRef[]; exposures:Exposure[];
+  index:number; design:Pair; size:Pair; background:RGBA; samples:SampleRef[]; subjects:Subject[]; exposures:Exposure[];
 }
 export interface Mesh {positions:Float32Array;normals:Float32Array}
 export interface PlaneInfo {
-  key:string;size:Pair;rotation:number;format:"yuv"|"rgba";depth:number;
+  key:string;size:Pair;rotation:number;format:"yuv"|"rgba"|"residual";depth:number;
   subsample?:Pair;color?:Color;
 }
 export type GpuCommand=

@@ -13,14 +13,15 @@ import {mixAudio,type AudioSpan} from "./sound/index.js";
 import {Gpu} from "./renderer/browser.js";
 import {type Mesh,type FramePlan,type DeviceInfo} from "./renderer/plan.js";
 import {encodeChunk,mux} from "./delivery/index.js";
-import {sessionFor,Picture,type FrameBundle} from "./picture.js";
-import type {Evaluation,Session} from "./evaluation.js";
+import {Picture,type FrameBundle} from "./picture.js";
+import {Session} from "./evaluation.js";
 import {checkBinaries} from "./media/ffprobe.js";
-import {type Expr} from "./language.js";
-import {dependencies} from "./compile.js";
+import {readVisionPlane,readVisionArtifact} from "./vision/index.js";
+import {dataFor} from "./observations.js";
+import type {Instant} from "./graph.js";
 
 export interface RenderRequest {
-  kind:"mp4"|"png"|"wav";out:string;at?:string|Rat;range?:[string|Rat,string|Rat];size?:Pair;
+  kind:"mp4"|"png"|"wav";out:string;at?:Instant;range?:[string|Rat,string|Rat];size?:Pair;
   passes?:string[];cache?:"off"|"use"|"refresh";transfer?:"bt709"|"srgb";
 }
 export interface RenderOptions {signal?:AbortSignal;progress?:Progress}
@@ -54,26 +55,14 @@ export function destination(dir:string,p:Project,out:string){
       fail("output_alias","An export cannot replace a registered source.",{observed:file});
   return file;
 }
-function renderRange(e:Evaluation,request:RenderRequest):Range{
-  const range=request.range?.map(x=>e.requestTime(x)) as Range|undefined??e.format.range;
-  if(range.length!==2||cmp(range[0],range[1])>=0||cmp(range[0],e.format.range[0])<0||cmp(range[1],e.format.range[1])>0)
-    fail("render_range","Choose a nonempty interval inside the project.",{observed:range,required:e.format.range});
-  const start=tick(range[0],e.format.fps);
-  if(request.kind==="mp4"&&cmp(frame(start,e.format.fps),range[0]))
-    fail("frame_alignment","An MP4 must start on a project frame.",{observed:range[0],required:[frame(start-1,e.format.fps),frame(start,e.format.fps)]});
+function renderRange(e:Session,request:RenderRequest):Range{
+  const range=request.range?.map(x=>e.time(x)) as Range|undefined??e.p.format.range;
+  if(range.length!==2||cmp(range[0],range[1])>=0||cmp(range[0],e.p.format.range[0])<0||cmp(range[1],e.p.format.range[1])>0)
+    fail("render_range","Choose a nonempty interval inside the project.",{observed:range,required:e.p.format.range});
+  const start=tick(range[0],e.p.format.fps);
+  if(request.kind==="mp4"&&cmp(frame(start,e.p.format.fps),range[0]))
+    fail("frame_alignment","An MP4 must start on a project frame.",{observed:range[0],required:[frame(start-1,e.p.format.fps),frame(start,e.p.format.fps)]});
   return range;
-}
-function soundKey(session:Session,spans:AudioSpan[],range:Range){
-  const p=session.p,ids=new Set<string>();
-  const visit=(id:string)=>{
-    if(ids.has(id)||!p.nodes[id])return;
-    ids.add(id);
-    for(const link of dependencies(p.nodes[id]))visit(link);
-  };
-  for(const span of spans)for(const field of ["gain","pan","reduction"]){
-    if(typeof span[field as "gain"]==="function")for(const w of session.writers.get(JSON.stringify([span.id,null,field]))??[])visit(w.channel.id);
-  }
-  return {range,spans:spans.map(({path,...s})=>s),controls:[...ids].sort().map(id=>[id,p.nodes[id].p,p.anchors[id]]),fps:p.format.fps};
 }
 function validCache(file:string,key:string){
   const meta=file+".json";
@@ -85,14 +74,14 @@ function validCache(file:string,key:string){
 }
 async function pcm(env:Session,range:Range,request:RenderRequest,options:RenderOptions,version:unknown){
   const {signal,progress}=options;
-  const spans=env.base().spans();
+  const spans=env.spans();
   const [start,end]=range.map(t=>tick(t));
   if(!spans.some(x=>x.outStart<end&&x.outEnd>start)){
     if(request.kind==="wav")fail("stream_missing","No audio occurrence contributes to this range.",{project:range,repair:"Enable production audio or add a sound occurrence."},3);
     return;
   }
   const cacheDir=path.join(env.dir,"cache","sound");
-  const key=hash([version,soundKey(env,spans,range)]);
+  const key=hash([version,env.soundKey(range)]);
   const file=path.join(cacheDir,key+".wav");
   const stored=validCache(file,key);
   if(stored&&(!request.cache||request.cache==="use")&&stored.digest===await fileDigest(file,signal)){
@@ -118,7 +107,7 @@ class Executor {
     this.info=g.info;
     const retire=new Map<string,number>(),lastMesh=new Map<string,number>();
     for(const [i,b] of batch.entries()){
-      for(const ref of b.plan.samples)retire.set(ref.key,i);
+      for(const ref of [...b.plan.samples,...b.plan.subjects])retire.set(ref.key,i);
       for(const k of b.meshes.keys())lastMesh.set(k,i);
     }
     for(const [i,{plan,meshes}] of batch.entries()){
@@ -128,6 +117,13 @@ class Executor {
         if(a.video)requireColor(a.video,a.id);
         const source=await this.decoder.get(ref,through.get(ref.asset)??ref.displayID);
         g.source(source);this.sources.add(ref.key);
+      }
+      for(const s of plan.subjects)if(!this.sources.has(s.key)){
+        const {width,height}=s.matte;
+        const raw=await readVisionPlane(path.join(this.env.dir,"vision"),s.matte);
+        g.source({plane:{key:s.key,size:[width,height],rotation:0,depth:16,format:"residual"},
+          data:Buffer.from(raw.buffer,raw.byteOffset,raw.byteLength)});
+        this.sources.add(s.key);
       }
       for(const [key,m] of meshes)if(!this.meshes.has(key)){g.mesh(key,m);this.meshes.add(key)}
       const rgba=await g.draw(plan,transfer);
@@ -166,27 +162,46 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
   if(req.kind==="mp4"&&req.transfer&&req.transfer!=="bt709")fail("output_transfer","H.264 delivery uses BT.709.");
   progress?.("verification",0);
   await verifyAssets(p,signal);
-  const env=sessionFor(dir,p),e=env.base(),picture=new Picture(env),v=await version();
+  const env=new Session(dir,p),e=env,picture=new Picture(env),v=await version();
   const range=renderRange(e,req);
   const executor=new Executor(env,opt);
   const diagnostics:Diagnostic[]=[];
+  const checked=new Set<string>();
+  const checkSubjects=async({plan}:FrameBundle)=>{
+    for(const subject of plan.subjects)if(!checked.has(subject.artifact)){
+      const observation=dataFor(env,p.artifacts[subject.artifact]);
+      await readVisionArtifact(path.join(dir,"vision"),observation.key,observation.digest);
+      checked.add(subject.artifact);
+    }
+  };
   try{
     if(req.kind==="png"){
       if(req.at==null)fail("instant_required","Specify at for a still.");
-      const at=e.requestTime(req.at);
+      const at=e.time(req.at);
       if(!contains(p.format.range,at))fail("render_range","Still outside project range.",{observed:at,required:p.format.range});
       const bundle=picture.frame(at,size),plan=bundle.plan;
+      await checkSubjects(bundle);
       const transfer=req.transfer??"srgb";
       const tmp=temporary(out);
       try{
         for await(const bytes of executor.frames([bundle],transfer,evalThrough([bundle]),()=>progress?.("render",1,1,"frames"))){
           await sharp(bytes,{raw:{width:size[0],height:size[1],channels:4}}).png({compressionLevel:4}).toFile(tmp);
         }
+        const decoded=await sharp(tmp).raw().toBuffer({resolveWithObject:true});
+        if(decoded.info.width!==size[0]||decoded.info.height!==size[1]||decoded.info.channels!==4)
+          fail("png_invalid","PNG decode failed size or color checks.",{},4);
         const digest=await fileDigest(tmp,signal);
         checkAbort(signal);fs.renameSync(tmp,out);
         return {result:{path:out,digest,at,transfer,size,samples:plan.samples,sources:provenance(p,plan.samples),frame:plan.index,
-          shutter:plan.exposures.map(({time,weight})=>({time,weight})),plan:hash(plan),device:executor.info,versions:v},diagnostics};
+          shutter:plan.exposures.map(({time,weight})=>({time,weight})),plan:hash(plan),subjectArtifacts:[...checked],device:executor.info,versions:v},diagnostics};
       }finally{fs.rmSync(tmp,{force:true})}
+    }
+    if(req.kind==="mp4"){
+      const [lo,hi]=range.map(x=>tick(x,fps));
+      for(let i=lo;i<hi;i++){
+        checkAbort(signal);
+        await checkSubjects(picture.frame(frame(i,fps),size));
+      }
     }
     const audio=await pcm(env,range,req,opt,v);
     if(audio?.clipped)diagnostics.push({severity:"warning",code:"audio_clipping",message:"Float mix exceeds full scale.",observed:{peak:audio.peak,clipped:audio.clipped},repair:"Lower the gain or author the mix with more headroom."});
@@ -234,6 +249,6 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
       samples:audio?.samples??0,out,signal});
     progress?.("published",1,1,"movie");
     return {result:{...result,fps,size,range,frames,indices:[start,end],audio,sources:provenance(p,[...refs.values()]),
-      device:executor.info,shutter:[...counts],versions:v,chunks,reused:chunks.filter(c=>c.cached).length},diagnostics};
+      subjectArtifacts:[...checked],device:executor.info,shutter:[...counts],versions:v,chunks,reused:chunks.filter(c=>c.cached).length},diagnostics};
   }finally{await executor.close()}
 }
