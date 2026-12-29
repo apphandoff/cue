@@ -52,6 +52,27 @@ def area_check(alpha,prompted):
     return area
 
 
+def preview_support(alpha):
+    """Foreground color cannot confirm an isolated, weak preview island.
+    Keep every connected strand of the subject and the trimap's local halo.
+    Detached islands that never reached confident interior are background."""
+    n,labels,stats,_ = cv.connectedComponentsWithStats(np.uint8(alpha>.005),8)
+    if n<=2:
+        return alpha,0
+    principal = 1+np.argmax(stats[1:,cv.CC_STAT_AREA])
+    confident = np.zeros(n,dtype=bool)
+    confident[np.unique(labels[alpha>.92])] = True  # same foreground test as edges.contour
+    # Twelve grid pixels cover both sides of the six-pixel edge trimap.
+    distance = cv.distanceTransform(np.uint8(labels!=principal),cv.DIST_L2,5)
+    close = np.zeros(n,dtype=bool)
+    close[np.unique(labels[distance<=12])] = True
+    reject = ~(close|confident)
+    reject[0] = False
+    if not np.any(reject):
+        return alpha,0
+    return np.where(reject[labels],np.float32(0),alpha),int(stats[reject,cv.CC_STAT_AREA].sum())
+
+
 def continuity(previous,current,pair):
     """Require bidirectional witnesses *on the subject*. A stationary wall
     could otherwise certify a different person walking into the same shot."""
@@ -153,6 +174,8 @@ def prepare(job):
                 pair = Transport(prev.rgb,rgb,flow,pts=(source.pts[prev.index],source.pts[i])) if prev else None
                 alpha = model.run(rgb,initial) if prompted and i==job.ref else model.run(rgb)
                 support = dict(interiorFraction=area_check(alpha,prompted))
+                if not prompted:
+                    alpha,support["isolatedWeakPixels"] = preview_support(alpha)
                 if i==job.ref and prompted:
                     support.update(ref_support,warmup=model.warmup,
                                    **support_at_reference(alpha,points,npos,initial))
