@@ -1,7 +1,7 @@
 import {contains, tick} from "./clock.js";
 import {CueError,fail,type Diagnostic} from "./errors.js";
 import {address,getNode,pathOf,type Address} from "./direct.js";
-import {inputsFor} from "./inputs.js";
+import {inputsFor,bindingEvidence} from "./inputs.js";
 import {dialogue,measuredAudio} from "./anchors.js";
 import {visible,evidence,fields,mediaNode,type Instant,type Node} from "./graph.js";
 import {animatable,type Session,type Evaluation} from "./evaluation.js";
@@ -42,7 +42,7 @@ function source(s:Session,n:Node) {
 function related(s:Session,id:string) {
   const keys=new Set(inputsFor(s,[id]).map(x=>x.key));
   if(mediaNode(getNode(s.p,id)))for(const kind of ["speech","transient"])if(s.p.bindings[kind+":"+id])keys.add(kind+":"+id);
-  return Object.fromEntries([...keys].map(k=>[k,(s.p.bindings[k]??[]).map(ref=>s.p.artifacts[ref])]));
+  return Object.fromEntries([...keys].map(k=>[k,bindingEvidence(s,k)]));
 }
 function sample(e:Evaluation,id:string) {
   const {artifact,sample,ref,clip}=observation(e,id);

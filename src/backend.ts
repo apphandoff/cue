@@ -156,6 +156,9 @@ export async function execute(directory:string,input:Request,opt:ExecuteOptions=
       const {result,diagnostics}=inspect(s,r);
       return ready(op,rev,result,diagnostics,diagnostics.length?"partial":"ready");
     }
-    return ready(op,rev,measure(s,r));
+    const data=measure(s,r);
+    const incomplete=data.state==="partial"||data.state==="silent";
+    return ready(op,rev,data,incomplete?[{severity:"warning",code:data.state==="silent"?"speech_silent":"evidence_partial",
+      message:"Only the reported intervals have observations.",observed:data.gaps}]:[],incomplete?"partial":"ready");
   }catch(error){return rejected(op,rev,error)}
 }

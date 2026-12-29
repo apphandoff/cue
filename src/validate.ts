@@ -107,8 +107,13 @@ export function validate(s:Session,preparing=false):Diagnostic[] {
     try{f()}catch(error) {
       if(!(error instanceof CueError))throw error;
       const d=error.diagnostic;d.node??=id;
+      const audio=/^(speech|transient):/.test(d.requestId??"")||/^(?:word|speech|pause|transient)_/.test(d.code);
+      if(audio&&Object.hasOwn(p.nodes,id)){
+        d.requestId??=(d.code.startsWith("transient_")?"transient:":"speech:")+d.node;
+        d.node=id;
+      }
       if(d.code!=="evidence_pending"&&!(preparing&&partialCodes.has(d.code)))throw error;
-      const key=d.code+"/"+(d.requestId??d.node);
+      const key=d.code+"/"+(d.requestId??d.node)+(audio?"/"+d.node:"");
       if(!issues.has(key))issues.set(key,{...d,severity:d.code==="evidence_pending"?"info":"warning"});
     }
   };
