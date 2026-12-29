@@ -15,11 +15,13 @@ export type Filter =
   | {op:"grain";rms:number;seed:number};
 export interface Draw {
   op:"draw";id:string;part?:string;matrix:M4;mesh:string;bounds:[number,number,number,number];
-  paint:Paint; opacity:number; depth?:boolean; plate?:Scene;
+  paint:Paint; opacity:number; plate?:Scene;
   split?:{key:string;behind?:Layer[]};
 }
-export interface Stack {op:"stack";id:string;layers:Layer[];opacity:number;filters:Filter[];spatial?:boolean}
-export type Layer=Draw|Stack;
+export interface Stack {op:"stack";id:string;layers:Layer[];opacity:number;filters:Filter[]}
+/** Convex polygon in normalized output coordinates, applied after all layer effects. */
+export interface Clip {op:"clip";id:string;polygon:Pair[];layer:Layer}
+export type Layer=Draw|Stack|Clip;
 export interface Subject {
   key:string;artifact:string;pts:number;
   matte:VisionPlane;validity:VisionPlane;confidence:VisionPlane;

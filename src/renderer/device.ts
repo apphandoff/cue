@@ -1,9 +1,10 @@
 import type {Pair} from "../media/index.js";
 import type {DeviceInfo,Draw,FramePlan,GpuCommand,Layer,PlaneInfo,Scene,Stack} from "./plan.js";
-import {full,ink,meshVertex,post,unpack,distance} from "./shaders.js";
+import {clipVertex,depthOnly,full,ink,meshVertex,post,unpack,distance} from "./shaders.js";
 
 type GL=WebGL2RenderingContext;
 interface Target {
+  clipped?:boolean;
   fb:WebGLFramebuffer; texture?:WebGLTexture; rb?:WebGLRenderbuffer; depth?:WebGLRenderbuffer; size:Pair; mode:"float"|"ms"|"out"|"seed"; bytes:number;
 }
 interface MeshBuffer {vao:WebGLVertexArrayObject;buffer:WebGLBuffer;vertices:number}
@@ -21,6 +22,7 @@ class Device {
   private readonly meshes=new Map<string,MeshBuffer>();
   private readonly pool:Target[]=[];
   private readonly dummy:WebGLTexture;
+  private clipBuffer?:WebGLBuffer;
   private poolBytes=0;
   private index=0;
   private current!:Program;
@@ -107,11 +109,6 @@ class Device {
       target.texture=this.texture(size,mode==="out"?g.RGBA8:mode==="seed"?g.RG32F:g.RGBA16F);
       g.framebufferTexture2D(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0,g.TEXTURE_2D,target.texture,0);
     }
-    const depth=target.depth=requireValue(g.createRenderbuffer(),"depth buffer");
-    g.bindRenderbuffer(g.RENDERBUFFER,depth);
-    if(mode==="ms")g.renderbufferStorageMultisample(g.RENDERBUFFER,samples,g.DEPTH_COMPONENT24,w,h);
-    else g.renderbufferStorage(g.RENDERBUFFER,g.DEPTH_COMPONENT24,w,h);
-    g.framebufferRenderbuffer(g.FRAMEBUFFER,g.DEPTH_ATTACHMENT,g.RENDERBUFFER,depth);
     if(g.checkFramebufferStatus(g.FRAMEBUFFER)!==g.FRAMEBUFFER_COMPLETE)throw Error("Incomplete "+mode+" framebuffer");
     return target;
   }
@@ -124,12 +121,13 @@ class Device {
       g.deleteFramebuffer(p.fb);if(p.rb)g.deleteRenderbuffer(p.rb);if(p.depth)g.deleteRenderbuffer(p.depth);if(p.texture)g.deleteTexture(p.texture);
     }
   }
-  private begin(t:Target,clear?:number[],blend:"over"|"sum"|"off"="off",depth=false){
+  private begin(t:Target,clear?:number[],blend:"over"|"sum"|"off"="off"){
     const g=this.gl;
     g.bindFramebuffer(g.FRAMEBUFFER,t.fb);
     g.viewport(0,0,...t.size);
-    if(clear){g.depthMask(true);g.clearColor(clear[0],clear[1],clear[2],clear[3]);g.clearDepth(1);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT)}
-    g.depthMask(depth);if(depth){g.enable(g.DEPTH_TEST);g.depthFunc(g.LESS)}else g.disable(g.DEPTH_TEST);
+    if(clear){g.clearColor(clear[0],clear[1],clear[2],clear[3]);g.clear(g.COLOR_BUFFER_BIT)}
+    g.depthMask(false);
+    if(t.clipped){g.enable(g.DEPTH_TEST);g.depthFunc(g.LESS)}else g.disable(g.DEPTH_TEST);
     if(blend==="off")g.disable(g.BLEND);
     else {g.enable(g.BLEND);g.blendFunc(g.ONE,blend==="sum"?g.ONE:g.ONE_MINUS_SRC_ALPHA)}
   }
@@ -210,13 +208,12 @@ class Device {
     if(d.split&&(!split||!tex||split.size[0]!==tex.size[0]||split.size[1]!==tex.size[1]))
       throw Error("Subject and oriented source sizes differ for "+d.id);
     const art=d.split?.behind&&this.scene({layers:d.split.behind,size:design},dst.size,transparent);
-    this.begin(dst,undefined,"over",!!d.depth);
+    this.begin(dst,undefined,"over");
     this.use("ink",meshVertex,ink);
     g.uniformMatrix4fv(this.u("matrix"),false,d.matrix);
     g.uniform4fv(this.u("bounds"),d.bounds);
     g.uniform2fv(this.u("design"),design);
     g.uniform2fv(this.u("extent"),dst.size);
-    g.uniform1i(this.u("spatial"),d.depth?1:0);
     g.uniform4fv(this.u("top"),d.paint.top);
     g.uniform4fv(this.u("bottom"),d.paint.bottom);
     g.uniform1f(this.u("opacity"),d.opacity);
@@ -295,6 +292,33 @@ class Device {
   }
   private paint(dst:Target,design:Pair,layer:Layer){
     if(layer.op==="draw"){this.draw(dst,design,layer);return}
+    if(layer.op==="clip"){
+      // Rasterize the split at MSAA sample positions. Depth is 1 inside and
+      // 0 outside. Meshes and filtered composites both draw at depth 0.5.
+      const g=this.gl;
+      this.begin(dst);this.use("clip",clipVertex,depthOnly);
+      if(!dst.depth){
+        dst.depth=requireValue(g.createRenderbuffer(),"clip mask");
+        g.bindRenderbuffer(g.RENDERBUFFER,dst.depth);
+        g.renderbufferStorageMultisample(g.RENDERBUFFER,this.info.samples,g.DEPTH_COMPONENT24,...dst.size);
+        g.framebufferRenderbuffer(g.FRAMEBUFFER,g.DEPTH_ATTACHMENT,g.RENDERBUFFER,dst.depth);
+        if(g.checkFramebufferStatus(g.FRAMEBUFFER)!==g.FRAMEBUFFER_COMPLETE)throw Error("Incomplete clip buffer");
+        dst.bytes+=dst.size[0]*dst.size[1]*4*this.info.samples;
+      }
+      this.clipBuffer??=requireValue(g.createBuffer(),"clip vertices");
+      g.bindVertexArray(null);g.bindBuffer(g.ARRAY_BUFFER,this.clipBuffer);
+      g.bufferData(g.ARRAY_BUFFER,new Float32Array(layer.polygon.flat()),g.STREAM_DRAW);
+      g.enableVertexAttribArray(0);g.vertexAttribPointer(0,2,g.FLOAT,false,0,0);
+      g.depthMask(true);g.enable(g.DEPTH_TEST);g.depthFunc(g.ALWAYS);
+      g.clearDepth(0);g.clear(g.DEPTH_BUFFER_BIT);
+      g.colorMask(false,false,false,false);
+      g.drawArrays(g.TRIANGLE_FAN,0,layer.polygon.length);
+      g.colorMask(true,true,true,true);g.disableVertexAttribArray(0);
+      dst.clipped=true;
+      this.paint(dst,design,layer.layer);
+      dst.clipped=false;
+      return;
+    }
     const isolate=(layers:Layer[])=>this.scene({size:design,layers},dst.size,transparent);
     if(layer.op==="stack"){
       if(!layer.filters.length&&layer.opacity===1){for(const child of layer.layers)this.paint(dst,design,child);return}

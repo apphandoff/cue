@@ -1,5 +1,5 @@
 import {Session,type Evaluation} from "./evaluation.js";
-import {boundsAt,matrix,cameraID,camera,pieces,fit,magnification,sourceMatrix,type Piece} from "./geometry.js";
+import {boundsAt,cameraID,camera,pieces,fit,magnification,sourceMatrix,type Piece} from "./geometry.js";
 import {address} from "./direct.js";
 import {linear,type Visual,type Style,type NodeOf} from "./graph.js";
 import {mesh,type Outline,type Box} from "./ink/index.js";
@@ -10,6 +10,7 @@ import {contains,cmp,add,sub,mul,div,max,min,rat,tick,frame,value,decimal,type R
 import {type RGBA} from "./color.js";
 import {hash,sha} from "./io.js";
 import {point4,project} from "./renderer/mat.js";
+import {orderPlanes} from "./renderer/planes.js";
 import {observation} from "./observations.js";
 import type {Part} from "./project.js";
 
@@ -75,21 +76,21 @@ export class Picture {
       if(sep.gaps?.length)checkBackground(e,v,art,sep.gaps,artifact.size,e.format.size[0]/this.renderSize[0]);
     }
     this.subjects.set(key,{key,artifact:artifact.digest,pts:ref.pts,matte,validity,confidence});
-    return {key,behind:art.length?art.map(n=>this.object(e,n)):undefined};
+    return {key,behind:art.length?this.compose(e,art):undefined};
   }
   private draw(e:Evaluation,n:Visual,p:Piece,paint:Paint,weight=0):Draw|undefined {
-    const m=p.matrix,spatial=cameraID(e,n);
+    const m=p.matrix,b=p.box,r=weight/2;
+    const left=b.left-r,right=b.right+r,top=b.top-r,bottom=b.bottom+r;
+    const spatial=cameraID(e,n);
     if(spatial) {
-      const b=p.box;
-      if([b.left,b.right].some(x=>[b.top,b.bottom].some(y=>point4(m,x,y)[3]<=.0001)))
+      if([left,right].some(x=>[top,bottom].some(y=>point4(m,x,y)[3]<=.0001)))
         fail("behind_camera","The surface crosses the eye plane.",{node:n.id,project:[e.t,e.t]});
     }
     const data=mesh(p.outline,{scale:magnification(m,p.box)*this.renderSize[0]/e.format.size[0],weight:weight||undefined});
     if(!data.vertexCount)return;
     const key=identity(data);this.meshes.set(key,data);
-    const b=p.box;
     return {op:"draw",id:n.id,part:p.parts.at(-1)?.id,mesh:key,matrix:m,paint,opacity:1,
-      bounds:[b.left,b.top,b.width||1,b.height||1]};
+      bounds:[left,top,right-left||1,bottom-top||1]};
   }
   private ink(e:Evaluation,n:NodeOf<"text"|"shape">,items:Piece[],mask:boolean,depth=0):Layer[] {
     const out:Layer[]=[];
@@ -119,7 +120,7 @@ export class Picture {
   object(e:Evaluation,n:Visual,mask=false,part?:Part,art:Visual[]=[]):Layer {
     if(!e.activeAt(n.id))fail(mask?"mask_inactive":"occurrence_inactive","Inactive picture during this edit.",{node:n.id,project:[e.t,e.t]});
     let layers:Layer[];
-    if(n.type==="group"&&n.mode!=="plate")layers=this.children(e,n.id);
+    if(n.type==="group"&&n.mode!=="plate")layers=this.children(e,n.id,!!cameraID(e,n));
     else if(n.type==="text"||n.type==="shape")layers=this.ink(e,n,pieces(e,n,part),mask);
     else {
       const p=pieces(e,n)[0],draw=this.draw(e,n,p,solid(WHITE));
@@ -138,10 +139,26 @@ export class Picture {
       const a=address(e.p,n.mask.source);
       effects.push({op:"mask",source:this.object(e,e.visual(a.owner),true,a.part),invert:n.mask.invert??false});
     }
+    if(mask&&cameraID(e,n))layers=orderPlanes(layers,e.format.size,e.t);
     return combine(n.id,layers,n.opacity??1,effects);
   }
-  children(e:Evaluation,parent:string):Layer[] {
+  private compose(e:Evaluation,nodes:Visual[],behind?:Map<string,Visual[]>):Layer[] {
+    const layers:Layer[]=[];
+    for(let i=0;i<nodes.length;){
+      const id=cameraID(e,nodes[i]),run:Layer[]=[];
+      do{
+        const n=nodes[i++];
+        run.push(this.object(e,n,false,undefined,behind?.get(n.id)));
+      }while(id&&i<nodes.length&&cameraID(e,nodes[i])===id);
+      // A flat overlay or a change of camera starts a new composition space.
+      layers.push(...(id?orderPlanes(run,e.format.size,e.t):run));
+    }
+    return layers;
+  }
+  children(e:Evaluation,parent:string,inCamera=false):Layer[] {
     const nodes=(this.session.children.get(parent)??[]).filter(n=>e.activeAt(n.id)).map(n=>e.visual(n.id));
+    // Unbound descendants share the outer camera's ordering pass.
+    if(inCamera)return nodes.map(n=>this.object(e,n));
     const behind=new Map<string,Visual[]>();
     for(const n of nodes)if(n.behind) {
       const matte=e.node(n.behind);
@@ -150,17 +167,7 @@ export class Picture {
       if(!behind.has(matte.clip))behind.set(matte.clip,[]);
       behind.get(matte.clip)!.push(n);
     }
-    const front=nodes.filter(n=>!n.behind);
-    // A flat drawing stack stays in author order. A camera group composites
-    // its planes from the rear so transparent ink admits everything behind it.
-    const spatial=front.filter(n=>cameraID(e,n));
-    if(spatial.length>1) {
-      const depth=(n:Visual)=>point4(matrix(e,n),0,0)[3];
-      spatial.sort((a,b)=>depth(b)-depth(a));
-      let i=0;
-      for(const [j,n] of front.entries())if(cameraID(e,n))front[j]=spatial[i++];
-    }
-    return front.map(n=>this.object(e,n,false,undefined,behind.get(n.id)));
+    return this.compose(e,nodes.filter(n=>!n.behind),behind);
   }
   schedule(t:Rat):{time:Rat;weight:number}[] {
     const e=this.session.at(t);

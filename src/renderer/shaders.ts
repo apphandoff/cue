@@ -49,21 +49,22 @@ void main(){
   result=vec4(gamut*linearize(rgb),1.);`}
 }`;
 }
+export const clipVertex=header+`
+layout(location=0) in vec2 point;
+void main(){gl_Position=vec4(point*2.-1.,1.,1.);}`;
+export const depthOnly=header+`void main(){}`;
 export const meshVertex=header+`
 layout(location=0) in vec3 vertex;
 layout(location=1) in vec3 normal;
 uniform mat4 matrix;
 uniform vec4 bounds;
 uniform vec2 design;
-uniform bool spatial;
 out vec2 local;
 out vec3 n;
 void main(){
   vec4 p=matrix*vec4(vertex,1.);
   // Homogeneous pixels. +Y is down in the design and the first row of the readback.
-  // Positive optical Z is farther from the eye. Keep the nearest fragment at
-  // the smaller depth value after perspective divide.
-  gl_Position=vec4(p.xy*2./design-p.w,spatial ? p.w-.0002 : 0.,p.w);
+  gl_Position=vec4(p.xy*2./design-p.w,0.,p.w);
   local=(vertex.xy-bounds.xy)/bounds.zw;
   n=normal;
 }`;
