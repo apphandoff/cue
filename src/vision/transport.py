@@ -77,6 +77,11 @@ class FlowProvider:
         return self.root / (stamp.hexdigest() + ".f32")
 
     def estimate(self, first, second, pts=None):
+        # Both directions share a measurement. Moving the reference to the
+        # other end of an interval must reuse the original pair exactly.
+        if pts is not None and pts[0] > pts[1]:
+            forward, backward = self.estimate(second, first, pts[::-1])
+            return backward, forward
         h, w = first.shape[:2]
         scale = min(1., self.info["maxLongSide"] / max(w, h))
         unit = 16 if self.name == "neuflow-v2" else 1
@@ -151,6 +156,7 @@ class Transport:
                                          np.arange(self.size[1], dtype=np.float32)), axis=2)
         self._gray = (a, b)
         self._provider = provider
+        self._maps = {}
         a, b = resize(a, self.size), resize(b, self.size)
         self.forward_ok, self.forward_confidence, forward = self._check(a, b, self.forward, self.backward)
         self.backward_ok, self.backward_confidence, backward = self._check(b, a, self.backward, self.forward)
@@ -183,17 +189,10 @@ class Transport:
                                      p90RoundtripAt1080=float(np.quantile(residual[ok], .9)) if ok.any() else None,
                                      lumaOffset=offset)
 
-    def warp(self, plane, reverse=False):
-        """Resample the first plane into the second presentation, or vice versa.
-
-        A false validity bit always denotes a gap. Returned zeros in invalid
-        pixels are not evidence of a black surface or a transparent subject.
-        """
-        if plane.ndim not in (2, 3) or plane.dtype not in (np.uint8, np.uint16, np.float32, np.float64):
-            raise VisionFailure("flow_plane", "Warp needs a grayscale or multichannel numeric plane", str(plane.dtype))
-        size = np.int32(plane.shape[1::-1])
-        if min(size) < 1 or max(size) >= 32767:
-            raise VisionFailure("flow_extent", "Unsupported remap plane dimensions", size)
+    def _mapping(self, size, reverse):
+        key = tuple(size), reverse
+        if key in self._maps:
+            return self._maps[key]
         vector = self.forward if reverse else self.backward
         valid = self.forward_ok if reverse else self.backward_ok
         if np.array_equal(size, self.size):
@@ -215,11 +214,34 @@ class Transport:
             err = reference.astype(np.float32) - cv.remap(other, xy, None, cv.INTER_LINEAR)
             offset = self.report["forward" if reverse else "backward"]["lumaOffset"]
             mask &= np.abs(err - offset) <= self._provider.max_appearance
-        result = cv.remap(plane, xy, None, cv.INTER_LINEAR, borderMode=cv.BORDER_CONSTANT)
+        # OpenCV uses this same 1/32-pixel interpolation table for float maps.
+        # Share it for repeated material and confidence samples in a direction.
+        if np.prod(size) <= 1080 * 1920:
+            field = (*cv.convertMaps(xy, None, cv.CV_16SC2), mask)
+            if len(self._maps) >= 2:
+                self._maps.pop(next(iter(self._maps)))
+            self._maps[key] = field
+            return field
+        return xy, None, mask
+
+    def warp(self, plane, reverse=False):
+        """Resample the first plane into the second presentation, or vice versa.
+
+        A false validity bit always denotes a gap. Returned zeros in invalid
+        pixels are not evidence of a black surface or a transparent subject.
+        """
+        if (plane.ndim not in (2, 3) or (plane.ndim == 3 and not 1 <= plane.shape[2] <= 4) or
+                plane.dtype not in (np.uint8, np.uint16, np.float32, np.float64)):
+            raise VisionFailure("flow_plane", "Warp needs a numeric plane with 1 to 4 channels", str(plane.dtype))
+        size = np.int32(plane.shape[1::-1])
+        if min(size) < 1 or max(size) >= 32767:
+            raise VisionFailure("flow_extent", "Unsupported remap plane dimensions", size)
+        coords, weights, mask = self._mapping(size, reverse)
+        result = cv.remap(plane, coords, weights, cv.INTER_LINEAR, borderMode=cv.BORDER_CONSTANT)
         if result.ndim != plane.ndim:
             result = result[:, :, None]
         result[~mask] = 0
-        return result, mask
+        return result, mask.copy()
 
     def prompts(self, points):
         """Map source pixel centers to the second presentation without snapping to a grid cell."""
@@ -234,4 +256,14 @@ class Transport:
         landed = points + vector * self.full / self.size
         for xy in (points, landed):
             good &= ((xy >= .5) & (xy <= self.full - .5)).all(axis=1)
+        # Grid neighbors can each be valid on opposite sides of a motion
+        # boundary even when the interpolated prompt has no reverse match.
+        destination = np.float32(landed * self.size / self.full - .5)[:, None, :]
+        backward = cv.remap(self.backward, destination, None, cv.INTER_LINEAR)[:, 0]
+        closure = (vector + backward) * self.full / self.size * (1080. / min(self.full))
+        good &= np.linalg.norm(closure, axis=1) <= self._provider.max_roundtrip
+        first = cv.remap(self._gray[0], np.float32(points - .5)[:, None, :], None, cv.INTER_LINEAR)[:, 0]
+        second = cv.remap(self._gray[1], np.float32(landed - .5)[:, None, :], None, cv.INTER_LINEAR)[:, 0]
+        delta = first.astype(np.float32) - second - self.report["forward"]["lumaOffset"]
+        good &= np.abs(delta) <= self._provider.max_appearance
         return landed, good
