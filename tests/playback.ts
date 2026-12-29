@@ -6,7 +6,10 @@ import {chromium} from "playwright";
 import {writeJSON} from "../src/io.js";
 
 export async function playback(file:string){
-  const b=await chromium.launch({headless:true,channel:"chromium",args:["--enable-gpu","--allow-file-access-from-files","--mute-audio","--disable-background-timer-throttling","--autoplay-policy=no-user-gesture-required"]});
+  // Use Chromium's software display clock in the headless player. A physical
+  // display going idle can otherwise throttle the hidden compositor below the
+  // movie frame rate. This does not change the WebGL renderer or the file.
+  const b=await chromium.launch({headless:true,channel:"chromium",args:["--disable-gpu","--allow-file-access-from-files","--mute-audio","--disable-background-timer-throttling","--autoplay-policy=no-user-gesture-required"]});
   try{
     const page=await b.newPage({viewport:{width:640,height:1000}});
     await page.addInitScript("globalThis.__name=(fn)=>fn;");
@@ -29,19 +32,26 @@ export async function playback(file:string){
       v.width=w;v.height=h;
       const canvas=new OffscreenCanvas(w,h),g=canvas.getContext("2d")!;
       const read=new OffscreenCanvas(w,h).getContext("2d",{willReadFrequently:true})!;
-      const frames:{time:number;presented:number;delta:number;mean:number}[]=[];
+      const frames:{time:number;presented:number;displayMs:number;delta:number;mean:number}[]=[];
       const images:ImageBitmap[]=[];
       let callback=0;
       function frame(_:number,m:VideoFrameCallbackMetadata){
         g.drawImage(v,0,0,w,h);
         images.push(canvas.transferToImageBitmap());
-        frames.push({time:m.mediaTime,presented:m.presentedFrames,mean:0,delta:0});
+        frames.push({time:m.mediaTime,presented:m.presentedFrames,displayMs:m.expectedDisplayTime,mean:0,delta:0});
         callback=v.requestVideoFrameCallback(frame);
       }
       frame(0,first);
       // Finish initializing the graphics pipeline before starting the media clock.
       read.drawImage(images[0],0,0);
       read.getImageData(0,0,w,h);
+      // Software decode may deliver a poster at HAVE_METADATA, before there
+      // is enough buffered media to start a timed local playback.
+      if(v.readyState<v.HAVE_ENOUGH_DATA)await new Promise<void>((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(Error("Playback buffering timed out")),15000);
+        v.oncanplaythrough=()=>{clearTimeout(timer);resolve()};
+        v.onerror=()=>{clearTimeout(timer);reject(Error(v.error?.message??"Playback failed"))};
+      });
       await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
       let waits=0,pauses=0;
       v.onwaiting=()=>waits++;
@@ -58,6 +68,8 @@ export async function playback(file:string){
       // still pending on the next display refresh. Do not charge this to playback.
       if(frames.length<q.totalVideoFrames)await new Promise(resolve=>setTimeout(resolve,100));
       v.cancelVideoFrameCallback(callback);
+      // Preserve the negative first timestamp of the paused preroll.
+      for(const f of frames)f.displayMs-=start;
 
       // Read the captured presentations only after playback. A synchronous pixel
       // read inside the callback can block the compositor for longer than one frame.
@@ -79,7 +91,7 @@ export async function playback(file:string){
         prev=rgb;
       }
       return {duration:v.duration,elapsed,total:q.totalVideoFrames,dropped:q.droppedVideoFrames,waits,pauses,
-        muted:v.muted,rate:v.playbackRate,frames,times,strip:strip.toDataURL("image/png").split(",")[1]};
+        muted:v.muted,rate:v.playbackRate,display:"software",frames,times,strip:strip.toDataURL("image/png").split(",")[1]};
     },pathToFileURL(path.resolve(file)).href).catch(error=>{
       writeJSON(file+".playback.json",{ok:false,error:String(error)});
       throw error;
