@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFile, mkdtemp, open, rm, stat, truncate } from "node:fs/promises";
+import { copyFile, mkdtemp, open, rename, rm, stat, truncate } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -21,6 +21,28 @@ function exportWav(dir: string, signal: string, frames: number, options: string[
 }
 
 const invalid = { code: "delivery_invalid", status: 4 };
+
+// Overwrite one numeric header field relative to its chunk tag, skipping PCM.
+async function corrupt(file: string, tag: string, offset: number, value: number, width = 4) {
+  const fd = await open(file, "r+");
+  try {
+    const { size } = await fd.stat();
+    const chunk = Buffer.alloc(8);
+    for (let at = tag === "RIFF" ? 0 : 12; at < size;) {
+      await fd.read(chunk, 0, 8, at);
+      const length = chunk.readUInt32LE(4);
+      if (chunk.toString("latin1", 0, 4) === tag) {
+        assert(offset + width <= 8 + length);
+        const wrong = Buffer.alloc(width);
+        wrong.writeUIntLE(value, 0, width);
+        await fd.write(wrong, 0, width, at + offset);
+        return;
+      }
+      at += 8 + length + length % 2;
+    }
+    assert.fail("Missing test fixture chunk " + tag);
+  } finally { await fd.close(); }
+}
 
 test("verify actual float WAV delivery, including a partial last block and zero origin", () => temporary(async dir => {
   const source = exportWav(dir, ".5*sin(2*PI*200*t)|.25*sin(2*PI*400*t)", 48000);
@@ -48,6 +70,18 @@ test("verify actual float WAV delivery, including a partial last block and zero 
   await assert.rejects(verifyWav(file, mix.samples + 1), invalid);
   await assert.rejects(verifyWav(file, 0), { code: "sample_range" });
   await assert.rejects(verifyWav(file, mix.samples, AbortSignal.abort()), { code: "cancelled", status: 130 });
+  const published = join(dir, "mix.wav");
+  await rename(file, published);
+  assert.deepEqual(await verifyWav(published, mix.samples), report);
+}));
+
+test("reject inconsistent format and size table lengths that FFmpeg tolerates", () => temporary(async dir => {
+  const file = exportWav(dir, "0|0", 4800);
+  await corrupt(file, "fmt ", 8 + 16, 65535, 2);
+  await assert.rejects(verifyWav(file, 4800), invalid);
+  const rf64 = exportWav(dir, "0|0", 4800, ["-rf64", "always"]);
+  await corrupt(rf64, "ds64", 8 + 24, 1);
+  await assert.rejects(verifyWav(rf64, 4800), invalid);
 }));
 
 test("one-sample RIFF and RF64 silence stays silent and JSON-safe", () => temporary(async dir => {
@@ -88,25 +122,9 @@ test("wrong format, stale fact, truncated payload and false RIFF size fail befor
   const bytes = (await stat(bad)).size;
   await truncate(bad, bytes - 1);
   await assert.rejects(verifyWav(bad, n), invalid);
-  for (const field of ["size", "fact", "data"]) {
+  for (const [tag, offset, value] of [["RIFF", 4, bytes], ["fact", 8, n + 1], ["data", 4, 8 * n + 1]] as const) {
     await copyFile(file, bad);
-    const fd = await open(bad, "r+");
-    try {
-      // Locate metadata without reading any PCM.
-      let offset = 4;
-      if (field !== "size") {
-        for (let at = 12; at < bytes;) {
-          const chunk = Buffer.alloc(8);
-          await fd.read(chunk, 0, 8, at);
-          if (chunk.toString("latin1", 0, 4) === field) { offset = at + (field === "fact" ? 8 : 4); break; }
-          at += 8 + chunk.readUInt32LE(4) + chunk.readUInt32LE(4) % 2;
-        }
-        assert(offset > 4);
-      }
-      const wrong = Buffer.alloc(4);
-      wrong.writeUInt32LE(field === "size" ? bytes : field === "fact" ? n + 1 : 8 * n + 1);
-      await fd.write(wrong, 0, wrong.length, offset);
-    } finally { await fd.close(); }
+    await corrupt(bad, tag, offset, value);
     await assert.rejects(verifyWav(bad, n), invalid);
   }
 }));

@@ -37,13 +37,15 @@ async function container(file: string, samples: number, signal?: AbortSignal) {
       if (tag === "ds64") {
         if (!rf64 || ds64 || n < 28) invalid("Invalid RF64 size chunk.");
         const table = await read(at, 28);
+        if (n !== 28 + 12 * table.readUInt32LE(24)) invalid("Incorrect RF64 size table length.");
         if (table.readBigUInt64LE(0) !== BigInt(size - 8) ||
             table.readBigUInt64LE(8) !== BigInt(samples * FRAME_BYTES) ||
             table.readBigUInt64LE(16) !== BigInt(samples)) invalid("Incorrect RF64 length or sample count.");
         ds64 = true;
       } else if (tag === "fmt ") {
-        if (fmt || n < 16) invalid("Invalid WAV format chunk.");
-        const header = await read(at, 16);
+        if (fmt || n < 16 || n === 17) invalid("Invalid WAV format chunk.");
+        const header = await read(at, Math.min(n, 18));
+        if (n >= 18 && n !== 18 + header.readUInt16LE(16)) invalid("Incorrect WAV format extension length.");
         if (header.readUInt32LE(8) !== HZ * FRAME_BYTES || header.readUInt16LE(12) !== FRAME_BYTES) {
           invalid("WAV byte rate or sample alignment differs from stereo float PCM.");
         }
