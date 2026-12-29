@@ -4,8 +4,11 @@ All input locations are pixel centers at (x+.5, y+.5). The learned model and
 DIS predict XY displacements on an analysis grid. Each consumer gets landing
 and reverse-agreement validity in its own raster, never extrapolated colors.
 """
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
+import tempfile
 
 import cv2 as cv
 import numpy as np
@@ -25,6 +28,8 @@ class FlowProvider:
 
     def __init__(self, job=None, *, provider=None, model_dir=None):
         self.name = job.request.get("flow", "neuflow-v2") if job is not None else provider or "neuflow-v2"
+        self.root = None
+        self.hits = 0
         if self.name == "neuflow-v2":
             entry = json.loads(Path(__file__).with_name("flow_models.json").read_text("utf8"))["neuflow"]
             path = job.models.get("neuflow") if job is not None else Path(model_dir or ".models/vision") / entry["name"]
@@ -52,29 +57,77 @@ class FlowProvider:
                          minimumSupport=self.minimum_support, **details)
         if job is not None:
             job.provenance["flow"] = self.info
+            self.root = job.root / "flow-pairs"
+            self.root.mkdir(exist_ok=True, parents=True)
+            modules = [Path(__file__)]
+            if self.name == "neuflow-v2":
+                modules.append(Path(__file__).with_name("flow_neuflow.py"))
+            source = {k:v for k,v in job.request["source"].items() if k != "path"}
+            signature = dict(source=source, provider=self.info, numpy=np.__version__, opencv=cv.__version__,
+                             kernels=[sha256(p.read_text("utf8").encode()).hexdigest() for p in modules])
+            self.prefix = json.dumps(signature, sort_keys=True, separators=(",", ":")).encode()
 
-    def estimate(self, first, second):
+    def _cache(self, first, second, pts):
+        if self.root is None or pts is None:
+            return None
+        stamp = sha256(self.prefix)
+        stamp.update(json.dumps([first.shape, pts]).encode())
+        for image in (first, second):
+            stamp.update(memoryview(np.ascontiguousarray(image)))
+        return self.root / (stamp.hexdigest() + ".f32")
+
+    def estimate(self, first, second, pts=None):
         h, w = first.shape[:2]
         scale = min(1., self.info["maxLongSide"] / max(w, h))
         unit = 16 if self.name == "neuflow-v2" else 1
         size = tuple(unit * round(side * scale / unit) for side in (w, h))
         if min(size) < 32:
             raise VisionFailure("flow_extent", "The analysis grid has too few pixels for flow", size)
+        # Cache the unaltered directional measurements, never the caller's
+        # validity, confidence, prompt choice, masks or interpolation results.
+        cache = self._cache(first, second, pts)
+        if cache is not None and cache.is_file():
+            expected = 2 * size[0] * size[1] * 2 * 4 + 32
+            data = cache.read_bytes() if cache.stat().st_size == expected else b""
+            payload = memoryview(data)[32:]
+            check = sha256(bytes.fromhex(cache.stem))
+            check.update(payload)
+            if len(data) != expected or check.digest() != data[:32]:
+                raise VisionFailure("evidence_stale", "Cached flow measurements changed",
+                                    dict(key=cache.stem, pts=pts), "Discard the damaged pair and prepare again.")
+            fields = np.frombuffer(payload, "<f4").reshape(2, size[1], size[0], 2)
+            self.hits += 1
+            return fields[0], fields[1]
         a, b = resize(first, size), resize(second, size)
         try:
             if self.name == "neuflow-v2":
-                return self.model.predict(a, b)
-            if a.ndim == 3:
-                a, b = (cv.cvtColor(image, cv.COLOR_RGB2GRAY) for image in (a, b))
-            return self.model.calc(a, b, None), self.model.calc(b, a, None)
+                fields = self.model.predict(a, b)
+            else:
+                if a.ndim == 3:
+                    a, b = (cv.cvtColor(image, cv.COLOR_RGB2GRAY) for image in (a, b))
+                fields = self.model.calc(a, b, None), self.model.calc(b, a, None)
         except (cv.error, RuntimeError, ValueError) as e:
             raise VisionFailure("flow_failed", "The selected flow provider failed",
                                 dict(provider=self.name, detail=str(e))) from e
+        if any(field.shape != (size[1], size[0], 2) or field.dtype != np.float32 or
+               not np.isfinite(field).all() for field in fields):
+            raise VisionFailure("flow_invalid", "The flow model produced an invalid displacement field", self.name)
+        if cache is not None:
+            payload = memoryview(np.ascontiguousarray(fields, dtype="<f4"))
+            check = sha256(bytes.fromhex(cache.stem))
+            check.update(payload)
+            with tempfile.TemporaryDirectory(dir=self.root, prefix=".pair-") as temporary:
+                pending = Path(temporary) / cache.name
+                with pending.open("wb") as fp:
+                    fp.write(check.digest())
+                    fp.write(payload)
+                os.replace(pending, cache)
+        return fields
 
 
 class Transport:
     """Motion and observed support for this pair only, in both directions."""
-    def __init__(self, first, second, provider=None):
+    def __init__(self, first, second, provider=None, *, pts=None):
         provider = provider if provider is not None else FlowProvider()
         if (first.shape != second.shape or first.dtype != np.uint8 or second.dtype != np.uint8
                 or not ((first.ndim == 3 and first.shape[2] == 3) or (first.ndim == 2 and provider.name == "dis"))):
@@ -87,7 +140,9 @@ class Transport:
             if np.count_nonzero(cv.absdiff(cv.dilate(image, None), cv.erode(image, None)) >= 8) < .002 * image.size:
                 raise VisionFailure("flow_gap", "Insufficient image structure to confirm continuity",
                                     dict(provider=provider.name))
-        self.forward, self.backward = provider.estimate(first, second)
+        if pts is not None and (len(pts) != 2 or not all(isinstance(p, int) for p in pts) or pts[0] == pts[1]):
+            raise VisionFailure("flow_pts", "Expected a distinct pair of source presentation timestamps", pts)
+        self.forward, self.backward = provider.estimate(first, second, pts)
         if (self.forward.shape != self.backward.shape or self.forward.ndim != 3 or self.forward.shape[2] != 2
                 or not np.isfinite(self.forward).all() or not np.isfinite(self.backward).all()):
             raise VisionFailure("flow_invalid", "The flow model produced an invalid displacement field", provider.name)
@@ -103,6 +158,8 @@ class Transport:
         self.report = dict(provider=provider.name, grid=self.size.tolist(), support=self.support,
                            confidence=min(forward["confidence"], backward["confidence"]),
                            forward=forward, backward=backward)
+        if pts is not None:
+            self.report["pts"] = list(pts)
         if self.support < provider.minimum_support:
             raise VisionFailure("flow_gap", "Insufficient bidirectional continuity between presentations",
                                 self.report, "Choose a shorter supported interval or a new reference on the far side of the gap.")
