@@ -138,8 +138,8 @@ export function applyDirect(old:Project,input:GraphMutation) {
     if(!link)continue;
     const a=address(p,link);
     if(a.part)referenced.add(a.part.id);
-    if(n.type==="motion"&&old.nodes[n.id])for(const key of writes) {
-      if(key===link||key.startsWith(link+"[")||link.startsWith(key+"."))
+    if(n.type==="motion")for(const key of writes) {
+      if(key===link||key.startsWith(link+"[")||old.nodes[n.id]&&link.startsWith(key+"."))
         fail("driven_field","The channel owns this property.",{node:n.id,address:key,
           repair:"Change "+n.id+".keys or remove that channel in the transaction."});
     }

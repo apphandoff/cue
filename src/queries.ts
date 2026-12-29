@@ -93,6 +93,12 @@ function paths(s:Session,a:Address,base:string) {
   const n=getNode(s.p,a.owner),part=a.part;
   const fieldsHere=part?.style??n,space=visible(n)&&cameraID(s.at(s.p.format.range[0]),n);
   const allowed=(field:string)=>{
+    if(n.type==="track"){
+      if(field==="corners")return n.part==="plane";
+      if(field==="seed")return n.part!=="plane";
+      if(field==="mirrored")return n.part!=="plane"&&n.part!=="point";
+    }
+    if(n.type==="matte"&&n.provider==="rvm"&&["seed","positive","negative"].includes(field))return false;
     if(!visible(n))return true;
     if(!space&&["z","tilt","yaw"].includes(field))return false;
     if(part)return true;
@@ -112,7 +118,10 @@ function paths(s:Session,a:Address,base:string) {
   const writers=s.writers.get(part?"@"+part.id:n.id)??[];
   const driven=new Set(writers.map(w=>address(s.p,w.target).field));
   const owns=(field:string)=>[...driven].some(k=>k===field||k.startsWith(field+"."));
-  const writable=fields(n,!!part).filter(k=>allowed(k)&&!owns(k)).map(k=>base+"."+k);
+  const inner=Object.entries({shadow:["blur","offset","color"],grade:["exposure","contrast","saturation"],
+    glow:["strength","spread"],mask:["source","invert"],follow:["track","offset"],lock:["track","anchor","zoom"]})
+    .flatMap(([k,sub])=>Object.hasOwn(fieldsHere,k)?sub.map(f=>k+"."+f):[]);
+  const writable=[...fields(n,!!part),...inner].filter(k=>allowed(k)&&!owns(k)).map(k=>base+"."+k);
   const targets=animatable(n,!!part).filter(k=>allowed(k)&&!driven.has(k)&&
     (!k.includes(".")||Object.hasOwn(fieldsHere,k.split(".")[0])));
   return {writable,animatable:targets.map(k=>base+"."+k)};
@@ -164,8 +173,14 @@ export function inspect(s:Session,r:Query) {
   });
   const effective=e&&attempt(()=>a.field==="outline"||a.field==="coverage"?geometry(e,a,a.field):valueAt(e,a));
   const text=n.type==="text"?s.layout(n.id):undefined;
+  const requirements=attempt(()=>related(s,n.id));
+  for(const [requestId,items] of Object.entries(requirements??{})){
+    if(!items.some(item=>item.state==="pending")||diagnostics.some(d=>d.requestId===requestId))continue;
+    diagnostics.push({severity:"info",code:"evidence_pending",requestId,node:n.id,
+      observed:items[0].domain,message:"This input has no prepared observations."});
+  }
   const result={node:n,part,authored,at,range,active,effective,
-    source:attempt(()=>source(s,n)),evidence:attempt(()=>related(s,n.id)),
+    source:attempt(()=>source(s,n)),evidence:requirements,
     ...paths(s,a,base),
     drivers:drivers.map(d=>({channel:d,keys:attempt(()=>s.driver(d).keys)})),
     parts:part?undefined:s.parts.get(n.id),

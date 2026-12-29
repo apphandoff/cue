@@ -76,6 +76,9 @@ test("camera, effects and direct motion share one frame evaluator",async t=>{
     {id:"move",target:"eye.position",keys:[{at:"0s",value:[0,0,0]},{at:"1s",value:[0,0,100]}]}
   ]});
   const at="15f";
+  const view=await send({op:"inspect",id:"plate",at});
+  assert.ok(view.result.writable.includes("plate.grade.exposure"));
+  assert.ok(!view.result.writable.includes("plate.grade")&&!view.result.writable.includes("plate.grade.contrast"));
   const camera=await send({op:"measure",id:"eye",at,point:[20,40,400]});
   const logo=await send({op:"measure",id:"logo",at});
   assert.deepEqual(logo.result.box.center,camera.result.xy);
@@ -91,6 +94,7 @@ test("camera, effects and direct motion share one frame evaluator",async t=>{
 test("removing the last channel releases its selector and ignored static writes reject",async t=>{
   const send=fixture(t);await send(create);
   const turn={id:"turn",target:"title.glyph[4].rotation",keys:[{at:"1f",value:-5},{at:"10f",value:4}]};
+  await send({op:"apply",base:0,add:[title,turn],set:[{path:"title.glyph[4].rotation",value:30}]},"driven_field");
   await send({op:"apply",base:0,add:[title,turn]});
   await send({op:"apply",base:1,set:[{path:"title.glyph[4].rotation",value:30}]},"driven_field");
   await send({op:"apply",base:1,set:[{path:"turn.keys[1].value",value:30}]});

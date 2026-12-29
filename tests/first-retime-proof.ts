@@ -110,6 +110,9 @@ const stillSeparate=await send("retained-cut",{op:"measure",id:"face",at:"92.5f"
 assert.equal(stillSeparate.diagnostics[0].code,"track_gap");
 const pinned=await send("speaker",{op:"inspect",id:"speaker"});
 assert.equal(pinned.result.source.request.ref,100000);
+assert.equal(pinned.state,"partial");
+assert.equal(pinned.result.evidence.speaker[0].gaps[0].code,"evidence_pending");
+assert.deepEqual(pinned.result.evidence.speaker[0].valid,[]);
 const snapshot=await send("snapshot",{op:"inspect"});
 assert.equal(snapshot.result.bindings.speaker,undefined);
 assert.deepEqual(snapshot.result.bindings.face,[before.result.artifact,after.result.artifact]);

@@ -12,8 +12,15 @@ export type Input={kind:"vision";key:string;n:Evidence}|AudioTask;
  * latest observation first on overlap, previous observations everywhere else. */
 export function bindingEvidence(s:Session,key:string) {
   const refs=s.p.bindings[key]??[];
-  if(!refs.length)return [];
   const match=audioKey.exec(key),n=s.p.nodes[key];
+  if(!refs.length){
+    const clip=match?match[2]:evidence(n)?n.clip:undefined;
+    if(!clip)return [];
+    const occ=s.occurrence(clip);
+    const domain=(match?audioDomain:sourceDomain)(occ,s.p.format.range);
+    return [{source:occ.asset.id,assetDigest:occ.asset.digest,domain,state:"pending" as const,
+      valid:[],gaps:[{range:domain,code:"evidence_pending"}]}];
+  }
   if(match) {
     const a=s.p.artifacts[refs[0]],domain=audioDomain(s.occurrence(match[2]),s.p.format.range);
     return [{...a,...coverage(a,domain)}];
