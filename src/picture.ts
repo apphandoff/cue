@@ -1,5 +1,5 @@
 import {Session,type Evaluation} from "./evaluation.js";
-import {boundsAt,cameraID,camera,pieces,fit,magnification,sourceMatrix,type Piece} from "./geometry.js";
+import {cameraID,camera,pieces,fit,magnification,sourceMatrix,type Piece} from "./geometry.js";
 import {address} from "./direct.js";
 import {linear,type Visual,type Style,type NodeOf} from "./graph.js";
 import {mesh} from "./ink/index.js";
@@ -9,7 +9,8 @@ import {fail} from "./errors.js";
 import {cmp,add,sub,mul,div,max,min,rat,tick,frame,value,decimal,type Rat} from "./clock.js";
 import {type RGBA} from "./color.js";
 import {hash,sha} from "./io.js";
-import {point4,project} from "./renderer/mat.js";
+import {unsupportedInk} from "./renderer/support.js";
+import {point4} from "./renderer/mat.js";
 import {orderPlanes} from "./renderer/planes.js";
 import {observation} from "./observations.js";
 import type {Part} from "./project.js";
@@ -37,26 +38,6 @@ function combine(id:string,layers:Layer[],opacity:number,filters:Filter[]):Layer
   if(!filters.length&&layers.length===1&&layers[0].op==="draw")return {...layers[0],opacity:layers[0].opacity*opacity};
   return {op:"stack",id,layers,opacity,filters};
 }
-function extent(v:Style|Visual) {
-  const shadow="shadow" in v&&v.shadow;
-  return 3*((v.blur??0)+(v.glow?.spread??0)+(shadow?shadow.blur:0))+
-    (shadow?Math.max(...shadow.offset.map(Math.abs)):0)+("weight" in v?v.weight??0:0);
-}
-/** Gap rectangles are native source pixels. Restrict support checks to the artwork's
- * projected footprint, including filter support and the source bilinear footprint. */
-function checkBackground(e:Evaluation,v:NodeOf<"video">,items:Visual[],gaps:[number,number,number,number][],size:Pair,border:number) {
-  const matrix=sourceMatrix(e,v);
-  const boxes=items.map(n=>({b:boundsAt(e,n),id:n.id,pad:extent(n)+border}));
-  for(const [x,y,w,h] of gaps){
-    const q=[[x-1,y-1],[x+w+1,y-1],[x-1,y+h+1],[x+w+1,y+h+1]].map(([a,b])=>project(matrix,a/size[0],b/size[1]));
-    const xs=q.map(p=>p[0]),ys=q.map(p=>p[1]);
-    const l=Math.min(...xs),r=Math.max(...xs),top=Math.min(...ys),bottom=Math.max(...ys);
-    for(const {b,id,pad} of boxes)if(b.right+pad>l&&b.left-pad<r&&b.bottom+pad>top&&b.top-pad<bottom)
-      fail("background_unsupported","A mixed edge lacks a supported background under this artwork.",{
-        node:id,project:[e.t,e.t],observed:{sourceBox:[x,y,w,h],outputBox:[l,top,r,bottom]},
-        repair:"Choose a supported region or refine the foreground prompts."},3);
-  }
-}
 export class Picture {
   private meshes=new Map<string,Mesh>();
   private sources=new Map<string,SampleRef>();
@@ -70,13 +51,20 @@ export class Picture {
        ![matte,confidence,validity].every(p=>p.width===artifact.size[0]&&p.height===artifact.size[1]))
       fail("matte_gap","A complete native matte packet is required.",{node:id,observed:ref.pts},3);
     const key="subject/"+matte.digest;
-    if(art.length){
+    const behind=art.length?this.compose(e,art):undefined;
+    if(behind){
       if(sep?.encoding!=="linear-opposite-residual-v1"||sep.unsupported&&!sep.gaps?.length)
         fail("background_unsupported","No measured background residual for this frame.",{node:id,observed:ref.pts},3);
-      if(sep.gaps?.length)checkBackground(e,v,art,sep.gaps,artifact.size,e.format.size[0]/this.renderSize[0]);
+      if(sep.gaps?.length){
+        const hit=unsupportedInk(behind,this.meshes,sourceMatrix(e,v),artifact.size,sep.gaps,e.format.size,
+          e.format.size[0]/this.renderSize[0]);
+        if(hit)fail("background_unsupported","A mixed edge lacks a supported background under this artwork.",{
+          node:hit.node,project:[e.t,e.t],observed:hit,
+          repair:"Choose a supported region or refine the foreground prompts."},3);
+      }
     }
     this.subjects.set(key,{key,artifact:artifact.digest,pts:ref.pts,matte,validity,confidence});
-    return {key,behind:art.length?this.compose(e,art):undefined};
+    return {key,behind};
   }
   private draw(e:Evaluation,n:Visual,p:Piece,paint:Paint,weight=0):Draw|undefined {
     const m=p.matrix,b=p.box,r=weight/2;

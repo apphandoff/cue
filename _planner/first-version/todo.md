@@ -1,15 +1,21 @@
 # Cue first version
 
-Only spec.md in this directory defines the product. All film evidence lives under _test/runs.
+The contract is spec.md. All run paths below are relative to _test/runs.
 
-## Current evidence
+## Evidence
 
-- Removed the program layer and expression evaluator. The transitional adapter left an invisible speech consumer after a missing word. Direct JSON now stores authored nodes, selectors bound to stable part IDs, source evidence, and motion keys in immutable revisions. Candidate validation, queries, PNGs and movies share a frame evaluator.
-- Real mapped Groq receipts in first-speech. Public run desk-work opened the desk take and recovered 40 timed words from [139200,715200) source samples. No local speech inference.
-- First GPU opening in desk-work/opening.mp4. 95 decoded frames at 30 fps and 152000 decoded samples, 1× playback with zero drops. It uses measured face lock, hand follow and a signed native background/foreground insert through moving hair. Camera and glyph revision checks pass in tests/graph.test.ts. The first pass revealed pinholes at the outer ends of the band and an overshort dwell on the first word.
-- Model work in first-matting and first-flow. 76 real EdgeSAM to MatAnyone-E presentations on desk with NeuFlow v2. Native mixed-edge gaps remain explicit. MediaPipe hand landmarks alone are too permissive at fast movements, so require measured LK agreement.
+- desk/edit contains the six-operation public JSON build. Groq timed 40 words over source samples [139200,715200). The runner verifies real cached receipts from first-speech and can request fresh evidence with explicit opt-in. Only the first 317 project frames play.
+- desk/requests records all input and output JSON. Independent face tracks meet at the real cut at 93f. The tracked finger drives the hand accent. EdgeSAM, MatAnyone-E and NeuFlow v2 prepared 76 native presentations. The perspective score plate, glyph accent and anchored headline all survive CLI reopening.
+- desk/comparison.json records the first full independent-frame delivery. Revision 10 to 11 changed copy, color, timing and placement. Only [54,92) changed in decoded H.264. All 279 other frames and both decoded audio tracks match. 507200 stereo samples at 48000 Hz, zero video PTS drift, −2.6 dB true peak and −13.7 LUFS. Repeat after final renderer changes and check playback when inference is idle.
+- native-ink/comparison.json tests the foreground/background equation on real source display 129. 5958 mixed pixels with 0.00090 mean linear error, versus 0.05643 for an alpha-only insert. Zero pixels changed outside the band, including 24070 opaque subject pixels protected inside it. A hole around a real unsupported patch succeeds. Filling or blurring across it rejects without moving HEAD.
+- first-retime and first-spatial exercise the speech/audio re-edit, discontinuous track witnesses, intersecting translucent planes and stable ordering. first-preview records desk and kitchen preview comparisons. plates-1798543051458 verifies the real point and planar tracks, nested live video and independent sound over a parent trim.
 
-## Next unresolved work
+## Corrections
 
-- Rebuild the full film with verified confidence, refine opening and animate the score card. Deliver and compare both full revisions, WAV and independent PNG. Check decoded visibility, sync, crop, background errors, evidence retention and CLI reopening.
-- Exercise independent kitchen, rigid-plane and RVM cases. Tighten validation and scoped preparation before documenting the fresh caller path.
+- Program expansion left a hidden timing consumer behind. Cue now stores direct decisions, stable text parts and explicit evidence in immutable snapshots.
+- Inter-frame prediction changed unrelated pictures after an edit. The cache now keys independently decodable pictures by their evaluated plans. Every export checks decoded timestamps and sound before publication.
+- A rectangle around an entire text run rejected empty space and missed some nested shadows. Test actual triangulated ink with accumulated filter support. Manual bilinear interpolation also perturbed unrelated pixels. Preserve the original sample where the composition is the identity and keep exact native texel centers.
+
+## Next
+
+- Finish the kitchen pass on the rotated take and verify real failure cases. Align effective query values with the evaluated picture for nested plates, inherited ink and motion. Rerender both pinned desk revisions, run isolated playback, check difficult frames and document a fresh caller path.

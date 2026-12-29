@@ -89,7 +89,17 @@ void contributions(ivec2 q,float w,inout vec4 person,inout vec3 wall){
   wall+=w*(I*(1.-packet.a)-packet.rgb);
 }
 vec4 composeSubject(vec2 pos){
-  vec2 coord=pos*vec2(textureSize(src,0))-.5;
+  // Use exactly the same filtered sample as an unsplit draw wherever the
+  // composition is the identity. A software re-sample can change the last bit.
+  vec4 original=texture(src,pos);
+  vec4 art=splitMode==2?texture(artwork,gl_FragCoord.xy/extent):vec4(0.);
+  if(splitMode==2&&all(equal(art,vec4(0.))))return original;
+  vec2 size=vec2(textureSize(src,0));
+  vec2 coord=pos*size-.5;
+  // Interpolated normalized UVs lose float precision on conversion back
+  // to native texels. Keep exact texel centers from borrowing a neighbor.
+  vec2 center=round(coord);
+  coord=mix(coord,center,lessThanEqual(abs(coord-center),size*2.3841858e-7));
   ivec2 q=ivec2(floor(coord));
   vec2 f=fract(coord),b=1.-f;
   vec4 person=vec4(0.);
@@ -99,7 +109,7 @@ vec4 composeSubject(vec2 pos){
   contributions(q+ivec2(0,1),b.x*f.y,person,wall);
   contributions(q+ivec2(1),f.x*f.y,person,wall);
   if(splitMode==1)return person;
-  vec4 art=texture(artwork,gl_FragCoord.xy/extent);
+  if(person.a>=1.)return original;
   vec3 seenBackground=wall*(1.-art.a)+(1.-person.a)*art.rgb;
   return vec4(person.rgb+seenBackground,1.);
 }
