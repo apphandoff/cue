@@ -138,8 +138,10 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
   const fresh=new Session(dir,p);
   const issues=validate(fresh,true);
   for(const d of issues){
-    if(!consumers.has(d.node??""))continue;
     const requested=domains.get(d.requestId??"");
+    // Preparing a subject directly also resolves any insertion already
+    // attached to that subject. A ready matte can still lack a background.
+    if(!consumers.has(d.node??"")&&!(requested&&d.code==="background_unsupported"))continue;
     if(d.code==="evidence_pending") {
       const missing=(d.observed as {domain?:Range}|undefined)?.domain;
       if(!requested||missing&&!intersect(requested,missing)&&!r.targets.includes(d.node!))continue;

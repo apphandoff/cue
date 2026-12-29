@@ -49,17 +49,17 @@ export class Picture {
     const {matte,confidence,validity}=sample.planes??{},sep=sample.separation;
     if(clip!==v.id||!matte||!validity||!confidence||matte.dtype!=="f16"||matte.channels!==4||
        ![matte,confidence,validity].every(p=>p.width===artifact.size[0]&&p.height===artifact.size[1]))
-      fail("matte_gap","A complete native matte packet is required.",{node:id,observed:ref.pts},3);
+      fail("matte_gap","A complete native matte packet is required.",{node:id,requestId:id,project:[e.t,e.t],observed:ref.pts},3);
     const key="subject/"+matte.digest;
     const behind=art.length?this.compose(e,art):undefined;
     if(behind){
       if(sep?.encoding!=="linear-opposite-residual-v1"||sep.unsupported&&!sep.gaps?.length)
-        fail("background_unsupported","No measured background residual for this frame.",{node:id,observed:ref.pts},3);
+        fail("background_unsupported","No measured background residual for this frame.",{node:id,requestId:id,project:[e.t,e.t],observed:ref.pts},3);
       if(sep.gaps?.length){
         const hit=unsupportedInk(behind,this.meshes,sourceMatrix(e,v),artifact.size,sep.gaps,e.format.size,
           e.format.size[0]/this.renderSize[0]);
         if(hit)fail("background_unsupported","A mixed edge lacks a supported background under this artwork.",{
-          node:hit.node,project:[e.t,e.t],observed:hit,
+          node:hit.node,requestId:id,project:[e.t,e.t],observed:hit,
           repair:"Choose a supported region or refine the foreground prompts."},3);
       }
     }

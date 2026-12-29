@@ -15,13 +15,25 @@ const read=(label:string)=>JSON.parse(fs.readFileSync(path.join("_test","runs",d
 const speaker=read("05-subjects").add.find((n:any)=>n.type==="matte");
 const plan=read("09-person"),at="42f";
 const c=await send("01-create",{op:"create",format:{size:[1080,1920],fps:[30,1],range:["0f","317f"]},assets:{desk:inputs.desk}});
-const g=await send("02-take",{op:"apply",base:c.rev!,add:[{...read("02-take").add[0],until:"317f"},speaker]});
+const g=await send("02-take",{op:"apply",base:c.rev!,add:[{...read("02-take").add[0],until:"317f"},speaker,
+  {id:"overlap",type:"shape",geometry:"rect",position:[938,1160],size:[10,10],behind:speaker.id,at,until:"43f"}
+]});
+assert.equal(g.state,"pending");
 // Only copy the original provider cache, with digest and request validation on prepare.
 const src=path.join("_test","runs",desk,"edit","vision");
 for(const key of fs.readdirSync(src))if(/^[0-9a-f]{64}$/.test(key))
   fs.cpSync(path.join(src,key),path.join(root,"vision",key),{recursive:true});
 const p=await send("03-split",{...plan,base:g.rev!});
-assert.equal(p.state,"ready");
+assert.equal(p.state,"partial");
+assert.equal(p.diagnostics[0].code,"background_unsupported");
+assert.equal(p.result.tasks[0].state,"ready");
+const unavailable=await send("03a-inspect",{op:"inspect",id:"overlap",at});
+assert.equal(unavailable.state,"partial");
+assert.equal(unavailable.diagnostics[0].code,"background_unsupported");
+const rejected=await send("03b-render",{op:"render",rev:p.rev!,kind:"mp4",range:[at,"43f"],out:file("invalid.mp4")},3);
+assert.equal(rejected.diagnostics[0].code,"background_unsupported");
+assert.equal(fs.existsSync(file("invalid.mp4")),false);
+const clean=await send("03c-remove",{op:"apply",base:p.rev!,remove:["overlap"]});
 assert.equal(p.result.tasks[0].digest,read("09-person.reply").result.tasks[0].digest);
 const obs=await send("04-sample",{op:"measure",id:speaker.id,at});
 const ref=await send("05-source",{op:"measure",id:"talk",at,what:"source"});
@@ -33,8 +45,8 @@ const png=async(label:string,rev:number)=>{
   await send(label,{op:"render",kind:"png",at,rev,out});
   return sharp(out).removeAlpha().raw().toBuffer();
 };
-const base=await png("06-base",p.rev!);
-const insert=await send("07-insert",{op:"apply",base:p.rev!,add:[
+const base=await png("06-base",clean.rev!);
+const insert=await send("07-insert",{op:"apply",base:clean.rev!,add:[
   {id:"band",type:"shape",geometry:"rect",position:[540,614],size:[1080,86],fill:"#F24823",
     at,until:"43f",behind:speaker.id}
 ]});

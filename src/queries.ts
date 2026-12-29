@@ -155,10 +155,17 @@ export function inspect(s:Session,r:Query) {
   const at=attempt(()=>r.at!==undefined?s.time(r.at):range?.[0]??p.format.range[0]);
   const e=at&&s.at(at);
   const active=e&&range?attempt(()=>e.activeAt(n.id)):undefined;
+  if(e&&active&&visible(n))attempt(()=>{
+    const item=e.visual(n.id);
+    if(item.behind){
+      const matte=e.node(item.behind);
+      if(matte.type==="matte")new Picture(s).object(e,e.visual(matte.clip),false,undefined,[item]);
+    }else if(item.type==="video"&&item.cutout)new Picture(s).object(e,item);
+  });
   const effective=e&&attempt(()=>a.field==="outline"||a.field==="coverage"?geometry(e,a,a.field):valueAt(e,a));
   const text=n.type==="text"?s.layout(n.id):undefined;
   const result={node:n,part,authored,at,range,active,effective,
-    source:attempt(()=>source(s,n)),evidence:related(s,n.id),
+    source:attempt(()=>source(s,n)),evidence:attempt(()=>related(s,n.id)),
     ...paths(s,a,base),
     drivers:drivers.map(d=>({channel:d,keys:attempt(()=>s.driver(d).keys)})),
     parts:part?undefined:s.parts.get(n.id),
