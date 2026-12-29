@@ -29,58 +29,40 @@ def contour(alpha, radius):
     return cv.erode(foreground,kernel),cv.erode(background,kernel)
 
 
-def native(alpha, frame, s, transform=None, widen=0):
-    """Refine edge tiles at native resolution, preserving exact interiors.
-    Inference and regression both have full halos. Cosine windows overlap to
-    avoid introducing a tile line in the propagated boundary."""
+def native(alpha, frame, s, widen=0):
+    """Use native color to refine only the model's mixed samples.
+
+    A trimap halo supplies context. It is not permission to put background
+    texture in the foreground, or to punch holes in a fully opaque face.
+    Both box-filter passes read the same prior across tile boundaries.
+    """
     w,h = s.size
     factor = max(1.,w/alpha.shape[1])
     fg,bg = contour(alpha,6+min(16,int(widen)))
     unk = 1-fg-bg
     result = cv.resize(alpha,(w,h),interpolation=cv.INTER_LINEAR)
     result = np.clip(result,0.,1.)
-    if not unk.any():
-        return result
-    rgb = s.image(frame)
     mask = cv.resize(fg.astype(np.float32)+.5*unk,(w,h),interpolation=cv.INTER_NEAREST)
-    target = mask==.5
-    result[~target] = mask[~target]
-    side, halo = (1024,64) if transform else (384,40)
-    overlap = 32
-    inner = side-2*halo
-    step = inner-overlap
-    acc = np.zeros_like(result)
-    denominator = np.zeros_like(result)
-    # Work in rectangles padded by reflection only at the outside of the source.
-    ramp = .5-.5*np.cos(np.pi*(np.arange(overlap,dtype=np.float32)+.5)/overlap)
-    window = np.ones(inner,np.float32)
-    window[:overlap],window[-overlap:] = ramp,ramp[::-1]
-    weights = np.outer(window,window)
-    for y in range(0,h,step):
-        for x in range(0,w,step):
-            h0,w0 = min(inner,h-y),min(inner,w-x)
-            area = np.s_[y:y+h0,x:x+w0]
-            if not target[area].any():
-                continue
-            l,t = x-halo,y-halo
-            b,r = t+side,l+side
-            def tile(data):
-                crop = data[max(0,t):b,max(0,l):r]
-                return cv.copyMakeBorder(crop,max(0,-t),max(0,b-h),
-                                         max(0,-l),max(0,r-w),cv.BORDER_REFLECT_101)
-            if transform:
-                refined = transform.run(tile(rgb),tile(mask))
-            else:
-                prior = tile(result)
-                cue = guided(tile(rgb),prior,radius=round(7*factor))
-                # Use robust regression to snap sustained semantic gradients
-                # while retaining subpixel wisps already present in RVM.
-                strength = np.clip(np.abs(cue-prior)*2+.34,.34,.88)
-                refined = prior+strength*(cue-prior)
-            wt = weights[:h0,:w0]
-            acc[area] += refined[halo:halo+h0,halo:halo+w0]*wt
-            denominator[area] += wt
-    result[target] = acc[target]/denominator[target]
+    result[mask==0] = 0.
+    result[mask==1] = 1.
+    mixed = (result>=.005) & (result<=.995)
+    if mixed.any():
+        rgb = s.image(frame)
+        prior = result.copy()
+        # Two prediction-grid samples on each side of a transition. A
+        # guided filter has two means, so its support extends twice as far.
+        radius = round(2*factor)
+        halo,side = 2*radius,320
+        for y in range(0,h,side):
+            for x in range(0,w,side):
+                keep = mixed[y:y+side,x:x+side]
+                if not keep.any():
+                    continue
+                t,l = max(0,y-halo),max(0,x-halo)
+                region = np.s_[t:y+side+halo,l:x+side+halo]
+                cue = guided(rgb[region],prior[region],radius)
+                inside = cue[y-t:y-t+keep.shape[0],x-l:x-l+keep.shape[1]]
+                result[y:y+side,x:x+side][keep] = inside[keep]
     result[result<.005]=0.
     result[result>.995]=1.
     return result

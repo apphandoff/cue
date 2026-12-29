@@ -16,6 +16,14 @@ The contract is spec.md. All run paths below are relative to _test/runs.
 - Inter-frame prediction changed unrelated pictures after an edit. The cache now keys independently decodable pictures by their evaluated plans. Every export checks decoded timestamps and sound before publication.
 - A rectangle around an entire text run rejected empty space and missed some nested shadows. Test actual triangulated ink with accumulated filter support. Manual bilinear interpolation also perturbed unrelated pixels. Preserve the original sample where the composition is the identity and keep exact native texel centers.
 
+## Stage A in progress
+
+- Keep completion-kitchen-6 as a failed visual diagnostic. Its 24 frames put the plate above the screen and canceled the attachment against its own face lock. A frame count and a nonempty revision diff missed both problems.
+- stage-a-kitchen-source and stage-a-park-source record Groq over [0,198f) of each full take. Use the moving kitchen face and the right hand in stage-a-gesture/requests/06-4k.reply.json. The park face hardly moves. Later finger observations have real flow gaps.
+- stage-a-park-refusal/requests/03-refusal.reply.json repeats the 0.1 s stripe rejection against the pinned park preview. trace.json and hair.png locate foliage in the soft band above the hair. The stripe covers 110 invalid native pixels. Keep that refusal.
+- stage-a-player-study traces the dropped playback frames to synchronous pixel reads. The verifier stores captured presentations first. stage-a-sound-study checks FFmpeg residuals, hashes and clocks on existing pairs.
+- The native color guide treated its whole context window as a possible edge. On park display 32 this put foliage in the matte and opened the shirt. stage-a-scout/refine-stage-a-park-source-32/compare.png compares the same prediction. Refine mixed samples only and give each tile both filter halos. stage-a-park-preview/comparison.json still rejects the stripe at 0.1 s with 191 unsupported pixels in the frame and HEAD unchanged. stage-a-park-native prepared 48 prompted displays with the corrected kernel.
+
 ## Next
 
-- Finish the kitchen pass on the rotated take and verify real failure cases. Align effective query values with the evaluated picture for nested plates, inherited ink and motion. Rerender both pinned desk revisions, run isolated playback, check difficult frames and document a fresh caller path.
+- Check the prompted matte against actual native subject boundaries. Prove each plate, attachment and crossing on the delivered films, then compare both pins after uncached reopening. Rerun desk and review all six muted movies.
