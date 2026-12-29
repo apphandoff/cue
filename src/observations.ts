@@ -1,7 +1,7 @@
-import {add,sub,mul,div,cmp,rat,literal,value,contains,intersect,type Range,type Rat} from "./clock.js";
+import {sub,div,cmp,literal,value,intersect,type Range} from "./clock.js";
 import {getIndex,instant,sampleAt,requireColor} from "./media/index.js";
 import {sourceAt} from "./editorial.js";
-import {sourceDomain,pending} from "./anchors.js";
+import {sourceDomain,pending,coverage,uncovered} from "./anchors.js";
 import {readBlob,type Artifact} from "./project.js";
 import {fail} from "./errors.js";
 import {hash} from "./io.js";
@@ -42,8 +42,9 @@ export function identity(s:Session,n:Evidence) {
     // reference the caller can start an independent observation at each cut.
     // Store the actual reference PTS in every interval's artifact.
     const referenceMode=n.ref===undefined?"interval-start":"pinned";
-    const fingerprint=hash({...spec,ref:referenceMode==="pinned"?spec.ref:referenceMode,source:{...source,path:undefined}});
-    return {occ,asset,v,spec,referenceMode,fingerprint};
+    const fingerprintAt=(ref:number|"interval-start")=>hash({...spec,ref,source:{...source,path:undefined}});
+    const fingerprint=fingerprintAt(referenceMode==="pinned"?spec.ref:referenceMode);
+    return {occ,asset,v,spec,referenceMode,fingerprint,fingerprintAt};
   });
 }
 export function visionTask(s:Session,n:Evidence,range:Range) {
@@ -85,13 +86,37 @@ export function dataFor(s:Session,a:Artifact) {
     return data;
   });
 }
+/** A pinned request and an interval-start request can produce the very same
+ * manifest. They can share it only at the identical source presentation. */
+export function compatible(s:Session,n:Evidence,a:Artifact) {
+  const {asset,v,fingerprint,fingerprintAt,spec}=identity(s,n);
+  if(a.assetDigest!==asset.digest||a.stream!==v.index)return false;
+  if(a.fingerprint===fingerprint)return true;
+  const first=sampleAt(s.dir,asset,a.domain[0]).pts;
+  return n.ref===undefined?a.fingerprint===fingerprintAt(first):
+    first===spec.ref&&a.fingerprint===fingerprintAt("interval-start");
+}
+/** Mirror the per-presentation ownership in index(): last observation wins
+ * only on overlap. Keep each independent witness when revisiting a cut. */
+export function visionSlices(s:Session,n:Evidence,domain:Range) {
+  const spans:{a:Artifact;range:Range}[]=[];
+  for(const ref of (s.p.bindings[n.id]??[]).slice().reverse()) {
+    const a=s.p.artifacts[ref],active=intersect(domain,a.domain);
+    if(active)for(const range of uncovered(active,spans.map(x=>x.range)))spans.push({a,range});
+  }
+  spans.sort((x,y)=>cmp(x.range[0],y.range[0]));
+  return spans.map(({a,range},i)=>{
+    // Expose uncovered time between observations as a pending interval.
+    const slice:Range=[i?range[0]:domain[0],spans[i+1]?.range[0]??domain[1]];
+    return {...a,...coverage(a,slice)};
+  });
+}
 function index(s:Session,n:Evidence) {
   return s.cached("samples/"+n.id,()=>{
-    const {fingerprint}=identity(s,n);
     const records=new Map<number,{sample:VisionSample;artifact:VisionArtifact}>();
     for(const key of s.p.bindings[n.id]??[]){
       const a=s.p.artifacts[key];
-      if(!a||a.fingerprint!==fingerprint)fail("evidence_stale","Prepare the changed request.",{node:n.id},3);
+      if(!a||!compatible(s,n,a))fail("evidence_stale","Prepare the changed request.",{node:n.id},3);
       const artifact=dataFor(s,a);
       for(const sample of artifact.samples)records.set(sample.displayID,{sample,artifact});
     }

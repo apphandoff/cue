@@ -1,10 +1,10 @@
-import {add,cmp,contains,intersect,literal,rat,sub,tick,type Rat,type Range} from "./clock.js";
+import {add,cmp,intersect,literal,max,rat,tick,type Rat,type Range} from "./clock.js";
 import {getNode} from "./direct.js";
 import {inverseCandidates, mapLinear, type Occurrence} from "./editorial.js";
 import {fail} from "./errors.js";
 import {checked,instant,mediaNode,type AnchorSelector,type Instant} from "./graph.js";
 import {readBlob,type Project,type Artifact} from "./project.js";
-import {normalizeWord,type AudioEvidence} from "./sound/index.js";
+import {HZ,normalizeWord,type AudioEvidence} from "./sound/index.js";
 
 export type Timing = {p:Project;dir:string;occurrence:(id:string)=>Occurrence;window:(id:string)=>Range};
 export function dialogue(p:Project,clip?:string) {
@@ -25,6 +25,43 @@ export function sourceDomain(occ:Occurrence,range:Range) {
   if(!active)fail("evidence_range","The interval does not intersect the occurrence.",{node:occ.id,project:range});
   return active.map(t=>mapLinear(t,piece.out,piece.source)) as Range;
 }
+export function audioDomain(occ:Occurrence,range:Range) {
+  // Snap both boundaries on the same absolute sample grid as the mixer.
+  const domain=sourceDomain(occ,range).map(t=>rat(tick(t),HZ)) as Range;
+  if(!cmp(...domain))fail("evidence_range","The interval contains no audio samples.",{node:occ.id,project:range});
+  return domain;
+}
+/** Half-open complement, also used to keep newer source observations from
+ * claiming earlier, independent intervals when a request overlaps them. */
+export function uncovered(domain:Range,covered:Range[]) {
+  const result:Range[]=[];
+  let cursor=domain[0];
+  for(const span of covered.slice().sort((a,b)=>cmp(a[0],b[0]))) {
+    const hit=intersect(domain,span);
+    if(!hit)continue;
+    if(cmp(cursor,hit[0])<0)result.push([cursor,hit[0]]);
+    cursor=max(cursor,hit[1]);
+  }
+  if(cmp(cursor,domain[1])<0)result.push([cursor,domain[1]]);
+  return result;
+}
+/** Artifact support is immutable. A request can expose just a subrange,
+ * extend into unobserved source, or span several disjoint observations. */
+export function coverage(a:Pick<Artifact,"valid"|"gaps"|"state">,domain:Range) {
+  const gaps=a.gaps.flatMap(g=>{
+    const range=intersect(domain,g.range);
+    return range?[{...g,range}]:[];
+  });
+  const invalid=gaps.map(g=>g.range);
+  const valid=a.valid.flatMap(span=>{
+    const range=intersect(domain,span);
+    return range?uncovered(range,invalid):[];
+  });
+  for(const range of uncovered(domain,[...valid,...invalid]))gaps.push({range,code:"evidence_pending"});
+  gaps.sort((a,b)=>cmp(a.range[0],b.range[0]));
+  const state=gaps.length?"partial":a.gaps.length?"ready":a.state;
+  return {domain,valid,gaps,state};
+}
 export function pending(key:string,node:string,domain?:Range):never {
   fail("evidence_pending","Prepare this consumer on the missing interval.",{node,requestId:key,observed:{domain}},3);
 }
@@ -42,19 +79,27 @@ export function audioArtifact(ctx:Timing,a:Artifact) {
 }
 export function measuredAudio(ctx:Timing,clip:string,kind:"speech"|"transient"="speech") {
   const occ=ctx.occurrence(clip),key=kind+":"+clip, binding=ctx.p.bindings[key];
-  if(!binding?.length)pending(key,clip,occ.pieces[0].source);
+  const domain=audioDomain(occ,ctx.p.format.range);
+  if(!binding?.length)pending(key,clip,domain);
   const a=ctx.p.artifacts[binding[0]];
   if(!a||a.assetDigest!==occ.asset.digest||a.stream!==occ.asset.audio?.index||a.kind!==kind)
     fail("evidence_stale","Audio must be prepared on the selected source.",{node:clip,requestId:key},3);
-  const data=audioArtifact(ctx,a);
-  const mapped=(start:number,end:number,peak?:number)=>inverseCandidates(occ,{start,end,peak}).result
-    .map(t=>({...t,source:[start,end],clip}));
+  const data=audioArtifact(ctx,a),view=coverage(a,domain);
+  const valid=view.valid.map(([lo,hi])=>[tick(lo),tick(hi)]);
+  const supported=(start:number,end:number)=>valid.some(([lo,hi])=>lo<=start&&start<hi&&end<=hi);
+  const mapped=(start:number,end:number,peak?:number)=>supported(start,end)?
+    inverseCandidates(occ,{start,end,peak}).result.map(t=>({...t,source:[start,end],clip})):[];
   const words=data.tokens.flatMap(x=>mapped(x.startSample,x.endSample,x.peakSample)
     .map(t=>({...t,word:x.original,normalized:x.normalized,token:x.id})));
   const pauses=data.pauses.flatMap(([start,end])=>mapped(start,end));
   const transients=data.transients.flatMap(x=>mapped(x.sample,x.sample).map(t=>({...t,strength:x.strength,channel:x.channel})));
-  return {words,pauses,transients,state:data.state,provider:data.provider,sampleRate:data.sampleRate,artifact:a.digest,
-    unresolved:data.unresolved,valid:a.valid,gaps:a.gaps};
+  const unresolved=view.gaps.some(g=>g.code==="speech_ambiguous")?data.unresolved.slice():[];
+  // A reconciled word may itself touch a disputed boundary. Its timing is
+  // ambiguous, never a confirmed absence or a usable anchor in that gap.
+  const [start,end]=domain.map(t=>tick(t));
+  for(const x of data.tokens)if(x.startSample>=start&&x.endSample<=end&&!supported(x.startSample,x.endSample))
+    unresolved.push(x.original);
+  return {words,pauses,transients,...view,provider:data.provider,sampleRate:data.sampleRate,artifact:a.digest,unresolved};
 }
 export function selector(t:Instant):AnchorSelector|undefined {
   if(Array.isArray(t))return;
@@ -80,16 +125,20 @@ export function resolve(ctx:Timing,raw:Instant):Rat {
   const a=selector(t);
   if(!a)return literal(t,fps);
   const clip=dialogue(ctx.p,a.clip),offset=literal(a.offset??"0s",fps);
-  const measured=measuredAudio(ctx,clip,a.transient?"transient":"speech");
-  if(measured.state==="silent")fail("speech_silent","The requested audio interval is silent.",{node:clip},3);
+  const kind=a.transient?"transient":"speech",requestId=kind+":"+clip;
+  const measured=measuredAudio(ctx,clip,kind);
+  if(measured.state==="silent")fail("speech_silent","The requested audio interval is silent.",{node:clip,requestId},3);
   const matches=a.transient?measured.transients:a.pause?measured.pauses:
     measured.words.filter(t=>a.token?t.token===a.token:t.normalized===normalizeWord(a.word!));
   const nth=a.transient??a.pause??a.nth;
   const m=nth?matches[nth-1]:matches.length===1?matches[0]:undefined;
   if(!m) {
+    const ambiguous=a.word?measured.unresolved.some(t=>normalizeWord(t)===normalizeWord(a.word!)):measured.unresolved.length;
+    const missing=measured.gaps.find(g=>g.code==="evidence_pending");
+    if(missing&&(nth||!matches.length)&&!(a.word&&ambiguous))pending(requestId,clip,missing.range);
     const code=a.transient?"transient_missing":a.pause?"pause_missing":!nth&&matches.length>1?"word_ambiguous":
-      measured.unresolved.length?"speech_ambiguous":"word_missing";
-    fail(code,"No unique supported speech or audio anchor.",{node:clip,observed:{selector:a,candidates:matches},
+      ambiguous?"speech_ambiguous":"word_missing";
+    fail(code,"No unique supported speech or audio anchor.",{node:clip,requestId,observed:{selector:a,candidates:matches},
       repair:"Measure the prepared interval and select a token or an explicit ordinal."},3);
   }
   const target=m[a.phase??"start"];

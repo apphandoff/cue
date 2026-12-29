@@ -1,5 +1,6 @@
 import {controls,getNode} from "./direct.js";
-import {dialogue,endpoint,selector} from "./anchors.js";
+import {audioDomain,coverage,dialogue,endpoint,selector,sourceDomain} from "./anchors.js";
+import {visionSlices} from "./observations.js";
 import {visible,evidence,type Evidence} from "./graph.js";
 import type {Session} from "./evaluation.js";
 
@@ -7,9 +8,22 @@ export const audioKey=/^(speech|transient):([a-zA-Z_][\w-]*)$/;
 type AudioTask={kind:"speech"|"transient";key:string;clip:string};
 export type Input={kind:"vision";key:string;n:Evidence}|AudioTask;
 
+/** Named inspection follows the same source-window ownership as observation:
+ * latest observation first on overlap, previous observations everywhere else. */
+export function bindingEvidence(s:Session,key:string) {
+  const refs=s.p.bindings[key]??[];
+  if(!refs.length)return [];
+  const match=audioKey.exec(key),n=s.p.nodes[key];
+  if(match) {
+    const a=s.p.artifacts[refs[0]],domain=audioDomain(s.occurrence(match[2]),s.p.format.range);
+    return [{...a,...coverage(a,domain)}];
+  }
+  return evidence(n)?visionSlices(s,n,sourceDomain(s.occurrence(n.clip),s.p.format.range)):[];
+}
+
 /** A reference to talk.end depends on its timing, never on talk's crop.
  * Keep the same distinction when preparing, inspecting and recording a patch. */
-export function inputsFor(s:Session,ids:string[]) {
+export function inputsFor(s:Session,ids:string[],consumers?:Set<string>) {
   const inputs=new Map<string,Input>(),seen=new Set<string>();
   function visit(key:string,scope:"time"|"basis"|"object"="object") {
     const id=scope+"/"+key;
@@ -18,13 +32,15 @@ export function inputsFor(s:Session,ids:string[]) {
     const match=audioKey.exec(key);
     if(match) {
       const clip=dialogue(s.p,match[2]);
+      visit(clip,"time");
       inputs.set(key,{key,kind:match[1] as AudioTask["kind"],clip});
       return;
     }
     const n=getNode(s.p,key);
+    consumers?.add(key);
     if(evidence(n)){
-      inputs.set(key,{kind:"vision",n,key});
       visit(n.clip,"time");
+      inputs.set(key,{kind:"vision",n,key});
       return;
     }
     for(const t of controls(n)) {

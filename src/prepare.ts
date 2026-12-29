@@ -5,10 +5,10 @@ import {type Artifact,writeBlob,checkBase,publish,verifyAssets} from "./project.
 import {cmp,contains,intersect,literal,rat,tick,type Rat,type Range} from "./clock.js";
 import {Session} from "./evaluation.js";
 import {audioKey,inputsFor} from "./inputs.js";
-import {audioArtifact,sourceDomain} from "./anchors.js";
-import {identity,visionTask,dataFor,description} from "./observations.js";
-import {evidence} from "./graph.js";
-import {prepareAudio,mergeAudioEvidence} from "./sound/index.js";
+import {audioArtifact,audioDomain,coverage} from "./anchors.js";
+import {identity,visionTask,dataFor,description,compatible,visionSlices} from "./observations.js";
+import {evidence,mediaNode} from "./graph.js";
+import {HZ,prepareAudio,mergeAudioEvidence} from "./sound/index.js";
 import {prepareVision,readVisionArtifact} from "./vision/index.js";
 import {validate} from "./validate.js";
 
@@ -21,22 +21,30 @@ function audioID(s:Session,clip:string,kind:string,language?:string){
 }
 export function invalidate(s:Session) {
   const p=s.p;
+  // A clip can itself start on another clip's word. Drop obsolete recording
+  // identities before evaluating any dependent times, regardless of key order.
+  for(const [key,refs] of Object.entries(p.bindings)){
+    const match=audioKey.exec(key);
+    if(!match)continue;
+    const n=p.nodes[match[2]],asset=n&&mediaNode(n)&&p.assets[n.asset],a=p.artifacts[refs[0]];
+    if(!a||!asset||a.assetDigest!==asset.digest||a.stream!==asset.audio?.index||a.kind!==match[1]||
+      p.assets[a.source]?.audio?.origin!==asset.audio.origin)delete p.bindings[key];
+  }
   for(const [key,refs] of Object.entries(p.bindings)){
     const match=audioKey.exec(key),n=p.nodes[match?.[2]??key];
     if(!n){delete p.bindings[key];continue}
     try{
+      const occ=match?s.occurrence(n.id):evidence(n)?identity(s,n).occ:undefined;
       const keep=refs.filter(r=>{
         const a=p.artifacts[r];
-        if(!a)return false;
-        if(match) {
-          const asset=s.occurrence(n.id).asset;
-          return asset.digest===a.assetDigest&&asset.audio?.index===a.stream;
-        }
-        return evidence(n)&&identity(s,n).fingerprint===a.fingerprint;
+        if(!a||!occ)return false;
+        const support=[...a.valid,...a.gaps.filter(g=>g.code!=="evidence_pending").map(g=>g.range)];
+        if(!occ.pieces.some(x=>support.some(interval=>intersect(x.source,interval))))return false;
+        return !!match||evidence(n)&&compatible(s,n,a);
       });
       if(keep.length)p.bindings[key]=keep;else delete p.bindings[key];
     }catch(err){
-      if(!(err instanceof CueError&&err.code==="evidence_pending"))throw err;
+      if(!(err instanceof CueError&&err.status===3&&err.diagnostic.requestId))throw err;
       delete p.bindings[key];
     }
   }
@@ -47,72 +55,98 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
   const range=r.range.map(t=>literal(t,p.format.fps)) as Range;
   if(cmp(range[0],range[1])>=0||cmp(range[0],p.format.range[0])<0||cmp(range[1],p.format.range[1])>0)
     fail("evidence_range","Choose an increasing interval inside the project.",{project:range});
-  const plan=inputsFor(s,r.targets);
+  const consumers=new Set<string>(),plan=inputsFor(s,r.targets,consumers);
   if(!plan.length)fail("targets_required","Choose a track, matte, speech:clip, transient:clip or a consumer of evidence.");
   if(r.language&&!plan.some(t=>t.kind==="speech"))fail("language_invalid","Only speech preparation accepts language.");
   const diagnostics:Diagnostic[]=[],done:Record<string,unknown>[]=[],deps:string[]=[];
-  const changed:string[]=[];
-  for(const task of plan) {
+  const changed:string[]=[],domains=new Map<string,Range>();
+  function report(key:string,a:Artifact,cached:boolean) {
+    deps.push(a.digest);
+    const {domain,valid,gaps,state}=a;
+    done.push({target:key,provider:a.method,source:a.source,domain,valid,gaps,state,digest:a.digest,cached});
+    if(state!=="ready")diagnostics.push({code:state==="silent"?"speech_silent":"evidence_partial",severity:"warning",
+      node:key,message:"Only the reported intervals have evidence.",observed:gaps});
+  }
+  for(const [i,task] of plan.entries()) {
     checkAbort(signal);
     const key=task.key,clip=task.kind==="vision"?task.n.clip:task.clip,occ=s.occurrence(clip),asset=occ.asset;
     await verifyAssets(p,signal,new Set([asset.id]));
     const prior=p.bindings[key]??[];
-    let a:Artifact|undefined,cached=true;
+    let a:Artifact|undefined,cached=true,domain:Range;
     if(task.kind==="vision") {
       const target=visionTask(s,task.n,range);
+      domain=target.domain;
       const folder=path.join(dir,"vision");
-      for(const ref of prior) {
-        const previous=p.artifacts[ref];
-        if(previous.fingerprint!==target.fingerprint)continue;
-        const data=dataFor(s,previous),set=new Set(data.samples.filter(x=>x.visible).map(x=>x.pts));
-        if(target.request.ref===data.ref&&target.request.samples.every(x=>set.has(x.pts))) {
+      const slices=visionSlices(s,task.n,domain);
+      if(slices.length&&slices.every(a=>a.state==="ready"&&compatible(s,task.n,p.artifacts[a.digest]))) {
+        for(const slice of slices) {
+          const data=dataFor(s,slice);
           await readVisionArtifact(folder,data.key,data.digest);
-          a=previous;break;
+          report(key,slice,true);
         }
+        domains.set(key,domain);
+        progress?.("verified",i+1,plan.length,"tasks");
+        continue;
       }
-      if(!a){
-        cached=false;
-        const data=await prepareVision(target.request,{dir:folder,signal,onProgress:event=>{
-          if(event.stage==="cached")cached=true;
-          progress?.(event.stage,event.completed,event.total,event.unit);
-        }});
-        a=description(s,task.n,data,writeBlob(dir,data));
-      }
-      if(!prior.includes(a.digest))p.bindings[key]=[...prior,a.digest];
+      cached=false;
+      const data=await prepareVision(target.request,{dir:folder,signal,onProgress:event=>{
+        if(event.stage==="cached")cached=true;
+        progress?.(event.stage,event.completed,event.total,event.unit);
+      }});
+      a=description(s,task.n,data,writeBlob(dir,data));
+      const replacement=a.domain;
+      p.bindings[key]=[...prior.filter(k=>{
+        const span=p.artifacts[k].domain;
+        return cmp(span[0],replacement[0])<0||cmp(span[1],replacement[1])>0;
+      }),a.digest];
     } else {
-      const stream=asset.audio!,domain=sourceDomain(occ,range),[start,end]=domain.map(x=>tick(x));
-      const fingerprint=audioID(s,clip,task.kind,r.language);
-      const existing=prior.map(k=>p.artifacts[k]).find(x=>x.fingerprint===fingerprint);
+      domain=audioDomain(occ,range);
+      const stream=asset.audio!,[start,end]=domain.map(x=>tick(x));
+      const language=task.kind==="speech"?r.language:undefined;
+      const existing=prior.map(k=>p.artifacts[k]).find(x=>!language||x.fingerprint===audioID(s,clip,task.kind,language));
       const old=existing&&audioArtifact(s,existing);
       if(existing&&old?.validIntervals.some(([lo,hi])=>lo<=start&&hi>=end))a=existing;
       else {
         cached=false;
-        const data=await prepareAudio({kind:task.kind,provider:"groq",language:r.language,
+        const fingerprint=existing?.fingerprint??audioID(s,clip,task.kind,language);
+        const inherited=old?.metadata.language as string|undefined;
+        const data=await prepareAudio({kind:task.kind,provider:"groq",language:language??inherited,
           start,end,path:asset.path,digest:asset.digest,stream:stream.index,channels:stream.channels,origin:stream.origin,
           allowRemote:r.allowRemote?.includes("speech")===true,cacheDir:path.join(dir,"cache","sound"),signal,prior:old,
           onProgress:(i,total)=>progress?.(task.kind,i,total,"steps")});
         const joined=old?mergeAudioEvidence([old,data]):data;
-        const seconds=([l,h]:readonly number[]):Range=>[rat(l,48000),rat(h,48000)];
+        const seconds=([l,h]:readonly number[]):Range=>[rat(l,HZ),rat(h,HZ)];
         const gaps=(joined.metadata.gaps as number[][]??[]).map(g=>({range:seconds(g),code:"speech_ambiguous"}));
+        const support=coverage({valid:joined.validIntervals.map(seconds),gaps,state:joined.state},seconds([joined.start,joined.end]));
         a={digest:joined.digest,blob:writeBlob(dir,joined),kind:task.kind,assetDigest:asset.digest,stream:stream.index,source:asset.id,
-          domain:seconds([joined.start,joined.end]),valid:joined.validIntervals.map(seconds),gaps,state:joined.state,fingerprint,
+          ...support,fingerprint,
           method:joined.provider==="groq"?"groq-whisper-large-v3":"pcm"};
       }
       p.bindings[key]=[a.digest];
     }
     p.artifacts[a.digest]=a;
-    if(!prior.includes(a.digest))changed.push(key);
-    deps.push(a.digest);
-    done.push({target:key,provider:a.method,source:asset.id,domain:a.domain,valid:a.valid,gaps:a.gaps,digest:a.digest,cached,state:a.state});
-    if(a.state!=="ready")diagnostics.push({code:a.state==="silent"?"speech_silent":"evidence_partial",severity:"warning",
-      node:key,message:"Only the reported intervals have evidence.",observed:a.gaps});
-    progress?.("verified",done.length,plan.length,"tasks");
+    if(p.bindings[key].length!==prior.length||prior.some((ref,i)=>ref!==p.bindings[key][i]))changed.push(key);
+    domains.set(key,domain);
+    report(key,{...a,...coverage(a,domain),source:asset.id},cached);
+    if(task.kind!=="vision"&&a.digest!==prior[0]) {
+      s=new Session(dir,p);
+      invalidate(s);
+    }
+    progress?.("verified",i+1,plan.length,"tasks");
   }
   // The new evidence must drive the candidate before any ready result is possible.
   const fresh=new Session(dir,p);
   const issues=validate(fresh,true);
-  for(const d of issues)if(d.code!=="evidence_pending"||r.targets.includes(d.node??"")||plan.some(t=>t.key===d.requestId))
+  for(const d of issues){
+    if(!consumers.has(d.node??""))continue;
+    const requested=domains.get(d.requestId??"");
+    if(d.code==="evidence_pending") {
+      const missing=(d.observed as {domain?:Range}|undefined)?.domain;
+      if(!requested||missing&&!intersect(requested,missing)&&!r.targets.includes(d.node!))continue;
+    }
+    if(Array.isArray(d.project)&&!contains(range,d.project[0]))continue;
     diagnostics.push(d);
+  }
   const rev=await publish(dir,p,{op:"prepare",base:p.rev,changed,patch:{artifacts:deps}},signal);
   return {rev,diagnostics,result:{revision:rev,artifacts:deps,tasks:done}};
 }
