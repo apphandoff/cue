@@ -107,3 +107,44 @@ test("reject recursive paint and ambiguous layout without publishing",async t=>{
     {...title,parent:"plate"},{id:"mask",type:"shape",geometry:"ellipse",size:[50,100],mask:{source:"title.glyph[1].coverage"}}]},"basis_mismatch");
   assert.equal((await send({op:"inspect"})).rev,0);
 });
+
+
+test("inspection reports inherited ink, resolved defaults and only unowned channels",async t=>{
+  const send=fixture(t);await send(create);
+  await send({op:"apply",base:0,add:[title,
+    {id:"turn",target:"title.glyph[4].rotation",keys:[{at:"2f",value:0},{at:"10f",value:40}]}
+  ],set:[{path:"title.word[1].fill",value:"#207940"},{path:"title.word[1].stroke",value:"#AA66BB"}]});
+  const glyph=(await send({op:"inspect",path:"title.glyph[4]",at:"6f"})).result;
+  assert.equal(glyph.effective.rotation,20);
+  assert.equal(glyph.effective.fill,"#207940");
+  assert.equal(glyph.effective.weight,1);
+  assert.ok(glyph.writable.includes("title.part["+glyph.part.id+"].fill"));
+  assert.equal(glyph.animatable.some((x:string)=>/\.(rotation|yaw|tilt|glow\.spread)$/.test(x)),false);
+  assert.equal(glyph.writable.some((x:string)=>x.endsWith(".rotation")),false);
+  const text=(await send({op:"inspect",id:"title",at:"6f"})).result;
+  assert.deepEqual(text.effective.position,[270,480]);
+  assert.deepEqual(text.effective.at,[1,15]);
+  assert.equal(text.effective.opacity,1);
+  assert.equal(text.effective.size,text.text.size);
+  const sampled=(await send({op:"measure",path:"title.glyph[5].fill",at:"6f"})).result;
+  assert.equal(sampled.value,"#207940");
+  const coverage=(await send({op:"measure",path:"title.glyph[5].coverage",at:"6f"})).result;
+  assert.equal(coverage.coverage.source,"title.glyph[5].coverage");
+  const at="6f";
+  const plan=(await send({op:"measure",what:"plan",at})).result.plan;
+  const finalInk=plan.exposures[0].layers[0].layers.at(-1).layers.at(-1).paint.top;
+  assert.deepEqual(finalInk,[...[32,121,64].map(x=>((x/255+.055)/1.055)**2.4),1]);
+});
+test("nested plate outlines project into the measured output, including inherited size",async t=>{
+  const send=fixture(t);await send(create);
+  await send({op:"apply",base:0,add:[
+    {id:"outer",type:"group",mode:"plate",size:[220,260],width:110,position:[310,280]},
+    {id:"inner",type:"group",mode:"plate",size:[120,90],width:80,parent:"outer",rotation:23},
+    {id:"mark",type:"shape",geometry:"rect",size:[60,60],parent:"inner",position:[32,44]}
+  ]});
+  const o=(await send({op:"measure",id:"mark",what:"outline",at:"6f"})).result;
+  const m=o.outlines[0].matrix;
+  assert.ok(Math.abs(m[12]/m[15]-o.box.center[0])<1e-7);
+  assert.ok(Math.abs(m[13]/m[15]-o.box.center[1])<1e-7);
+  assert.ok(o.box.width>20&&o.box.width<30);
+});

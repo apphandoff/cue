@@ -1,5 +1,5 @@
 import {Session,type Evaluation} from "./evaluation.js";
-import {cameraID,camera,pieces,fit,magnification,sourceMatrix,type Piece} from "./geometry.js";
+import {cameraID,camera,pieces,pigment,fit,magnification,sourceMatrix,type Piece} from "./geometry.js";
 import {address} from "./direct.js";
 import {linear,type Visual,type Style,type NodeOf} from "./graph.js";
 import {mesh} from "./ink/index.js";
@@ -92,7 +92,7 @@ export class Picture {
           mask?[]:filters(style,e.format.seed)));
         i=j;continue;
       }
-      const style=p.parts.reduce<Style>((style,x)=>({...style,...e.style(x)}),n);
+      const {weight,stroke,fill}=pigment(e,n,p.parts);
       const paint=(value:string,weight?:number)=>{
         const c=rgba(value);
         if(c[3]>0) {
@@ -100,9 +100,8 @@ export class Picture {
           if(draw)out.push(draw);
         }
       };
-      const weight=style.weight??(style.stroke?1:0);
-      if(weight)paint(style.stroke??"#000000",weight);
-      paint(style.fill??"#FFFFFF"); i++;
+      if(weight)paint(stroke!,weight);
+      paint(fill); i++;
     }
     return out;
   }

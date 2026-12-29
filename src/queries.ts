@@ -5,7 +5,8 @@ import {inputsFor,bindingEvidence} from "./inputs.js";
 import {dialogue,measuredAudio} from "./anchors.js";
 import {visible,evidence,fields,mediaNode,type Instant,type Node} from "./graph.js";
 import {animatable,type Session,type Evaluation} from "./evaluation.js";
-import {boundsAt,camera,cameraPoint,tracked,pieces,sourceMatrix} from "./geometry.js";
+import {boundsAt,camera,cameraID,cameraPoint,tracked,pieces,sourceMatrix,pigment,placement,plateToOutput,fit} from "./geometry.js";
+import {mul} from "./renderer/mat.js";
 import {observation,identity} from "./observations.js";
 import {Picture} from "./picture.js";
 import {select} from "./ink/index.js";
@@ -49,10 +50,72 @@ function sample(e:Evaluation,id:string) {
   const position=sample.uv?{output:tracked(e,id).xy,unlocked:tracked(e,id,false).xy}:{};
   return {clip,artifact:artifact.digest,provider:artifact.method,source:ref,...sample,...position};
 }
+function effective(e:Evaluation,a:Address) {
+  const n=e.node(a.owner),s=e.session;
+  if(n.type==="motion")return {...n,ease:n.ease??"smooth",keys:s.driver(n).keys};
+  const angles={rotation:0,yaw:0,tilt:0};
+  if(n.type==="camera")return {...angles,position:[0,0,0],shutter:0,focal:e.format.size[0],...n};
+  if(n.type==="matte"){
+    const {spec}=identity(s,n);
+    return {...n,provider:spec.provider,flow:spec.flow};
+  }
+  if(n.type==="track")return n;
+  const [at,until]=s.window(n.id);
+  if(n.type==="audio")return {gain:0,pan:0,rate:1,...n,at,until};
+  const defaults={...angles,scale:1,opacity:1,blur:0};
+  if(a.part&&n.type==="text"){
+    // A selected glyph inherits word and character paint. A word queried
+    // directly does not inherit the first glyph's own more-specific paint.
+    const parts=pieces(e,n,a.part)[0]?.parts??[a.part];
+    const style=e.style(a.part),index=parts.findIndex(x=>x.id===a.part!.id);
+    const pivot=select(s.layout(n.id),a.part.kind,a.part.index).box.center;
+    return {...defaults,position:[0,0],pivot,...style,...pigment(e,n,parts.slice(0,index+1))};
+  }
+  const {position,pivot}=placement(e,n),space=cameraID(e,n);
+  const common={...defaults,...n,position,pivot,at,until,
+    ...(space?{camera:space,z:n.z??0}:{}),
+    ...(n.grade?{grade:{exposure:0,contrast:1,saturation:1,...n.grade}}:{}),
+    ...(n.follow?{follow:{offset:n.position??[0,0],...n.follow}}:{})};
+  if(n.type==="text")return {...common,...pigment(e,n),font:n.font??s.p.font,size:s.layout(n.id).size,
+    tracking:n.tracking??0,leading:n.leading??1.15,align:n.align??"center"};
+  if(n.type==="shape")return {...common,...pigment(e,n)};
+  if(n.type==="group")return {...common,mode:n.mode??"canvas"};
+  const media={...common,fit:n.fit??"cover",size:fit(e,n).size};
+  if(n.type==="image")return media;
+  return {...media,rate:n.rate??1,audio:s.occurrence(n.id).audio,gain:n.gain??0,pan:n.pan??0,
+    ...(n.lock?{lock:{zoom:1,...n.lock}}:{})};
+}
 function valueAt(e:Evaluation,a:Address) {
-  const n=e.node(a.owner);
-  const v=a.part?{...n,...e.style(a.part)}:n;
+  const v=effective(e,a);
   return a.field?read(v,a.field):v;
+}
+function paths(s:Session,a:Address,base:string) {
+  const n=getNode(s.p,a.owner),part=a.part;
+  const fieldsHere=part?.style??n,space=visible(n)&&cameraID(s.at(s.p.format.range[0]),n);
+  const allowed=(field:string)=>{
+    if(!visible(n))return true;
+    if(!space&&["z","tilt","yaw"].includes(field))return false;
+    if(part)return true;
+    if(n.type==="video"){
+      if(!(n.audio??s.p.assets[n.asset]?.audio)&&["gain","pan","fade"].includes(field))return false;
+      if(n.lock&&["position","pivot","parent","camera","radius","follow"].includes(field))return false;
+    }
+    if(n.follow?.offset&&field==="position")return false;
+    if(n.follow&&n.position&&field==="follow.offset")return false;
+    if(n.type==="group"&&n.mode!=="plate"&&field==="width")return false;
+    if(n.type==="shape"){
+      const rect=["rect","rectangle"].includes(n.geometry);
+      if(!rect&&field==="radius"||(rect||n.geometry==="ellipse")&&field==="width")return false;
+    }
+    return true;
+  };
+  const writers=s.writers.get(part?"@"+part.id:n.id)??[];
+  const driven=new Set(writers.map(w=>address(s.p,w.target).field));
+  const owns=(field:string)=>[...driven].some(k=>k===field||k.startsWith(field+"."));
+  const writable=fields(n,!!part).filter(k=>allowed(k)&&!owns(k)).map(k=>base+"."+k);
+  const targets=animatable(n,!!part).filter(k=>allowed(k)&&!driven.has(k)&&
+    (!k.includes(".")||Object.hasOwn(fieldsHere,k.split(".")[0])));
+  return {writable,animatable:targets.map(k=>base+"."+k)};
 }
 function geometry(e:Evaluation,a:Address,what:string) {
   const n=e.visual(a.owner);
@@ -61,8 +124,10 @@ function geometry(e:Evaluation,a:Address,what:string) {
   if(what==="box")return {box};
   if(n.type==="group"&&n.mode!=="plate")fail("outline_unavailable","A group of surfaces has no single outline.",{node:n.id});
   const shapes=pieces(e,n,a.part);
-  if(what==="outline")return {box,outlines:shapes.map(({matrix,outline,glyph})=>({matrix,outline,glyph}))};
-  return {box,coverage:{source:pathOf({...a,field:"coverage"}),glyphs:shapes.map(p=>p.glyph),
+  const surface=plateToOutput(e,n);
+  if(what==="outline")return {box,outlines:shapes.map(({matrix,outline,glyph})=>({matrix:mul(surface,matrix),outline,glyph}))};
+  return {box,coverage:{source:a.part?.id==="query"?n.id+"."+a.part.kind+"["+a.part.index+"].coverage":pathOf({...a,field:"coverage"}),
+    toOutput:surface,glyphs:shapes.map(p=>p.glyph),
     layer:new Picture(e.session).object(e,n,true,a.part)}};
 }
 export function inspect(s:Session,r:Query) {
@@ -94,7 +159,7 @@ export function inspect(s:Session,r:Query) {
   const text=n.type==="text"?s.layout(n.id):undefined;
   const result={node:n,part,authored,at,range,active,effective,
     source:attempt(()=>source(s,n)),evidence:related(s,n.id),
-    writable:fields(n,!!part).map(k=>base+"."+k),animatable:animatable(n,!!part).map(k=>base+"."+k),
+    ...paths(s,a,base),
     drivers:drivers.map(d=>({channel:d,keys:attempt(()=>s.driver(d).keys)})),
     parts:part?undefined:s.parts.get(n.id),
     text:text&&(part?select(text,part.kind,part.index):{size:text.size,glyphs:text.glyphs.length,words:text.words.length,box:text.box}),

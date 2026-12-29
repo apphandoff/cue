@@ -91,28 +91,27 @@ export function outline(e:Evaluation,n:Exclude<Visual,NodeOf<"text">>):Outline {
     return shapeOutline(geometry,{size,width,radius});
   });
 }
-function local(e:Evaluation,n:Visual) {
-  const space=cameraID(e,n),size=parentSize(e,n),canvas=n.type==="group"&&(!n.mode||n.mode==="canvas");
-  const pivot:Pair=n.pivot??(canvas&&!space?[(n.size??size)[0]/2,(n.size??size)[1]/2]:[0,0]);
-  const position:Pair=n.position??(space||n.follow?[0,0]:[size[0]/2,size[1]/2]);
-  return chain(translate(...position,n.z??0),pose(n),shift(pivot,-1));
+/** Local placement, including the same track-to-plane solve used for the draw. */
+export function placement(e:Evaluation,n:Visual) {
+  return e.memo("placement/"+n.id,()=>{
+    const cam=cameraID(e,n),size=parentSize(e,n),canvas=n.type==="group"&&(!n.mode||n.mode==="canvas");
+    const pivot:Pair=n.pivot??(canvas&&!cam?[(n.size??size)[0]/2,(n.size??size)[1]/2]:[0,0]);
+    const p=parent(e,n);
+    const basis=p&&p.mode!=="plate"?world(e,p):ident();
+    let position:Pair=n.position??(cam?[0,0]:[size[0]/2,size[1]/2]);
+    if(n.follow) {
+      const {xy}=tracked(e,n.follow.track),offset=n.follow.offset??n.position??[0,0];
+      const toScreen=chain(cam?camera(e,cam).matrix:ident(),basis,translate(0,0,n.z??0));
+      try {position=project(projective(inv3(plane(toScreen))),xy[0]+offset[0],xy[1]+offset[1])}
+      catch {fail("follow_projection","Cannot project this track onto the authored plane.",{node:n.id})}
+    }
+    return {basis,pivot,position};
+  });
 }
 function world(e:Evaluation,n:Visual):M4 {
   return e.memo("world/"+n.id,()=>{
-    const p=parent(e,n);
-    const basis=p&&p.mode!=="plate"?world(e,p):ident();
-    let own=local(e,n);
-    if(n.follow) {
-      const {xy}=tracked(e,n.follow.track);
-      const offset=n.follow.offset??n.position??[0,0],cam=cameraID(e,n);
-      // Intersect the output ray with the author's chosen local Z plane.
-      const toScreen=chain(cam?camera(e,cam).matrix:ident(),basis,translate(0,0,n.z??0));
-      let q:Pair;
-      try {q=project(projective(inv3(plane(toScreen))),xy[0]+offset[0],xy[1]+offset[1])}
-      catch {fail("follow_projection","Cannot project this track onto the authored plane.",{node:n.id})}
-      own=local(e,{...n,position:q});
-    }
-    return mul(basis,own);
+    const {basis,pivot,position}=placement(e,n);
+    return chain(basis,translate(...position,n.z??0),pose(n),shift(pivot,-1));
   });
 }
 export function matrix(e:Evaluation,n:Visual,locked=true):M4 {
@@ -147,6 +146,13 @@ function lock(e:Evaluation,n:NodeOf<"video">):M4 {
         repair:"Increase lock.zoom or move the lock anchor closer to the tracked position."},3);
     return m;
   });
+}
+/** Resolve fill and stroke only. Opacities and filters stay on the individual
+ * stack layers so overlapping strokes and glyphs blend before group effects. */
+export function pigment(e:Evaluation,n:NodeOf<"text"|"shape">,parts:Part[]=[]){
+  const style=parts.reduce<Style>((style,x)=>({...style,...e.style(x)}),n);
+  const weight=style.weight??(style.stroke?1:0);
+  return {weight,stroke:style.stroke??(weight?"#000000":undefined),fill:style.fill??"#FFFFFF"};
 }
 export function pieces(e:Evaluation,n:Visual,selected?:Part):Piece[] {
   return e.memo("pieces/"+n.id+"/"+(selected?selected.kind+selected.index:""),()=>{
