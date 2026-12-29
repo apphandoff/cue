@@ -145,11 +145,49 @@ def refine_alpha(image,a,fg,bg,supported,wf,wb):
     return np.where(corrected<.004,0.,np.where(corrected>.996,1.,corrected))
 
 
+def local_plate(s,frame,x,y,matte):
+    """Test spatial support independently of the candidate foreground color.
+
+    A hair tip can be a long way from any clean foreground. To use the
+    background alone, require a patch of consistent measured clean pixels,
+    rather than extrapolating an isolated nearest color across texture.
+    """
+    gx,gy,near = nearest_guides(matte,x,y,False,max(24,68*min(s.size)/1080.))
+    offset = np.arange(-15,16,5)
+    dx,dy = np.meshgrid(offset,offset)
+    valid = np.zeros(len(x),bool)
+    color = np.zeros((len(x),3),np.float32)
+    for start in range(0,len(x),4096):
+        sl = slice(start,start+4096)
+        u = np.clip(gx[sl,1:2]+dx.ravel(),0,matte.shape[1]-1)
+        v = np.clip(gy[sl,1:2]+dy.ravel(),0,matte.shape[0]-1)
+        clean = matte[v,u]<=.005
+        samples = s.linear_at(frame,u,v)
+        # At a corner a larger patch may span two different surfaces. Use a
+        # smaller neighborhood only if it too has independent clean support.
+        for radius in (15,10):
+            region = clean & (np.maximum(np.abs(dx),np.abs(dy)).ravel()<=radius)
+            ordered = np.sort(np.where(region[:,:,None],samples,np.inf),axis=1)
+            guide = ordered[np.arange(len(u)),region.sum(axis=1)//2]
+            consistent = (np.linalg.norm(samples-guide[:,None,:],axis=2)<.055) & region
+            support = consistent.sum(axis=1)
+            use = ~valid[sl] & near[sl] & (support>=8) & (support>=.8*region.sum(axis=1))
+            color[sl][use] = (samples[use]*consistent[use,:,None]).sum(axis=1)/support[use,None]
+            valid[sl] |= use
+    return valid,color
+
+
 def packet(job, frame, i, matte, confidence):
     s = job.source
     h,w = matte.shape
+    if ((w,h)!=s.size or not np.isfinite(matte).all() or not np.isfinite(confidence).all()
+            or matte.min()<0. or matte.max()>1. or not (matte>.5).any()):
+        raise VisionFailure("matte_gap","No valid native subject matte at this presentation",i)
     rgba = np.zeros((h,w,4),np.float16)
     rgba[:,:,3] = matte.astype(np.float16)
+    # The sum of the two stored premultiplied colors must equal the original
+    # linear source exactly. Store one signed correction for both sides.
+    validity = np.full((h,w),255,np.uint8)
     y,x = np.nonzero((matte>0)&(matte<1))
     quality = np.uint8(np.clip(cv.resize(confidence,(w,h)),0.,1.)*255+.5)
     details = dict(edgePixels=len(x),uncertain=0,maxError=0.,maxStoredColorError=0.)
@@ -166,21 +204,46 @@ def packet(job, frame, i, matte, confidence):
         b0,bok,wb = gather(False)
         # Solve using the very alpha that will be stored in the packet.
         a = rgba[y,x,3:4].astype(np.float32)
-        if "vitmatte" not in job.models:
-            corrected = refine_alpha(image,a,f0,b0,fok&bok,wf,wb)
-            rgba[y,x,3:4] = corrected.astype(np.float16)
-            a = rgba[y,x,3:4].astype(np.float32)
+        corrected = refine_alpha(image,a,f0,b0,fok&bok,wf,wb)
+        rgba[y,x,3:4] = corrected.astype(np.float16)
+        a = rgba[y,x,3:4].astype(np.float32)
         b = 1.-a
         residual,f,g = separate(image,a,f0,b0,wf,wb)
         plausible = np.max(np.abs(image-a*f0-b*b0),axis=1)<.36
-        valid = fok & bok & plausible
+        valid = (bok | (a[:,0]<.08)) & (fok | (b[:,0]<.08)) & plausible
+        weak = np.flatnonzero(~valid)
+        if weak.size:
+            ok,bg = local_plate(s,frame,x[weak],y[weak],matte)
+            ids = weak[ok]
+            bg = bg[ok]
+            # With a known clean plate, B is measured and only F remains
+            # unknown. Enforce the smallest alpha consistent with F in [0,1].
+            observed = image[ids]
+            lower = np.maximum((bg-observed)/np.maximum(bg,.001),
+                               (observed-bg)/np.maximum(1.-bg,.001)).max(axis=1)
+            corrected = np.clip(np.maximum(a[ids,0],lower),0.,1.)
+            rgba[y[ids],x[ids],3] = corrected
+            a[ids,0] = rgba[y[ids],x[ids],3]
+            b[ids] = 1.-a[ids]
+            f[ids] = (observed-b[ids]*bg)/np.maximum(a[ids],1e-6)
+            valid[ids] = True
+            details["plateGuided"] = len(ids)
+        visible = (a[:,0]>0.) & (a[:,0]<1.)
+        # Project to the nearest physically possible pair. A noisy guide
+        # must never introduce negative premultiplied light at a cutout.
+        low,high = np.minimum(image,0.),np.maximum(image,1.)
+        fg = np.clip(a*f, np.maximum(a*low,image-b*high), np.minimum(a*high,image-b*low))
+        residual = fg-a*image
+        residual[~visible] = 0.
         rgba[y,x,:3] = residual
-        quality[y[~valid],x[~valid]] = np.minimum(quality[y[~valid],x[~valid]],32)
+        quality[y[visible & ~valid],x[visible & ~valid]] = np.minimum(quality[y[visible & ~valid],x[visible & ~valid]],32)
+        unsupported = visible & (~valid | (quality[y,x]<16))
+        validity[y[unsupported],x[unsupported]] = 0
         stored = rgba[y,x,:3].astype(np.float32)
         contribution = image*a+stored
         background = image*b-stored
         details.update(uncertain=int((~valid).sum()),maxError=np.max(np.abs(contribution+background-image)),
-                       maxStoredColorError=np.max(np.abs(contribution-a*f)),minResidual=stored.min(),
+                       maxStoredColorError=np.max(np.abs(contribution-fg)),minResidual=stored.min(),
                        maxResidual=stored.max(),coveragePercent=float(np.mean(matte)*100))
         if (~valid).any():
             low = [int(np.min(x[~valid])),int(np.min(y[~valid]))]
@@ -188,5 +251,17 @@ def packet(job, frame, i, matte, confidence):
             details["uncertainBounds"] = [low[0]/w,low[1]/h,high[0]/w,high[1]/h]
         if details["maxError"]>2e-6:
             raise VisionFailure("edge_reconstruction","Premultiplied edge colors failed to recombine",details)
-    planes = dict(matte=job.write_plane("matte",i,rgba),confidence=job.write_plane("confidence",i,quality,"u8"))
+    validity[rgba[:,:,3]==1.] = 128
+    quality_info = dict(encoding="linear-opposite-residual-v1",
+                        unsupported=int(np.count_nonzero(validity==0)),
+                        opaque=int(np.count_nonzero(validity==128)))
+    if quality_info["unsupported"]:
+        # Conservative native rectangles let the planner reject unsupported
+        # insertions before allocating a GPU or opening an output file.
+        count,_,stats,_ = cv.connectedComponentsWithStats(np.uint8(validity==0),8)
+        quality_info["gaps"] = stats[1:,:4].tolist()
+    details["separation"] = quality_info
+    details["confidence"] = float(quality.mean()/255.)
+    planes = dict(matte=job.write_plane("matte",i,rgba),confidence=job.write_plane("confidence",i,quality,"u8"),
+                  validity=job.write_plane("validity",i,validity,"u8"))
     return planes,details

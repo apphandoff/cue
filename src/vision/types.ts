@@ -29,6 +29,7 @@ export interface VisionRequest {
   mode?: 'plane' | 'deform' | 'relative' | 'metric'
   motion?: 'auto' | 'fixed' | 'world' | 'view'
   provider?: string
+  flow?: 'neuflow-v2' | 'dis'
   constraints?: {pts: number, uv: XY, z: number, sigma: number}[]
   /** Row-major calibrated intrinsics in oriented pixels. */
   K?: number[]
@@ -75,6 +76,10 @@ export interface VisionMesh {
 }
 export interface VisionSample extends Presentation {
   visible: boolean
+  confidence?: number
+  /** Source-linear premultiplied F = aI+R and B = (1-a)I-R.
+   *  Validity 255 = observed/reconstructed, 128 = opaque (hidden B unknown), 0 = gap. */
+  separation?: {encoding:'linear-opposite-residual-v1', unsupported:number, opaque:number, gaps?:[number,number,number,number][]}
   reason?: string
   uv?: XY
   rawUV?: XY
