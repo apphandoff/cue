@@ -64,6 +64,29 @@ interface Copy {
   dir: string;
 }
 
+/** Downmix only after trimming the decoded stream. The first FLAC sample
+ * corresponds to the absolute sample a, including the recording offset. */
+export async function encodeSpeechWindow(req: PrepareAudioRequest, copy: Copy, [a,b]: Window) {
+  const media = join(copy.dir, randomUUID() + ".flac");
+  if (![a, b].every(Number.isSafeInteger) || a < copy.base || a < req.start || b > req.end || b <= a) {
+    throw new SoundError("speech_window", "The speech window exceeds the authorized interval.");
+  }
+  await child("ffmpeg", [
+    "-nostdin", "-v", "error", "-f", "f32le", "-ar", String(HZ), "-ac", String(req.channels),
+    "-i", copy.pcm, "-af", "atrim=start_sample=" + (a - copy.base) + ":end_sample=" + (b - copy.base),
+    "-map_metadata", "-1", "-ar", "16000", "-ac", "1", "-c:a", "flac", "-sample_fmt", "s16", "-y", media,
+  ], req.signal);
+  const probe = await child("ffprobe", [
+    "-v", "error", "-show_entries", "stream=channels,sample_rate,duration_ts", "-of", "json", media,
+  ], req.signal);
+  const { streams: [format] } = JSON.parse(probe);
+  if (!format || format.channels !== 1 || format.sample_rate !== "16000" || !Number.isInteger(format.duration_ts) ||
+      Math.abs(format.duration_ts * 3 - (b - a)) > 2) {
+    throw new SoundError("audio_duration", "The speech export disagrees with its selected source interval.");
+  }
+  return media;
+}
+
 /** Submit once for this immutable source window. A committed receipt remains
  * readable offline. A crash after sending leaves an uncertain ticket that can
  * never initiate another upload. The synchronous provider has no cancel handle. */
@@ -87,21 +110,7 @@ async function submit(req: PrepareAudioRequest, copy: Copy, window: SpeechWindow
     throw new SoundError("provider_unavailable", "Groq speech credentials are unavailable.",
       undefined, "Configure GROQ_API_KEY in the backend environment.");
   }
-  const media = join(copy.dir, randomUUID() + ".flac");
-  const [a, b] = window.send;
-  await child("ffmpeg", [
-    "-nostdin", "-v", "error", "-f", "f32le", "-ar", String(HZ), "-ac", String(req.channels),
-    "-i", copy.pcm, "-af", "atrim=start_sample=" + (a - copy.base) + ":end_sample=" + (b - copy.base),
-    "-map_metadata", "-1", "-ar", "16000", "-ac", "1", "-c:a", "flac", "-sample_fmt", "s16", "-y", media,
-  ], req.signal);
-  const probe = await child("ffprobe", [
-    "-v", "error", "-show_entries", "stream=channels,sample_rate,duration_ts", "-of", "json", media,
-  ], req.signal);
-  const { streams: [format] } = JSON.parse(probe);
-  if (!format || format.channels !== 1 || format.sample_rate !== "16000" || !Number.isInteger(format.duration_ts) ||
-      Math.abs(format.duration_ts * 3 - (b - a)) > 2) {
-    throw new SoundError("audio_duration", "The speech export disagrees with its selected source interval.");
-  }
+  const media = await encodeSpeechWindow(req, copy, window.send);
   const body = new FormData();
   body.append("model", MODEL);
   body.append("response_format", "verbose_json");

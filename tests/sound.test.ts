@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mixAudio, validateAudio, prepareAudio, mergeAudioEvidence, HZ, type AudioSpan, type TimedToken } from "../src/sound/index.js";
 import { observedPauses } from "../src/sound/prepare.js";
-import { reconcileWindows, sourceWords, speechWindows } from "../src/sound/remote.js";
+import { encodeSpeechWindow, reconcileWindows, sourceWords, speechWindows } from "../src/sound/remote.js";
 import { survivingTokenIds } from "../src/sound/words.js";
-import { fileHash } from "../src/sound/io.js";
+import { AudioSession, fileHash } from "../src/sound/io.js";
 
 function ffmpeg(...args: string[]) {
   return execFileSync("ffmpeg", ["-nostdin", "-v", "error", ...args], { encoding: "utf8", windowsHide: true });
@@ -338,4 +338,19 @@ test("AAC priming, stream lag and range cuts never displace or duplicate an onse
   assert.deepEqual(exact.transients, full.transients);
   assert.deepEqual(before.transients, [], "An isolated codec precursor must not be accepted as the attack");
   assert.deepEqual(after.transients, [], "An isolated decay must not be accepted as the attack");
+
+  // The exact copy submitted for transcription must carry the same offset.
+  const session = await AudioSession.open(dir);
+  try {
+    const decoded = await session.decode(request);
+    const start = actual - 3000, end = actual + 4500;
+    const speech = { ...request, start, end, kind: "speech" as const };
+    const copy = { pcm: decoded.path, base: decoded.origin, dir: session.dir };
+    const mono = await encodeSpeechWindow(speech, copy, [start,end]);
+    const count = measure(mono, "asetnsamples=n=2500:p=0", "Overall.Number_of_samples");
+    assert.deepEqual(count, [{ sample: 0, level: 2500 }]);
+    assert.equal(start + peakSample(mono, 1000) * 3, actual);
+    await assert.rejects(encodeSpeechWindow(speech, copy, [start - 1,end]), { code: "speech_window" });
+    await assert.rejects(encodeSpeechWindow(speech, copy, [start,end + 1]), { code: "speech_window" });
+  } finally { await session.close(); }
 }));
