@@ -17,47 +17,82 @@ export async function playback(file:string){
       const v=document.createElement("video");
       document.body.replaceChildren(v);
       v.muted=true;v.playbackRate=1;v.preload="auto";
-      await new Promise<void>((resolve,reject)=>{
-        v.onloadeddata=()=>resolve();v.onerror=()=>reject(Error(v.error?.message));v.src=url;
+      // The paused poster frame is already a presentation. Subscribe before assigning src.
+      const first=await new Promise<VideoFrameCallbackMetadata>((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(Error("Playback preroll timed out")),15000);
+        v.onerror=()=>reject(Error(v.error?.message??"Playback failed"));
+        v.requestVideoFrameCallback((_,m)=>{clearTimeout(timer);resolve(m)});
+        v.src=url;
       });
+      if(!Number.isFinite(v.duration)||v.duration<=0)throw Error("Invalid playback duration");
       const w=v.videoWidth>=v.videoHeight?320:180,h=Math.round(w*v.videoHeight/v.videoWidth);
       v.width=w;v.height=h;
-      const canvas=new OffscreenCanvas(w,h),g=canvas.getContext("2d",{willReadFrequently:true})!;
+      const canvas=new OffscreenCanvas(w,h),g=canvas.getContext("2d")!;
+      const read=new OffscreenCanvas(w,h).getContext("2d",{willReadFrequently:true})!;
+      const frames:{time:number;presented:number;delta:number;mean:number}[]=[];
+      const images:ImageBitmap[]=[];
+      let callback=0;
+      function frame(_:number,m:VideoFrameCallbackMetadata){
+        g.drawImage(v,0,0,w,h);
+        images.push(canvas.transferToImageBitmap());
+        frames.push({time:m.mediaTime,presented:m.presentedFrames,mean:0,delta:0});
+        callback=v.requestVideoFrameCallback(frame);
+      }
+      frame(0,first);
+      // Finish initializing the graphics pipeline before starting the media clock.
+      read.drawImage(images[0],0,0);
+      read.getImageData(0,0,w,h);
+      await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+      let waits=0,pauses=0;
+      v.onwaiting=()=>waits++;
+      v.onpause=()=>{if(!v.ended)pauses++};
+      const end=new Promise<void>((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(Error("Playback timed out")),v.duration*1000+5000);
+        v.onended=()=>{clearTimeout(timer);resolve()};
+        v.onerror=()=>reject(Error(v.error?.message??"Playback failed"));
+      });
+      const start=performance.now();
+      await Promise.all([v.play(),end]);
+      const elapsed=(performance.now()-start)/1000,q=v.getVideoPlaybackQuality();
+      // A partial last frame can be presented just before ended, with its callback
+      // still pending on the next display refresh. Do not charge this to playback.
+      if(frames.length<q.totalVideoFrames)await new Promise(resolve=>setTimeout(resolve,100));
+      v.cancelVideoFrameCallback(callback);
+
+      // Read the captured presentations only after playback. A synchronous pixel
+      // read inside the callback can block the compositor for longer than one frame.
       const strip=document.createElement("canvas");
       strip.width=4*w;strip.height=2*h;
       const view=strip.getContext("2d")!,times:number[]=[];
-      const frames:{time:number;presented:number;delta:number;mean:number}[]=[];
       let prev:Uint8ClampedArray|undefined;
-      function frame(_:number,m:VideoFrameCallbackMetadata){
-        g.drawImage(v,0,0,w,h);
-        const rgb=g.getImageData(0,0,w,h).data;
-        if(times.length<8&&m.mediaTime>=v.duration*(times.length+.4)/8){
-          view.drawImage(canvas,times.length%4*w,Math.floor(times.length/4)*h);
-          times.push(m.mediaTime);
+      for(const [i,m] of frames.entries()){
+        read.drawImage(images[i],0,0);
+        images[i].close();
+        const rgb=read.getImageData(0,0,w,h).data;
+        if(times.length<8&&m.time>=v.duration*(times.length+.4)/8){
+          view.drawImage(read.canvas,times.length%4*w,Math.floor(times.length/4)*h);
+          times.push(m.time);
         }
         let delta=0,mean=0;
         for(let k=1;k<rgb.length;k+=4){mean+=rgb[k];if(prev)delta+=Math.abs(rgb[k]-prev[k])}
-        frames.push({time:m.mediaTime,presented:m.presentedFrames,mean:mean*4/rgb.length,delta:delta*4/rgb.length});
+        m.mean=mean*4/rgb.length;m.delta=delta*4/rgb.length;
         prev=rgb;
-        if(!v.ended)v.requestVideoFrameCallback(frame);
       }
-      v.requestVideoFrameCallback(frame);
-      const end=new Promise<void>((resolve,reject)=>{
-        v.onended=()=>resolve();
-        v.onerror=()=>reject(Error(v.error?.message??"Playback failed"));
-        setTimeout(()=>reject(Error("Playback timed out")),Math.max(15000,3000*v.duration+5000));
-      });
-      const start=performance.now();await v.play();await end;
-      const q=v.getVideoPlaybackQuality();
-      return {duration:v.duration,elapsed:(performance.now()-start)/1000,total:q.totalVideoFrames,dropped:q.droppedVideoFrames,frames,
-        times,strip:strip.toDataURL("image/png").split(",")[1]};
-    },pathToFileURL(path.resolve(file)).href);
+      return {duration:v.duration,elapsed,total:q.totalVideoFrames,dropped:q.droppedVideoFrames,waits,pauses,
+        muted:v.muted,rate:v.playbackRate,frames,times,strip:strip.toDataURL("image/png").split(",")[1]};
+    },pathToFileURL(path.resolve(file)).href).catch(error=>{
+      writeJSON(file+".playback.json",{ok:false,error:String(error)});
+      throw error;
+    });
     fs.writeFileSync(file+".playback.png",Buffer.from(strip,"base64"));
-    writeJSON(file+".playback.json",result);
     const {frames,...stats}=result;
-    console.log({...stats,callbacks:frames.length,largestChanges:frames.sort((a,b)=>b.delta-a.delta).slice(0,3)});
+    const {duration,elapsed,total,dropped,waits,pauses,muted,rate}=stats;
+    // Allow for browser startup and the ended event (about 40-55 ms locally).
+    const ok=muted&&rate===1&&!waits&&!pauses&&!dropped&&Math.abs(elapsed-duration)<=0.1&&
+      total>0&&frames.length===total&&frames.every((f,i)=>f.presented===i+1&&(!i||frames[i-1].time<f.time));
+    writeJSON(file+".playback.json",{...result,ok});
+    console.log({...stats,ok,callbacks:frames.length,largestChanges:frames.sort((a,b)=>b.delta-a.delta).slice(0,3)});
+    if(!ok)throw Error("Incomplete or non-real-time playback. See "+file+".playback.json");
   }finally{await b.close()}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)await playback(process.argv[2]);
-
-
