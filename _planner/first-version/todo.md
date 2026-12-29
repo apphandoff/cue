@@ -16,7 +16,7 @@ The contract is spec.md. All run paths below are relative to _test/runs.
 - Inter-frame prediction changed unrelated pictures after an edit. The cache now keys independently decodable pictures by their evaluated plans. Every export checks decoded timestamps and sound before publication.
 - A rectangle around an entire text run rejected empty space and missed some nested shadows. Test actual triangulated ink with accumulated filter support. Manual bilinear interpolation also perturbed unrelated pixels. Preserve the original sample where the composition is the identity and keep exact native texel centers.
 
-## Stage A in progress
+## Stage A complete for independent review
 
 - Keep completion-kitchen-6 as a failed visual diagnostic. Its 24 frames put the plate above the screen and canceled the attachment against its own face lock. A frame count and a nonempty revision diff missed both problems.
 - stage-a-kitchen-source and stage-a-park-source record Groq over [0,198f) of each full take. Use the moving kitchen face and the right hand in stage-a-gesture/requests/06-4k.reply.json. The park face hardly moves. Later finger observations have real flow gaps.
@@ -24,6 +24,13 @@ The contract is spec.md. All run paths below are relative to _test/runs.
 - stage-a-player-study traces the dropped playback frames to synchronous pixel reads. The verifier stores captured presentations first. stage-a-sound-study checks FFmpeg residuals, hashes and clocks on existing pairs.
 - The native color guide treated its whole context window as a possible edge. On park display 32 this put foliage in the matte and opened the shirt. stage-a-scout/refine-stage-a-park-source-32/compare.png compares the same prediction. Refine mixed samples only and give each tile both filter halos. stage-a-park-preview/comparison.json still rejects the stripe at 0.1 s with 191 unsupported pixels in the frame and HEAD unchanged. stage-a-park-native prepared 48 prompted displays with the corrected kernel.
 
-## Next
+## Stage A evidence
 
-- Check the prompted matte against actual native subject boundaries. Prove each plate, attachment and crossing on the delivered films, then compare both pins after uncached reopening. Rerun desk and review all six muted movies.
+- `stage-a-desk-proof` contains 317-frame original and revised films. The revision changes title copy, timing, color and placement in frames [54,92), with 38 changed and 279 preserved. The decoded audio is 507200 stereo samples and the fresh-process reopens match the sound hash and timestamps.
+- `stage-a-kitchen-cut` contains 198-frame original and revised films. The revision changes [78,148), with 70 changed and 128 preserved. The roof follows the face and the tape crosses behind the cardigan. `stage-a-kitchen-cut/visual` contains the plate, follow and crossing studies.
+- `stage-a-park-final` contains the materially different outdoor 198-frame pair. The revision changes [31,82), with 51 changed and 147 preserved. The right-hand rays travel, the authored slate moves in depth and the lime ring crosses behind the legs. `stage-a-park-final/effects` contains the movement and crossing studies.
+- All six films were played muted at 1x in software Chromium and recorded all callbacks without drops, waits or pauses. FFprobe presentation PTS matched playback media times within 0.34 microseconds. The software display occasionally produced a 66.7 ms interval on park and one desk run while the encoded PTS remained exact.
+- `stage-a-desk-split/comparison.json` measures the real foreground/background equation on desk frame 42. The reconstructed mixed-edge error is 0.00099 mean linear versus 0.05973 for alpha-only. Filling or blurring an unsupported patch returns `background_unsupported` before delivery. Crop exposure returns `crop_unsupported`. The park 0.1 s stripe refusal remains under `stage-a-park-preview`.
+- The corrected crop shader preserves fully opaque subject pixels under fractional camera sampling. This fixed 15 spurious desk crossing pixels without weakening the unsupported-edge checks. Build and 90-kernel suite pass after the change.
+
+Stage A stops here for independent review. Stage B caller handoff is intentionally not started.

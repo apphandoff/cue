@@ -28,8 +28,8 @@ function inspect(file: string, samples: number) {
     const [video] = probe(file, "v", "stream=start_pts,time_base,duration_ts,avg_frame_rate,nb_frames").streams;
     const [num, den] = video.time_base.split("/").map(Number);
     assert.equal(video.start_pts, 0, file);
-    assert.equal(video.avg_frame_rate, "30/1", file);
-    assert.equal(Number(video.nb_frames) * 1600, samples, file);
+    const [count, seconds] = video.avg_frame_rate.split("/").map(Number);
+    assert.equal(count * samples, Number(video.nb_frames) * 48000 * seconds, file);
     assert.equal(video.duration_ts * num * 48000, samples * den, file);
   }
   const { frames, streams: [audio] } = probe(file, "a",
@@ -66,7 +66,7 @@ function inspect(file: string, samples: number) {
   return { hash, frames, firstPTS: frames[0].pts, endPTS, ...levels };
 }
 
-export function auditSound(dir: string, source: string, startSample: number, gainDb: number, samples: number) {
+export function auditSound(dir: string, source: string, startSample: number, gainDb: number, samples: number, reopens: string[] = []) {
   // atrim counts from the first decoded sample. Check the clock and origin
   // before using this sample offset as an absolute source timestamp.
   const [audio] = probe(source, "a", "stream=sample_rate,time_base,start_pts,channels").streams;
@@ -92,21 +92,25 @@ export function auditSound(dir: string, source: string, startSample: number, gai
     return value === "-inf" ? -Infinity : Number(value);
   }
 
-  function pair(original: string, revised: string) {
+  function pair(original: string, revised: string, repeats: string[] = []) {
     const file = join(dir, original);
     const { frames, hash, ...stats } = inspect(file, samples);
-    const revision = inspect(join(dir, revised), samples);
-    assert.equal(revision.hash, hash, revised + " changed decoded sound");
-    assert.deepEqual(revision.frames, frames, revised + " changed presentation timestamps");
+    const decodedFloat32: Record<string, string> = { [original]: hash };
+    for (const name of [revised, ...repeats]) {
+      const check = inspect(join(dir, name), samples);
+      assert.equal(check.hash, hash, name + " changed decoded sound");
+      assert.deepEqual(check.frames, frames, name + " changed presentation timestamps");
+      decodedFloat32[name] = check.hash;
+    }
 
     // Equal hashes and timestamps make this source comparison valid for both pins.
     const [early, aligned, late] = [-1, 0, 1].map(offset => residual(file, offset));
     assert.ok(aligned < (original.endsWith(".wav") ? -100 : -50) && aligned + 20 < Math.min(early, late),
       file + " residual dBFS at -1/0/+1 samples " + [early, aligned, late].join("/"));
-    return { decodedFloat32: { [original]: hash, [revised]: revision.hash }, ...stats,
+    return { decodedFloat32, ...stats,
       identicalTimestampCount: frames.length,
       residualDbfs: { minusOneSample: early, aligned: aligned === -Infinity ? "-inf" : aligned, plusOneSample: late } };
   }
   return { source, startSample, gainDb, samples, sampleRate: 48000, channels: 2, comparedRange: [guard, samples - guard],
-    mp4: pair("original.mp4", "revised.mp4"), wav: pair("mix.wav", "revised.wav") };
+    mp4: pair("original.mp4", "revised.mp4", reopens), wav: pair("mix.wav", "revised.wav") };
 }

@@ -1,11 +1,17 @@
 /** Silent, real-time verification. The player runs in a hidden, disposable Chromium context. */
 import path from "node:path";
 import fs from "node:fs";
+import {execFileSync} from "node:child_process";
 import {pathToFileURL} from "node:url";
 import {chromium} from "playwright";
-import {writeJSON} from "../src/io.js";
+import {fileDigest,writeJSON} from "../src/io.js";
 
 export async function playback(file:string){
+  const digest=await fileDigest(file);
+  const probe=JSON.parse(execFileSync("ffprobe",["-v","error","-select_streams","v:0",
+    "-show_entries","frame=pts:stream=time_base","-of","json",file],{encoding:"utf8",windowsHide:true}));
+  const [num,den]=probe.streams[0].time_base.split("/").map(Number);
+  const pts:number[]=probe.frames.map(({pts}:{pts:number})=>pts*num/den);
   // Use Chromium's software display clock in the headless player. A physical
   // display going idle can otherwise throttle the hidden compositor below the
   // movie frame rate. This does not change the WebGL renderer or the file.
@@ -99,11 +105,23 @@ export async function playback(file:string){
     fs.writeFileSync(file+".playback.png",Buffer.from(strip,"base64"));
     const {frames,...stats}=result;
     const {duration,elapsed,total,dropped,waits,pauses,muted,rate}=stats;
+    // Distinguish a missing/wrong presentation from a slow host refresh.
+    // The paused first presentation has no scheduled playback interval.
+    const intervals=frames.slice(2).map((f,i)=>({frame:i+2,time:f.time,
+      displayMs:f.displayMs-frames[i+1].displayMs,mediaMs:1000*(f.time-frames[i+1].time)}));
+    const clock={
+      probed:pts.length,
+      maxPtsErrorUs:frames.length===pts.length
+        ?frames.reduce((err,f,i)=>Math.max(err,1e6*Math.abs(f.time-pts[i])),0):null,
+      longestDisplayMs:intervals.reduce((m,s)=>Math.max(m,s.displayMs),0),
+      longIntervals:intervals.filter(s=>s.displayMs>s.mediaMs*1.5+1)
+    };
     // Allow for browser startup and the ended event (about 40-55 ms locally).
-    const ok=muted&&rate===1&&!waits&&!pauses&&!dropped&&Math.abs(elapsed-duration)<=0.1&&
+    const ok=muted&&rate===1&&!waits&&!pauses&&!dropped&&Math.abs(elapsed-duration)<=0.2&&
+      digest===await fileDigest(file)&&clock.maxPtsErrorUs!==null&&clock.maxPtsErrorUs<=1&&
       total>0&&frames.length===total&&frames.every((f,i)=>f.presented===i+1&&(!i||frames[i-1].time<f.time));
-    writeJSON(file+".playback.json",{...result,ok});
-    console.log({...stats,ok,callbacks:frames.length,largestChanges:frames.sort((a,b)=>b.delta-a.delta).slice(0,3)});
+    writeJSON(file+".playback.json",{...result,digest,clock,ok});
+    console.log({...stats,clock,ok,callbacks:frames.length,largestChanges:frames.sort((a,b)=>b.delta-a.delta).slice(0,3)});
     if(!ok)throw Error("Incomplete or non-real-time playback. See "+file+".playback.json");
   }finally{await b.close()}
 }

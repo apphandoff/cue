@@ -1,0 +1,32 @@
+{
+  "set":[{"path":"title.glyph[0].fill","value":"#E0FF3E"}],
+  "add":[
+    {"id":"title","type":"text","text":"REALTOR","width":590,"tracking":-0.009,"fill":"#FFFFEF","stroke":"#101F22","weight":4,"position":[360,213],"at":"word:realtor.start","until":"word:video.end+4f","shadow":{"offset":[2,7],"blur":5,"color":"#101C1BCC"}},
+    {"id":"arrive","target":"title.scale","keys":[{"at":"title.start","value":0.64},{"at":"title.start+6f","value":1.045},{"at":"title.start+10f","value":1},{"at":"title.end-6f","value":1},{"at":"title.end","value":1.09}]},
+    {"id":"clear","target":"title.opacity","keys":[{"at":"title.start","value":0.15},{"at":"title.start+3f","value":1},{"at":"title.end-5f","value":1},{"at":"title.end","value":0}]},
+    {"id":"accent","target":"title.glyph[0].rotation","keys":[{"at":"title.start","value":-26},{"at":"title.start+7f","value":4},{"at":"title.start+11f","value":-3}]},
+    {"id":"strip","type":"group","size":[331,58],"position":[360,362],"at":"word:practice.start-3f","until":"word:video.end+2f"},
+    {"id":"tab","parent":"strip","type":"shape","geometry":"M18 0 L331 0 L313 58 L0 58 Z","fill":"#E0FF3E"},
+    {"id":"practice","parent":"strip","type":"text","text":"PRACTICE","font":"body","tracking":0.18,"width":232,"fill":"#0D1A20"},
+    {"id":"expand","target":"strip.scale","keys":[{"at":"strip.start","value":[0.87,0.03]},{"at":"strip.start+5f","value":[1,1]},{"at":"strip.end-5f","value":[1,1]},{"at":"strip.end","value":[0.9,0.02]}]},
+    {"id":"ring","type":"shape","geometry":"M0 100 C0 44.77 126.26 0 282 0 C437.74 0 564 44.77 564 100 C564 155.23 437.74 200 282 200 C126.26 200 0 155.23 0 100 Z M19 94 C19 139.84 136.75 177 282 177 C427.25 177 545 139.84 545 94 C545 48.16 427.25 11 282 11 C136.75 11 19 48.16 19 94 Z","position":[360,890],"fill":"#E0FF3E","behind":"speaker","at":"word:realtor.start","until":"76f"},
+    {"id":"pulse","target":"ring.scale","keys":[{"at":"ring.start","value":[0.82,1]},{"at":"ring.start+9f","value":[1.06,1]},{"at":"ring.start+15f","value":[1,1]},{"at":"ring.end-6f","value":[1,1]},{"at":"ring.end","value":[1.13,1]}]},
+    {"id":"flash","target":"ring.opacity","keys":[{"at":"ring.start","value":0},{"at":"ring.start+5f","value":1},{"at":"ring.end-6f","value":1},{"at":"ring.end","value":0}]},
+    {"id":"rays","type":"shape","geometry":"M0 23 L34 35 L31 42 L0 35 Z M17 1 L43 22 L38 28 L9 10 Z M40 0 L54 16 L49 21 L30 4 Z","fill":"#E0FF3E","stroke":"#102422","weight":1.5,"follow":{"track":"hand","offset":[-44,-23]},"at":"word:4k.start-6f","until":"word:30.start+1f"},
+    {"id":"pop","target":"rays.scale","keys":[{"at":"rays.start","value":0.03},{"at":"word:4k.start","value":1.08},{"at":"rays.start+11f","value":0.95},{"at":"rays.end-5f","value":1},{"at":"rays.end","value":0.02}]},
+    {"id":"eye","type":"camera","focal":950},
+    {"id":"slate","type":"group","mode":"plate","camera":"eye","size":[620,210],"width":578,"position":[0,-403],"z":950,"at":"word:recorded.start-2f","until":"word:second.end+12f","shadow":{"offset":[5,11],"blur":10,"color":"#071714A0"}},
+    {"id":"camera_move","target":"eye.position","keys":[{"at":"slate.start","value":[-44,15,-110]},{"at":"word:4k.start","value":[10,-8,18]},{"at":"word:30.start","value":[0,0,0]},{"at":"slate.end-10f","value":[-5,-18,42]},{"at":"slate.end","value":[8,10,-37]}]},
+    {"id":"pitch","target":"slate.tilt","keys":[{"at":"slate.start","value":-58},{"at":"word:4k.start+2f","value":7},{"at":"word:30.start","value":0},{"at":"slate.end-10f","value":-4},{"at":"slate.end","value":52}]},
+    {"id":"pan","target":"slate.yaw","keys":[{"at":"slate.start","value":52},{"at":"slate.start+9f","value":25},{"at":"word:4k.start+6f","value":-6},{"at":"slate.end-11f","value":5},{"at":"slate.end","value":-39}]},
+    {"id":"slide","target":"slate.position","keys":[{"at":"slate.start","value":[-940,-392]},{"at":"word:4k.start","value":[14,-405]},{"at":"word:4k.start+7f","value":[0,-393]},{"at":"slate.end-10f","value":[0,-393]},{"at":"slate.end","value":[965,-486]}]},
+    {"id":"cant","target":"slate.rotation","keys":[{"at":"slate.start","value":-15},{"at":"word:4k.start","value":-4},{"at":"word:30.start","value":-2},{"at":"slate.end-10f","value":2},{"at":"slate.end","value":-5}]},
+    {"id":"housing","type":"shape","parent":"slate","geometry":"rect","size":[620,210],"radius":18,"fill":"#101E22"},
+    {"id":"window","type":"shape","parent":"slate","geometry":"M18 0 L254 0 L198 210 L18 210 Q0 210 0 192 L0 18 Q0 0 18 0 Z","position":[127,105],"fill":"#E0FF3E"},
+    {"id":"resolution","type":"text","parent":"slate","text":"4K","position":[112,105],"width":147,"tracking":-0.02,"fill":"#102026"},
+    {"id":"record","type":"shape","parent":"slate","geometry":"ellipse","size":[16,16],"position":[302,43],"fill":"#FF6444"},
+    {"id":"caption","type":"text","parent":"slate","text":"ON LOCATION","font":"mono","tracking":0.11,"width":205,"position":[441,43],"fill":"#FFFDEE"},
+    {"id":"speed","type":"text","parent":"slate","text":"30 FPS","position":[411,126],"width":241,"tracking":0.008,"fill":"#FFFFEF","at":"word:30.start-5f"},
+    {"id":"speed_in","target":"speed.scale","keys":[{"at":"speed.start","value":0.02},{"at":"word:30.start+1f","value":1.08},{"at":"word:30.start+5f","value":1}]}
+  ]
+}

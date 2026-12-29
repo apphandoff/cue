@@ -18,6 +18,18 @@ The first command launches a fresh CLI process for every operation. It can reuse
 
 The film directory contains `original.mp4`, `revised.mp4`, `mix.wav`, `revised.wav`, stills, the full inputs and replies in `requests`, and the editable project in `edit`. The comparison runs muted playback in Chromium at normal speed and uses FFmpeg to decode every presentation, check hashes and measure sync against the original recording. It writes `change.png`, `comparison.json` and playback reports.
 
+### Three-clip Stage A proof
+
+The completion-gate runner exercises the same public JSON calls on desk, kitchen and park. Use a fresh run name and reuse only verified local provider receipts. Groq is opt-in on a cache miss.
+
+```powershell
+node --import tsx tests/completion-gate.ts kitchen my-kitchen --reuse stage-a-kitchen-native
+node --import tsx tests/gate-compare.ts my-kitchen
+node --import tsx tests/gate-visual.ts my-kitchen
+```
+
+The reviewed proof is under `_test/runs/stage-a-desk-proof`, `_test/runs/stage-a-kitchen-cut` and `_test/runs/stage-a-park-final`. `comparison.json`, `notes.md` and `requests` are the inspection surface. `--allow-groq` is required only when a verified receipt is unavailable. Do not place `GROQ_API_KEY` in a project or request.
+
 To export saved pins again, run `node --import tsx tests/desk.ts my-film rerender` followed by the comparison command. No new speech or vision request is needed.
 
 ## Install in a new checkout
