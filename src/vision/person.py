@@ -357,7 +357,15 @@ def prepare(job):
                 sigma = max(.65,sigma)+min(5.,innovation*.15)
                 sigma *= min(s.size)/min(size)
                 support["detectedUV"] = center/size
-                job.result[i] = dict(visible=True,rawUV=corrected/size,axes=axes,scale=scale/size[0],
+                precision = 1./(1.+sigma/(.08*scale*min(s.size)/min(size)))
+                confidence = np.min(observation.visibility[ids])*precision
+                if confidence<.35:
+                    if i==job.ref:
+                        raise VisionFailure("track_gap","The selected landmark lacks reference support",support)
+                    job.result[i] = dict(visible=False,reason="landmark_uncertain",support=support)
+                    last = None
+                    continue
+                job.result[i] = dict(visible=True,confidence=confidence,rawUV=corrected/size,axes=axes,scale=scale/size[0],
                                      support=support,_sigma=sigma)
                 last = (corrected,gray,rigid,scale)
                 if i==job.ref:

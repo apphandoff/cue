@@ -103,7 +103,8 @@ def observe_point(x,y,hold,pixel,seed,size,support):
     uv = project(h,seed)/size
     if np.any(uv<0) or np.any(uv>1):
         return None
-    return dict(visible=True,rawUV=uv,scale=norm(h[:2,0]),axes=orientation(h[:2,0]),
+    return dict(visible=True,confidence=float(inlier.mean())/(1.+support["medianError"]),
+                rawUV=uv,scale=norm(h[:2,0]),axes=orientation(h[:2,0]),
                 _sigma=max(.12, support["medianError"])/pixel, support=support)
 
 
@@ -155,7 +156,8 @@ def observe_plane(x,y,hold,pixel,origin,size,support):
             np.float32(project(origin,UNIT)),oriented=True)<=0):
         return None
     matrix = np.diag([1./size[0],1./size[1],1.])@t
-    return dict(visible=True, H=(matrix/matrix[2,2]).ravel(),covariance=cov.ravel(),support=support)
+    return dict(visible=True,confidence=float(inlier.mean())/(1.+support["heldOutError"]),
+                H=(matrix/matrix[2,2]).ravel(),covariance=cov.ravel(),support=support)
 
 
 def prepare(job):
