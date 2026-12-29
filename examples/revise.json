@@ -1,0 +1,6 @@
+{"op":"apply","base":6,"set":[
+  {"path":"title.text","value":"THE GLOBAL MODEL RACE"},
+  {"path":"title.at","value":{"word":"head","nth":1,"offset":"-3f"}},
+  {"path":"title.fill","value":"#0B544E"},
+  {"path":"title.position","value":[-12,-622]}
+]}

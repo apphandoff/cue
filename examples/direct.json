@@ -1,0 +1,9 @@
+{"op":"apply","base":5,"set":[
+  {"path":"talk.until","value":"93f"},{"path":"talk.lock","value":{"track":"face","anchor":[570,798],"zoom":1.2}},
+  {"path":"title.glyph[6].fill","value":"#DA391C"}],"add":[
+  {"id":"eye","type":"camera","focal":1080},
+  {"id":"title","type":"text","text":"MODEL RACE","width":904,"fill":"#171A26","camera":"eye","position":[0,-658],"z":1080,"at":{"word":"head","nth":1,"offset":"-6f"},"until":"talk.end"},
+  {"id":"turn","target":"title.yaw","keys":[{"at":"title.start","value":25},{"at":"title.start+9f","value":-5},{"at":"title.start+16f","value":0}]},
+  {"id":"stripe","type":"shape","geometry":"rect","size":[1100,65],"fill":"#FFC035","position":[540,610],"behind":"speaker","at":{"word":"head","nth":1},"until":"word:world.start"},
+  {"id":"spark","type":"shape","geometry":"M0 -52 Q5 -5 45 0 Q5 5 0 52 Q-5 5 -45 0 Q-5 -5 0 -52 Z","fill":"#FFC035","follow":{"track":"finger","offset":[-68,-102]},"at":"24f","until":"49f"}
+]}

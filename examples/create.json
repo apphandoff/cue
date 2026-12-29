@@ -1,0 +1,3 @@
+{"op":"create","format":{"size":[1080,1920],"fps":[30,1],"range":["0s","12s"]},
+ "assets":{"desk":{"path":"_test/sample video to edit (3).mp4"}},
+ "font":"display","fonts":{"display":{"fontPackage":"@fontsource/anton","weight":400}}}
