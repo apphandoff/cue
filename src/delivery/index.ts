@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { checkAbort, fail } from "../errors.js";
 import { set709, tag709 } from "../media/integrity.js";
@@ -27,7 +27,7 @@ async function* frameBytes(request: ChunkRequest) {
 
 /** Independent closed-GOP chunks. Input has the BT.709 transfer already applied.
  * This stage only converts the matrix, range and chroma sampling. */
-export async function encodeChunk(req: ChunkRequest) {
+function encodeCommand(req: ChunkRequest, independent: boolean) {
   const { rate, width, height } = dimensions(req);
   const graph = [
     "scale=in_range=full:out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_inp:sws_dither=ed",
@@ -37,11 +37,27 @@ export async function encodeChunk(req: ChunkRequest) {
     "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-y", "-f", "rawvideo", "-pixel_format", "rgba",
     "-video_size", width + "x" + height, "-framerate", rate.join("/"), "-i", "pipe:0",
     "-map", "0:v:0", "-an", "-vf", graph, "-fps_mode", "passthrough",
-    "-c:v", "libx264", "-preset", "veryfast", "-crf", "15", "-bf", "0",
+    "-c:v", "libx264", "-preset", "veryfast", "-bf", "0",
+    ...(independent ? ["-g", "1", "-qp", "16"] : ["-crf", "15"]),
     "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:open-gop=0:scenecut=0",
-    ...tag709, "-video_track_timescale", String(rate[0]), "-movie_timescale", String(rate[0]),
-    "-use_editlist", "1", "-movflags", "+write_colr", "-f", "mp4",
+    ...tag709,
+    ...(independent ? ["-f", "image2", "-start_number", "0"] : [
+      "-video_track_timescale", String(rate[0]), "-movie_timescale", String(rate[0]),
+      "-use_editlist", "1", "-movflags", "+write_colr", "-f", "mp4"]),
   ];
+  return { command, rate };
+}
+
+/** Fixed quantization prevents surrounding frames or a different batch start
+ * from changing a picture's decoded pixels. The image2 muxer writes the IDR
+ * packets in order with no private Annex B parser or per-frame process. */
+export async function encodePictures(req: ChunkRequest) {
+  const { command } = encodeCommand(req, true);
+  await mediaCommand([...command, join(req.out, "%08d.h264")], { input: frameBytes(req), signal: req.signal });
+  return command;
+}
+export async function encodeChunk(req: ChunkRequest) {
+  const { command, rate } = encodeCommand(req, false);
   return publish(req.out, req.signal, async temp => {
     await mediaCommand([...command, temp], { input: frameBytes(req), signal: req.signal });
     await auditPackets(temp, {
@@ -75,12 +91,16 @@ export async function mux(req: MuxRequest) {
     fail("output_alias", "A movie cannot overwrite a source chunk or its PCM soundtrack.");
   }
   if (req.audio) await checkAudioInput(req.audio, req.samples, req.signal);
-  const manifest = ["ffconcat version 1.0", ...req.chunks.map(manifestFile), ""].join("\n");
+  if (req.independent && req.chunks.length !== req.frames)
+    fail("frame_range", "Expected one independent packet per presentation.");
+  const manifest = req.independent ? undefined : ["ffconcat version 1.0", ...req.chunks.map(manifestFile), ""].join("\n");
   const { videoScale, movieScale, stride, final, rate } = clock;
-  const retime = (rate[0] === videoScale ? "" : "time_base=1/" + videoScale + ":prescale=1:") +
+  const retime = (!req.independent && rate[0] === videoScale ? "" : "time_base=1/" + videoScale + ":prescale=1:") +
     "pts=N*" + stride + ":dts=N*" + stride + ":duration=if(eq(N\\," + (req.frames-1) + ")\\," + final + "\\," + stride + ")";
   const command = [
-    "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-y", "-safe", "0", "-f", "concat", "-i", "chunks.ffconcat",
+    "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-y",
+    ...(req.independent ? ["-f", "h264", "-r", rate.join("/"), "-i", "pipe:0"]
+      : ["-safe", "0", "-f", "concat", "-i", "chunks.ffconcat"]),
     ...(req.audio ? ["-i", resolve(req.audio)] : []), "-map", "0:v:0",
     ...(req.audio ? ["-map", "1:a:0", "-c:a", "aac", "-ar", "48000", "-b:a", "320k"] : ["-an"]),
     "-map_metadata", "-1", "-c:v", "copy", "-bsf:v", "setts=" + retime, ...tag709,
@@ -89,11 +109,21 @@ export async function mux(req: MuxRequest) {
   ];
   return publish(req.out, req.signal, async (temp, dir) => {
     const list = join(dir, "chunks.ffconcat");
-    await writeFile(list, manifest, "utf8");
     const args = command.slice();
-    args[args.indexOf("chunks.ffconcat")] = list;
-    await mediaCommand([...args, temp], { signal: req.signal });
+    if (manifest) {
+      await writeFile(list, manifest, "utf8");
+      args[args.indexOf("chunks.ffconcat")] = list;
+    }
+    async function* packets() {
+      for (const path of req.chunks) {
+        checkAbort(req.signal);
+        yield await readFile(path);
+      }
+    }
+    await mediaCommand([...args, temp], { signal: req.signal, input: req.independent ? packets() : undefined });
     const audit = await auditMovie(temp, req);
+    if (req.independent && audit.video.keyframes !== req.frames)
+      fail("delivery_invalid", "A picture depends on a different presentation.", {}, 4);
     return {
       command: [...command, resolve(req.out)], manifest, audit, frames: audit.video.decoded,
       samples: audit.audio?.decoded ?? 0, duration: clock.duration,

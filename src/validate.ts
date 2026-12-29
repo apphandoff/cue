@@ -1,7 +1,7 @@
-import {cmp,frame,intersect,tick,type Range} from "./clock.js";
+import {frame,intersect,tick} from "./clock.js";
 import {getNode,links,controls,address} from "./direct.js";
-import {endpoint,dialogue,selector} from "./anchors.js";
-import {evidence,mediaNode,visible,type Visual,type Node} from "./graph.js";
+import {endpoint} from "./anchors.js";
+import {evidence,mediaNode,visible,type Node} from "./graph.js";
 import {CueError,fail,type Diagnostic} from "./errors.js";
 import {type Session} from "./evaluation.js";
 import {identity} from "./observations.js";

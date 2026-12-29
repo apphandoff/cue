@@ -4,20 +4,20 @@ import {fileURLToPath} from "node:url";
 import {createHash} from "node:crypto";
 import sharp from "sharp";
 import {type Project,verifyAssets} from "./project.js";
-import {hash,fileDigest,sha,temporary,writeJSON,readJSON} from "./io.js";
+import {hash,fileDigest,temporary,writeJSON,readJSON} from "./io.js";
 import {checkAbort,fail,type Diagnostic,type Progress} from "./errors.js";
-import {cmp,frame,sub,tick,contains,intersect,value,type Rat,type Range} from "./clock.js";
+import {cmp,frame,sub,tick,contains,type Rat,type Range} from "./clock.js";
 import {requireColor,type Pair,type SampleRef} from "./media/index.js";
 import {Decoder} from "./media/decode.js";
-import {mixAudio,type AudioSpan} from "./sound/index.js";
+import {mixAudio} from "./sound/index.js";
 import {Gpu} from "./renderer/browser.js";
-import {type Mesh,type FramePlan,type DeviceInfo} from "./renderer/plan.js";
+import {type DeviceInfo} from "./renderer/plan.js";
 import {verifyWav} from "./delivery/wav.js";
-import {encodeChunk,mux} from "./delivery/index.js";
+import {encodePictures,mux} from "./delivery/index.js";
 import {Picture,type FrameBundle} from "./picture.js";
 import {Session} from "./evaluation.js";
 import {checkBinaries} from "./media/ffprobe.js";
-import {readVisionPlane,readVisionArtifact} from "./vision/index.js";
+import {packedPlane,readVisionArtifact} from "./vision/index.js";
 import {dataFor} from "./observations.js";
 import type {Instant} from "./graph.js";
 
@@ -121,9 +121,8 @@ class Executor {
       }
       for(const s of plan.subjects)if(!this.sources.has(s.key)){
         const {width,height}=s.matte;
-        const raw=await readVisionPlane(path.join(this.env.dir,"vision"),s.matte);
-        g.source({plane:{key:s.key,size:[width,height],rotation:0,depth:16,format:"residual"},
-          data:Buffer.from(raw.buffer,raw.byteOffset,raw.byteLength)});
+        const {packed}=await packedPlane(path.join(this.env.dir,"vision"),s.matte);
+        g.source({plane:{key:s.key,size:[width,height],rotation:0,depth:16,format:"residual",compression:"zlib"},data:packed});
         this.sources.add(s.key);
       }
       for(const [key,m] of meshes)if(!this.meshes.has(key)){g.mesh(key,m);this.meshes.add(key)}
@@ -197,11 +196,25 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
           shutter:plan.exposures.map(({time,weight})=>({time,weight})),plan:hash(plan),subjectArtifacts:[...checked],device:executor.info,versions:v},diagnostics};
       }finally{fs.rmSync(tmp,{force:true})}
     }
+    const [start,end]=range.map(x=>tick(x,fps)),frames=end-start;
+    const directory=path.join(dir,"cache","picture");
+    const chunks:{key:string;digest:string;start:number;end:number;cached:boolean;path:string}[]=[];
+    const misses:typeof chunks=[];
+    const refs=new Map<string,SampleRef>(),counts=new Set<number>();
     if(req.kind==="mp4"){
-      const [lo,hi]=range.map(x=>tick(x,fps));
-      for(let i=lo;i<hi;i++){
+      for(let i=start;i<end;i++){
         checkAbort(signal);
-        await checkSubjects(picture.frame(frame(i,fps),size));
+        const bundle=picture.frame(frame(i,fps),size);
+        await checkSubjects(bundle);
+        for(const sample of bundle.plan.samples)refs.set(sample.key,sample);
+        counts.add(bundle.plan.exposures.length);
+        const key=hash([v,fps,bundle.plan]);
+        const file=path.join(directory,key+".h264");
+        const existing=(!req.cache||req.cache==="use")?validCache(file,key):undefined;
+        const hit=existing&&existing.digest===await fileDigest(file,signal);
+        const entry={key,digest:hit?existing.digest:"",start:i,end:i+1,cached:!!hit,path:file};
+        chunks.push(entry);
+        if(!hit)misses.push(entry);
       }
     }
     const audio=await pcm(env,range,req,opt,v);
@@ -215,44 +228,37 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
         return {result:{...audio,path:out,range,grid:range.map(t=>tick(t)),sampleRate:48000,channels:2,verification},diagnostics};
       }finally{fs.rmSync(tmp,{force:true})}
     }
-    const start=tick(range[0],fps),end=tick(range[1],fps),frames=end-start;
-    const chunkLength=Math.max(1,Math.round(fps[0]/fps[1]));
-    const chunks:{key:string;digest:string;start:number;end:number;cached:boolean;path:string;command?:string[]}[]=[];
-    const refs=new Map<string,SampleRef>();
-    const counts=new Set<number>();
-    const directory=path.join(dir,"cache","picture");
-    for(let lo=start;lo<end;){
+    const reused=frames-misses.length;
+    if(reused)progress?.("video_cached",reused,frames,"frames");
+    fs.mkdirSync(directory,{recursive:true});
+    const staging=fs.mkdtempSync(path.join(directory,".encoding-"));
+    try{
+      async function* pictures(){
+        for(let i=0;i<misses.length;i+=24){
+          const batch=misses.slice(i,i+24).map(x=>picture.frame(frame(x.start,fps),size));
+          const through=evalThrough(batch);
+          for(const [id,limit] of through)through.set(id,limit+48);
+          yield* executor.frames(batch,"bt709",through,j=>progress?.("video",reused+i+j+1,frames,"frames"));
+        }
+      }
+      const encoder=misses.length?await encodePictures({out:staging,size,fps,frames:misses.length,raw:pictures(),signal}):undefined;
+      await executor.close();
+      for(const [i,entry] of misses.entries()){
+        checkAbort(signal);
+        const packet=path.join(staging,String(i).padStart(8,"0")+".h264");
+        entry.digest=await fileDigest(packet,signal);
+        if(req.cache==="off"){entry.path=packet;continue}
+        fs.renameSync(packet,entry.path);
+        writeJSON(entry.path+".json",{key:entry.key,digest:entry.digest});
+      }
       checkAbort(signal);
-      const hi=Math.min(end,(Math.floor(lo/chunkLength)+1)*chunkLength);
-      const batch:FrameBundle[]=[];
-      for(let i=lo;i<hi;i++){
-        const bundle=picture.frame(frame(i,fps),size);
-        for(const s of bundle.plan.samples)refs.set(s.key,s);
-        counts.add(bundle.plan.exposures.length);batch.push(bundle);
-      }
-      const key=hash([v,fps,batch.map(b=>b.plan)]),file=path.join(directory,key+".mp4");
-      const hit=validCache(file,key);
-      if(hit&&(!req.cache||req.cache==="use")&&hit.digest===await fileDigest(file,signal)){
-        chunks.push({...hit,start:lo,end:hi,cached:true,path:file});
-        progress?.("video_cached",hi-start,frames,"frames");
-      }else{
-        const through=evalThrough(batch);
-        for(const [id,limit] of through)through.set(id,limit+chunkLength*2);
-        const raw=executor.frames(batch,"bt709",through,i=>progress?.("video",lo-start+i+1,frames,"frames"));
-        const data=await encodeChunk({out:file,size,fps,frames:hi-lo,raw,signal});
-        const entry={key,digest:data.digest,command:data.command};
-        writeJSON(file+".json",entry);
-        chunks.push({...entry,start:lo,end:hi,cached:false,path:file});
-      }
-      lo=hi;
-    }
-    await executor.close();
-    checkAbort(signal);
-    progress?.("mux",0,1,"movie");
-    const result=await mux({chunks:chunks.map(c=>c.path),audio:audio?.path,frames,size,fps,duration:sub(range[1],range[0]),
-      samples:audio?.samples??0,out,signal});
-    progress?.("published",1,1,"movie");
-    return {result:{...result,fps,size,range,frames,indices:[start,end],audio,sources:provenance(p,[...refs.values()]),
-      subjectArtifacts:[...checked],device:executor.info,shutter:[...counts],versions:v,chunks,reused:chunks.filter(c=>c.cached).length},diagnostics};
+      progress?.("mux",0,1,"movie");
+      const result=await mux({chunks:chunks.map(c=>c.path),independent:true,audio:audio?.path,frames,size,fps,duration:sub(range[1],range[0]),
+        samples:audio?.samples??0,out,signal});
+      progress?.("published",1,1,"movie");
+      return {result:{...result,fps,size,range,frames,indices:[start,end],audio,sources:provenance(p,[...refs.values()]),
+        subjectArtifacts:[...checked],device:executor.info,shutter:[...counts],versions:v,encoder,
+        chunks:chunks.map(({path,...entry})=>entry),reused},diagnostics};
+    }finally{fs.rmSync(staging,{recursive:true,force:true,maxRetries:5})}
   }finally{await executor.close()}
 }

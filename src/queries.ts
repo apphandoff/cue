@@ -5,7 +5,7 @@ import {inputsFor,bindingEvidence} from "./inputs.js";
 import {dialogue,measuredAudio} from "./anchors.js";
 import {visible,evidence,fields,mediaNode,type Instant,type Node} from "./graph.js";
 import {animatable,type Session,type Evaluation} from "./evaluation.js";
-import {boundsAt,camera,cameraPoint,tracked,matrix,pieces,sourceMatrix} from "./geometry.js";
+import {boundsAt,camera,cameraPoint,tracked,pieces,sourceMatrix} from "./geometry.js";
 import {observation,identity} from "./observations.js";
 import {Picture} from "./picture.js";
 import {select} from "./ink/index.js";

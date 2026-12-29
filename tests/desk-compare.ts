@@ -50,11 +50,16 @@ const windows:number[][]=[];
 for(const [i,v] of same.entries())if(!v) {
   if(windows.at(-1)?.[1]===i)windows.at(-1)![1]++;else windows.push([i,i+1]);
 }
-assert.ok(!same[65]&&same[15]&&same[42]&&same.slice(120).every(Boolean));
+const before=result("14-original").result.nodes.title,after=result("27-reopened").result.nodes.title;
+assert.equal(before.text,"THE BEST");assert.equal(after.text,"WORLD’S BEST");
+assert.deepEqual(windows,[[54,92]],"Only frames with active headline ink may change");
+assert.equal(unchanged,279);
 const audio={original:audioHash("original.mp4"),revision:audioHash("revised.mp4"),mix:audioHash("mix.wav"),revisedMix:audioHash("revised.wav")};
 assert.equal(audio.original,audio.revision);assert.equal(audio.mix,audio.revisedMix);assert.equal(mix.result.digest,revMix.result.digest);
 const matches=original.result.chunks.map((c:any,i:number)=>c.key===revised.result.chunks[i].key);
+assert.equal(matches.length,317);
 assert.equal(matches.filter(Boolean).length,revised.result.reused);
+assert.deepEqual(matches,same,"The set of changed evaluated pixels and decoded frames must agree");
 const still=async(name:string)=>sharp(file(name+".png")).removeAlpha().raw().toBuffer();
 const old=await still("original"),newer=await still("revised");
 let changed=0,minX=1080,minY=1920,maxX=0,maxY=0;
@@ -67,7 +72,7 @@ assert.ok(changed>20000&&maxY<500);
 const stamps=Object.fromEntries(["25-change","29-revision","20-original"].map(x=>[x,result(x).ms]));
 const report={decoded:317,unchanged,changedWindows:windows,changedPixelsAt65:changed,box:[minX,minY,maxX+1,maxY+1],audio,
   truePeakDbfs:mix.result.verification.truePeakDbfs,integratedLufs:mix.result.verification.integratedLufs,
-  correlation20ms:original.result.audit.audio.correlation20ms,stamps,reused:revised.result.reused,matches};
+  correlation20ms:original.result.audit.audio.correlation20ms,stamps,reused:revised.result.reused};
 fs.writeFileSync(file("comparison.json"),JSON.stringify(report,null,2)+"\n");
 console.log(report);
 for(const name of ["original.mp4","revised.mp4"])await playback(file(name));

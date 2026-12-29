@@ -5,10 +5,13 @@ import assert from "node:assert/strict";
 import {client,inputs,display} from "./client.js";
 import type {Request} from "../src/backend.js";
 
-const run=process.argv[2]??"first-version";
+const run=process.argv[2]??"desk-"+Date.now();
+console.log("Proof directory",run);
 assert.match(run,/^[\w-]+$/);
 const {root,dir,send,save,file}=client(run);
 const phase=process.argv[3]??"all";
+if(!["all","setup","track","matte","direct","original","revise","revision"].includes(phase))throw Error("Unknown proof phase");
+if((phase==="all"||phase==="setup")&&fs.existsSync(path.join(root,"HEAD")))throw Error("Choose a fresh proof directory under _test/runs.");
 const seed=[.47,.46],ref="13f";
 const range:["0s","317f"]=["0s","317f"];
 const call=async(name:string,r:Request,cli=false)=>(await send(name,r,0,cli));
@@ -106,7 +109,7 @@ if(phase==="revision"||phase==="all"){
   const rev=loadPins().revision;
   const movie=await call("29-revision",{op:"render",kind:"mp4",rev,range,out:file("revised.mp4")},true);
   assert.equal(movie.result.audit.video.decoded,317);
-  assert.ok(movie.result.reused>=8);
+  assert.equal(movie.result.reused,279);
   await call("30-revised",{op:"render",kind:"png",rev,at:"65f",out:file("revised.png")});
   const wav=await call("31-wav",{op:"render",kind:"wav",rev,range,out:file("revised.wav")});
   assert.equal(wav.result.verification.decoded,507200);

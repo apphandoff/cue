@@ -34,7 +34,7 @@ export interface FramePlan {
 export interface Mesh {positions:Float32Array;normals:Float32Array}
 export interface PlaneInfo {
   key:string;size:Pair;rotation:number;format:"yuv"|"rgba"|"residual";depth:number;
-  subsample?:Pair;color?:Color;
+  subsample?:Pair;color?:Color;compression?:"zlib";
 }
 export type GpuCommand=
   | {op:"source";plane:PlaneInfo}

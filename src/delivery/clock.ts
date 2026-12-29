@@ -25,6 +25,8 @@ export interface MovieSpec extends VideoSpec {
 
 export interface MuxRequest extends MovieSpec {
   chunks: readonly string[];
+  /** One Annex B IDR access unit per presentation in project order. */
+  independent?: boolean;
   out: string;
 }
 

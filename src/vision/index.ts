@@ -138,7 +138,8 @@ function planePath(dir: string, plane: VisionPlane) {
   return path.join(dir,plane.path)
 }
 
-export async function readVisionPlane(dir: string, plane: VisionPlane): Promise<Float32Array | Uint16Array | Uint8Array> {
+/** A verified compressed packet can be transported directly to the rendering context. */
+export async function packedPlane(dir: string, plane: VisionPlane) {
   const source = planePath(dir,plane)
   const width = {f32:4,f16:2,u8:1}[plane.dtype]
   const bytes = plane.width * plane.height * plane.channels * width
@@ -146,6 +147,12 @@ export async function readVisionPlane(dir: string, plane: VisionPlane): Promise<
     throw new VisionError('evidence_invalid','Unsupported plane format or extent')
   const packed = await readFile(source).catch(()=>null)
   if (!packed || hash(packed) !== plane.digest) throw new VisionError('evidence_stale','Missing or changed vision plane',plane.path)
+  return {packed,bytes}
+}
+
+export async function readVisionPlane(dir: string, plane: VisionPlane): Promise<Float32Array | Uint16Array | Uint8Array> {
+  const {packed,bytes}=await packedPlane(dir,plane)
+  const width = {f32:4,f16:2,u8:1}[plane.dtype]
   const raw = await inflateAsync(packed,{maxOutputLength:bytes}).catch(()=>{
     throw new VisionError('evidence_invalid','Corrupt compressed vision plane',plane.path)
   })

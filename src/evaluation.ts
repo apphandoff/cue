@@ -1,5 +1,5 @@
-import {add,cmp,contains,decimal,intersect,literal,mul,rat,sub,tick,value,type Range,type Rat} from "./clock.js";
-import {getNode,layout,address,pathOf,type Address} from "./direct.js";
+import {cmp,contains,decimal,intersect,literal,mul,sub,tick,value,type Range,type Rat} from "./clock.js";
+import {getNode,layout,address,type Address} from "./direct.js";
 import {resolve} from "./anchors.js";
 import {linear,mediaNode,visible,type Instant,type Channel,type Node,type Visual,type Style} from "./graph.js";
 import {fail} from "./errors.js";
@@ -9,7 +9,6 @@ import {sampleAt,streamRange,type Pair} from "./media/index.js";
 import {validateAudio,type AudioSpan} from "./sound/index.js";
 import type {Layout} from "./ink/index.js";
 import type {Project,Part} from "./project.js";
-import type {RGBA} from "./color.js";
 import {hash} from "./io.js";
 
 type ResolvedKey={at:Rat;value:Numeric};

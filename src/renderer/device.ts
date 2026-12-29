@@ -1,11 +1,11 @@
 import type {Pair} from "../media/index.js";
 import type {DeviceInfo,Draw,FramePlan,GpuCommand,Layer,PlaneInfo,Scene,Stack} from "./plan.js";
-import {clipVertex,depthOnly,full,ink,meshVertex,post,unpack,distance} from "./shaders.js";
+import {clipVertex,depthOnly,full,ink,meshVertex,post,unpack} from "./shaders.js";
 
 type GL=WebGL2RenderingContext;
 interface Target {
   clipped?:boolean;
-  fb:WebGLFramebuffer; texture?:WebGLTexture; rb?:WebGLRenderbuffer; depth?:WebGLRenderbuffer; size:Pair; mode:"float"|"ms"|"out"|"seed"; bytes:number;
+  fb:WebGLFramebuffer; texture?:WebGLTexture; rb?:WebGLRenderbuffer; depth?:WebGLRenderbuffer; size:Pair; mode:"float"|"ms"|"out"; bytes:number;
 }
 interface MeshBuffer {vao:WebGLVertexArrayObject;buffer:WebGLBuffer;vertices:number}
 interface Program {handle:WebGLProgram;locations:Map<string,WebGLUniformLocation>}
@@ -106,7 +106,7 @@ class Device {
       g.renderbufferStorageMultisample(g.RENDERBUFFER,samples,g.RGBA16F,w,h);
       g.framebufferRenderbuffer(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0,g.RENDERBUFFER,rb);
     }else{
-      target.texture=this.texture(size,mode==="out"?g.RGBA8:mode==="seed"?g.RG32F:g.RGBA16F);
+      target.texture=this.texture(size,mode==="out"?g.RGBA8:g.RGBA16F);
       g.framebufferTexture2D(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0,g.TEXTURE_2D,target.texture,0);
     }
     if(g.checkFramebufferStatus(g.FRAMEBUFFER)!==g.FRAMEBUFFER_COMPLETE)throw Error("Incomplete "+mode+" framebuffer");
@@ -228,10 +228,10 @@ class Device {
     if(plate)this.release(plate);
     if(art)this.release(art);
   }
-  private pass(out:Target,op:number,a:Target,args:number[]=transparent,b?:Target,m?:Target,tint=white,blend:"over"|"sum"|"off"="off",seed=0){
+  private pass(out:Target,op:number,a:Target,args:number[]=transparent,b?:Target,tint=white,blend:"over"|"sum"|"off"="off",seed=0){
     const g=this.gl;
     this.begin(out,undefined,blend);this.use("filter",full,post);
-    this.bind("a",0,a.texture);this.bind("b",1,b?.texture);this.bind("m",2,m?.texture);
+    this.bind("a",0,a.texture);this.bind("b",1,b?.texture);
     g.uniform1i(this.u("op"),op);
     g.uniform4fv(this.u("args"),args);
     g.uniform4fv(this.u("tint"),tint);
@@ -245,25 +245,6 @@ class Device {
     this.pass(mid,7,a,[1/w,0,sigma,0]);this.pass(out,7,mid,[0,1/h,sigma,0]);
     this.release(mid);return out;
   }
-  private expand(mask:Target,radius:number){
-    const g=this.gl;
-    this.use("distance",full,distance);
-    const pass=(step:number,src?:Target)=>{
-      const dst=this.target(mask.size,step<0?"float":"seed");
-      this.begin(dst);
-      this.bind("mask",0,mask.texture);this.bind("src",1,src?.texture);
-      g.uniform1i(this.u("stepSize"),step);g.uniform1f(this.u("expand"),radius);
-      this.screen();
-      if(src)this.release(src);
-      return dst;
-    };
-    let seed=pass(0);
-    const extent=Math.min(Math.max(...mask.size),Math.abs(radius)+2);
-    for(let step=2**Math.floor(Math.log2(extent));step>=1;step/=2)seed=pass(step,seed);
-    const out=pass(-1,pass(1,seed));
-    this.release(mask);
-    return out;
-  }
   private filter(input:Target,s:Stack,design:Pair){
     let a=input;
     const size=a.size,k=size[0]/design[0];
@@ -273,7 +254,7 @@ class Device {
       else {
         out=this.target(size);
         if(f.op==="grade")this.pass(out,3,a,[f.exposure,f.contrast,f.saturation,0]);
-        if(f.op==="grain")this.pass(out,4,a,[f.rms,0,0,0],undefined,undefined,white,"off",f.seed);
+        if(f.op==="grain")this.pass(out,4,a,[f.rms,0,0,0],undefined,white,"off",f.seed);
         if(f.op==="mask"){
           const b=this.scene({layers:[f.source],size:design},size,transparent);
           this.pass(out,5,a,[+f.invert,0,0,0],b);this.release(b);
@@ -281,7 +262,7 @@ class Device {
         if(f.op==="glow"||f.op==="shadow"){
           const blurred=this.blur(a,k*f.sigma);
           if(f.op==="glow")this.pass(out,8,a,[f.strength,0,0,0],blurred);
-          else this.pass(out,9,a,[f.offset[0]/design[0],f.offset[1]/design[1],0,0],blurred,undefined,f.color);
+          else this.pass(out,9,a,[f.offset[0]/design[0],f.offset[1]/design[1],0,0],blurred,f.color);
           if(blurred!==a)this.release(blurred);
         }
       }
@@ -323,7 +304,7 @@ class Device {
     if(layer.op==="stack"){
       if(!layer.filters.length&&layer.opacity===1){for(const child of layer.layers)this.paint(dst,design,child);return}
       const t=this.filter(isolate(layer.layers),layer,design);
-      this.pass(dst,0,t,[layer.opacity,0,0,0],undefined,undefined,white,"over");this.release(t);return;
+      this.pass(dst,0,t,[layer.opacity,0,0,0],undefined,white,"over");this.release(t);return;
     }
   }
   private scene(scene:Scene,size:Pair,bg:number[]){
@@ -340,7 +321,7 @@ class Device {
     let pic:Target|undefined;
     for(const sample of plan.exposures){
       const scene=this.scene(sample,plan.size,plan.background);
-      if(sum){this.pass(sum,0,scene,[sample.weight,0,0,0],undefined,undefined,white,"sum");this.release(scene)}
+      if(sum){this.pass(sum,0,scene,[sample.weight,0,0,0],undefined,white,"sum");this.release(scene)}
       else pic=scene;
     }
     const out=this.target(plan.size,"out"),input=requireValue(pic??sum??null,"exposure");
@@ -373,11 +354,32 @@ let pending:GpuCommand|undefined;
 let device:Device;
 const report=(e:unknown)=>socket.send(JSON.stringify({error:e instanceof Error?e.message:String(e)}));
 socket.onopen=()=>{try{device=new Device();socket.send(JSON.stringify(device.info))}catch(e){report(e)}};
-socket.onmessage=e=>{
-  try{
-    const cmd=pending??JSON.parse(e.data) as GpuCommand;
+
+// The provider already compressed native residuals. Keep the packet compressed
+// over the socket and inflate into a single, bounded upload in command order.
+async function unpackResidual(input:ArrayBuffer,[w,h]:Pair){
+  const data=new Uint8Array(w*h*8);
+  const stream=new Blob([input]).stream().pipeThrough(new DecompressionStream("deflate"));
+  const reader=stream.getReader();
+  let offset=0;
+  for(;;){
+    const {value,done}=await reader.read();
+    if(done)break;
+    if(offset+value.length>data.length){await reader.cancel();throw Error("Oversized native matte")}
+    data.set(value,offset);offset+=value.length;
+  }
+  if(offset!==data.length)throw Error("Truncated native matte");
+  return data.buffer;
+}
+let queue=Promise.resolve();
+socket.onmessage=({data})=>{
+  queue=queue.then(async()=>{
+    const cmd=pending??JSON.parse(data) as GpuCommand;
     if(!pending&&(cmd.op==="source"||cmd.op==="mesh")){pending=cmd;return}
-    const out=device.run(cmd,pending?e.data:undefined);pending=undefined;
+    let bytes:ArrayBuffer|undefined=pending?data:undefined;
+    if(cmd.op==="source"&&cmd.plane.compression==="zlib")bytes=await unpackResidual(bytes!,cmd.plane.size);
+    pending=undefined;
+    const out=device.run(cmd,bytes);
     if(out)socket.send(out);
-  }catch(e){report(e)}
+  }).catch(report);
 };

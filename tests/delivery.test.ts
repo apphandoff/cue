@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { auditMovie, encodeChunk, mux, type ChunkRequest, type MovieSpec } from "../src/delivery/index.js";
+import { auditMovie, encodeChunk, encodePictures, mux, type ChunkRequest, type MovieSpec } from "../src/delivery/index.js";
 
 const size: [number, number] = [64, 96];
 const fps: [number, number] = [30_000, 1_001];
@@ -108,4 +108,25 @@ test("an aborted producer, truncated input and incompatible soundtrack preserve 
   }), { code: "delivery_invalid" });
   assert.equal(await readFile(out, "utf8"), "original");
   assert.equal((await readdir(dir)).some(f => f.startsWith(".cue-export-")), false);
+}));
+
+
+test("individual display packets decode identically across revision boundaries and fractional tails",()=>temporary(async dir=>{
+  const frames=3,duration:[number,number]=[1001,12000],samples=4004;
+  const run=async(name:string,n:number,raw:AsyncIterable<Buffer>,span:[number,number],audio?:string)=>{
+    await encodePictures({size,fps,frames:n,out:dir,raw});
+    const chunks=Array.from({length:n},(_,i)=>join(dir,String(i).padStart(8,"0")+".h264"));
+    return mux({size,fps,frames:n,chunks,independent:true,samples:audio?samples:0,audio,duration:span,out:join(dir,name+".mp4")});
+  };
+  const original=await run("full",frames,pictures(),duration,sound(dir,samples));
+  assert.equal(original.audit.video.keyframes,3);
+  assert.equal(original.audit.video.maxDriftTicks,0);
+  assert.equal(original.audit.audio?.decoded,4004);
+  async function* tail(){
+    let i=0;for await(const part of pictures())if(i++>=2)yield part;
+  }
+  const trim=await run("trimmed",2,tail(),[1001,15000]);
+  const decode=(p:string)=>execFileSync("ffmpeg",["-nostdin","-v","error","-i",p,"-map","0:v","-an","-fps_mode","passthrough","-f","framehash","-"],
+    {windowsHide:true,encoding:"utf8"}).trim().split(/\r?\n/).filter(s=>!s.startsWith("#")).map(s=>s.split(",").pop());
+  assert.deepEqual(decode(original.path).slice(1),decode(trim.path));
 }));
