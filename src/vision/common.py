@@ -35,6 +35,7 @@ class Job:
         self.temp = Path(args["temp"])
         self.root = Path(args["dir"])
         self.models = {name: str(Path(args["modelDir"]) / m["name"]) for name, m in args["models"].items()}
+        self.model_hashes = {name: m["sha256"] for name,m in args["models"].items()}
         self.source = Source(self.request)
         self.samples = self.request["samples"]
         self.ref = self.source.index[self.request["ref"]]
@@ -43,18 +44,42 @@ class Job:
         self.count = self.last - self.first + 1
         self.wanted = {s["displayID"] for s in self.samples}
         self.result = {}
-        self.provenance = {"frame": self.source.metadata}
+        self.provenance = {"frame": self.source.metadata,"device":"cpu",
+                           "precision":"float32" if self.request["kind"]=="isolate_subject"
+                                       else "float32 inference, float64 geometry"}
 
     def progress(self, stage, completed, total=None):
         emit(stage=stage, completed=completed, total=total if total is not None else self.count)
 
     def finish(self, method, **extra):
         samples = []
+        spans = []
         for stamp in self.samples:
             i = stamp["displayID"]
             if i not in self.result:
                 raise VisionFailure("evidence_missing", "No result for requested presentation", stamp)
-            samples.append({**stamp, **self.result[i]})
+            sample = {**stamp, **self.result[i]}
+            samples.append(sample)
+            if not sample["visible"]:
+                sample["confidence"] = 0.
+                continue
+            if "confidence" not in sample:
+                evidence = sample.get("support",{})
+                if "visibility" in evidence:
+                    sample["confidence"] = float(np.clip(np.min(evidence["visibility"]),0.,1.))
+                elif "medianError" in evidence:
+                    error = evidence.get("heldOutError",evidence["medianError"])
+                    sample["confidence"] = float(1./(1.+(error/2.)**2))
+            if spans and spans[-1]["display"][1]==i:
+                spans[-1]["display"][1] = i+1
+                spans[-1]["pts"][1] = self.source.end_pts(i)
+            else:
+                spans.append(dict(display=[i,i+1],pts=[stamp["pts"],self.source.end_pts(i)]))
+        self.provenance["validIntervals"] = spans
+        self.provenance["confidenceSource"] = {
+            "isolate_subject":"native separation and temporal agreement",
+            "track_person":"minimum visibility of the requested landmarks",
+        }.get(self.request["kind"],"1 / (1 + (independent reprojection error at 1080 / 2)^2)")
         data = dict(method=method, size=self.source.size, samples=samples,
                     provenance=self.provenance, **extra)
         (self.temp / "result.json").write_text(json.dumps(data, default=serial, allow_nan=False), "utf8")
@@ -98,8 +123,20 @@ class Source:
             s = next((v for v in container.streams.video if v.index == self.stream), None)
             if not s or s.time_base != self.tb or (s.width, s.height) != self.coded:
                 raise VisionFailure("source_changed", "Stream geometry or time base changed")
-            pts = [p.pts for p in container.demux(s) if p.pts is not None and not p.is_discard]
+            durations = {}
+            pts = []
+            for packet in container.demux(s):
+                if packet.pts is not None and not packet.is_discard:
+                    pts.append(packet.pts)
+                    durations[packet.pts] = packet.duration
             self.pts = sorted(pts)
+            if not self.pts:
+                raise VisionFailure("source_empty", "No displayed source presentations")
+            last = self.pts[-1]
+            duration = durations[last]
+            self.end = last+duration if duration and duration>0 else None
+            if not self.end and s.duration and s.start_time is not None and s.start_time+s.duration>last:
+                self.end = s.start_time+s.duration
             self.index = {t: i for i, t in enumerate(self.pts)}
             if len(self.pts) != len(self.index):
                 raise VisionFailure("timing_ambiguous", "Repeated PTS require explicit decoder presentation order")
@@ -114,6 +151,13 @@ class Source:
 
     def seconds(self, i):
         return float(self.pts[i] * self.tb)
+
+    def end_pts(self,i):
+        if i+1 < len(self.pts):
+            return self.pts[i+1]
+        if self.end is None:
+            raise VisionFailure("timing_ambiguous","Source last presentation has no measured duration",self.pts[i])
+        return self.end
 
     def _decode(self, start, end):
         with av.open(self.path) as container:

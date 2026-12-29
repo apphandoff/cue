@@ -12,8 +12,6 @@ def run():
     kind = job.request["kind"]
     if kind in ("track_point","track_surface"):
         from patch import prepare
-    elif kind in ("solve_camera","reconstruct"):
-        from depth import prepare
     elif kind == "isolate_subject":
         from matte import prepare
     elif kind == "track_person":
@@ -28,4 +26,7 @@ if __name__ == "__main__":
         run()
     except VisionFailure as exc:
         emit(**exc.info)
+        sys.exit(3)
+    except ImportError as exc:
+        emit(error="vision_runtime_missing",message="Unable to load a required vision runtime",observed=str(exc))
         sys.exit(3)

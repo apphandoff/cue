@@ -1,28 +1,28 @@
 {
-  "vitmatte": {
-    "name": "vitmatte_s.onnx",
-    "url": "https://huggingface.co/leafwork-pbr/vitmatte-s-onnx/resolve/18ab5027fe725ef8f6616e1518075ea2f5ff88e4/vitmatte_s.onnx",
-    "sha256": "f24c6e68f7f98e89c3e4ea6ae663e3a931c0b845f07380fa3f0661991f210393"
-  },
   "rvm": {
     "name": "rvm_mobilenetv3_fp32.onnx",
     "url": "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx",
     "sha256": "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828"
   },
-  "sam_encoder": {
-    "name": "sam2.1_hiera_tiny.encoder.onnx",
-    "url": "https://huggingface.co/akiyamanx/sam2.1-hiera-tiny-onnx/resolve/aa11669045f8d82c74e46f8f77c9b56792c90ebb/sam2.1_hiera_tiny.encoder.onnx",
-    "sha256": "667384d1e686de6828b841ac8a24db0fafa2b3452494225f82eeedac56141230"
+  "edgesam_encoder": {
+    "name": "edge_sam_3x_encoder.onnx",
+    "url": "https://huggingface.co/spaces/chongzhou/EdgeSAM/resolve/32266dda3cf1d5ea1cdccd386de1eb3355d0f0b9/weights/edge_sam_3x_encoder.onnx",
+    "sha256": "719a498cf5b3fe9be9f01ee513e13d3915f9028aa4f23dfd30eaaa0a17143159"
   },
-  "sam_decoder": {
-    "name": "sam2.1_hiera_tiny.decoder.onnx",
-    "url": "https://huggingface.co/akiyamanx/sam2.1-hiera-tiny-onnx/resolve/aa11669045f8d82c74e46f8f77c9b56792c90ebb/sam2.1_hiera_tiny.decoder.onnx",
-    "sha256": "c40f5aa7d37b681cd500481a85d44839fd81c93dce1e86271a2c866470d22105"
+  "edgesam_decoder": {
+    "name": "edge_sam_3x_decoder.onnx",
+    "url": "https://huggingface.co/spaces/chongzhou/EdgeSAM/resolve/32266dda3cf1d5ea1cdccd386de1eb3355d0f0b9/weights/edge_sam_3x_decoder.onnx",
+    "sha256": "83a2174d54571596913dcb7455d021e713623c3dca30a31c8c41ab98c9fb0863"
   },
-  "moge": {
-    "name": "moge-2-vits-normal.onnx",
-    "url": "https://huggingface.co/ShaderError/perspectra-moge-2-vits-normal-onnx/resolve/38874aa32f6ede2a6c361f6e8ae83abd3484e631/model.onnx",
-    "sha256": "24eacb5dc7a2c54c7bc98f7de085ffbed79ad006ea5b664c2c2cdc02ff3a52f0"
+  "matanyone_e": {
+    "name": "matanyone_e.pth",
+    "url": "https://github.com/Shuyun-Wang/MatAnyone-E/releases/download/v1.0.0/matanyone_e.pth",
+    "sha256": "196faa531f16065e1033e2a1b68996cbda10e9543f891e870d77b0d3a7055c8f"
+  },
+  "matanyone_e_source": {
+    "name": "matanyone-e-25b0562.zip",
+    "url": "https://codeload.github.com/Shuyun-Wang/MatAnyone-E/zip/25b0562ffb199fda1579ec272386ac99ece29ed7",
+    "sha256": "5677cfce7b6f922d86f95a853b34de54f77813af32ed43adccadeddfacd0d167"
   },
   "face": {
     "name": "face_landmarker.task",

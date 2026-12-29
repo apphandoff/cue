@@ -1,4 +1,4 @@
-"""Prompted temporal foreground preparation. No cache writes during render."""
+"""One continuous, source-indexed foreground observation in either direction."""
 from dataclasses import dataclass
 
 import cv2 as cv
@@ -6,242 +6,178 @@ import numpy as np
 
 from common import VisionFailure
 from edges import native,packet
-from inference import Portrait,PromptMask,TransformerEdges
-from transport import Transport
-
-
-def component(alpha,xy,registered=None):
-    """Select the component containing a prompt. Use overlap to confirm
-    identity during movement and to reject a new occupant at the same point."""
-    count,labels,stats,_ = cv.connectedComponentsWithStats(np.uint8(alpha>.5),8)
-    x,y = np.clip(xy.astype(int),0,np.array(alpha.shape[1::-1])-1)
-    who = int(labels[y,x])
-    if registered is not None:
-        previous = registered>.7
-        overlaps = np.bincount(labels[previous],minlength=count)
-        area = stats[:,cv.CC_STAT_AREA]
-        iou = overlaps / np.maximum(1,previous.sum()+area-overlaps)
-        iou[0] = 0.
-        ranked = np.argsort(-iou)
-        if (len(ranked)<2 or iou[ranked[0]]<.38 or
-            iou[ranked[0]]-iou[ranked[1]]<.15 or who and who!=ranked[0]):
-            raise VisionFailure("identity_lost","Selected subject no longer has exclusive component support",
-                                {"overlap":iou[ranked[:3]]})
-        who = ranked[0]
-    if who==0 or stats[who,cv.CC_STAT_AREA]<32:
-        raise VisionFailure("seed_outside","Seed misses the selected person",xy,"Place a positive seed inside the person.")
-    domain = labels==who
-    keep = cv.dilate(domain.astype(np.uint8),np.ones((25,25),np.uint8))
-    return keep*alpha
-
-
-def crop_subject(rgb,portrait,model,reference_crop):
-    """A distant figure needs enough receptive field to distinguish hair from
-    overhead texture. Keep the recurrent crop extent fixed to the reference."""
-    h,w = portrait.shape
-    x,y,r,b = cv.boundingRect(np.uint8(portrait>.60))
-    if reference_crop is None:
-        if r*b>.23*w*h or max(r,b)<40:
-            return portrait,False,None
-        reference_crop = [min(w,round(max(1.65*r,.80*b))),min(h,round(1.4*b))]
-    if not reference_crop:
-        return portrait,False,None
-    width,height = reference_crop
-    if r>.90*width or b>.90*height:
-        return portrait,False,None
-    l = max(0,min(w-width,round(x+(r-width)/2)))
-    t = max(0,min(h-height,round(y+(b-height)/2)))
-    region = np.s_[t:t+height,l:l+width]
-    local = model.run(rgb[region])
-    estimate = portrait[region]
-    iou = np.count_nonzero((local>.5)&(estimate>.5))/max(1,np.count_nonzero((local>.5)|(estimate>.5)))
-    if iou<.62:
-        return portrait,False,None
-    result = np.zeros_like(portrait)
-    radius = 12
-    window = cv.dilate(np.uint8(estimate>.15),np.ones((2*radius+1,)*2,np.uint8))
-    result[region] = local*window
-    return result,reference_crop,dict(crop=[l,t,width,height],iou=iou)
-
-
-def combine(portrait,semantic):
-    """The semantic observation may cut out an independent occluder. Its
-    low-resolution exterior does not get to overwrite fine mixed hair."""
-    # Reduce sampling chatter in a low-resolution prompt response only.
-    occupancy = np.clip(.5+.9*semantic,0.,1.)
-    if portrait is None:
-        return occupancy
-    # Model disagreements just outside the person are handled by native
-    # matting. Inner holes and explicit independent foregrounds remain open.
-    exclusion = np.uint8((semantic<-.38) & (portrait>.22))
-    n,labels,stats,_ = cv.connectedComponentsWithStats(exclusion,8)
-    interior = cv.erode(np.uint8(portrait>.92),np.ones((11,11),np.uint8))
-    counts = np.bincount(labels[interior>0],minlength=n)
-    keep = (counts>64) & (stats[:,cv.CC_STAT_AREA]>150)
-    keep[0] = False
-    # Require shape support inside RVM. A narrow fringe on the outside of
-    # a soft edge alone is not enough evidence to remove true hair.
-    region = cv.dilate(np.uint8(keep[labels]),np.ones((13,13),np.uint8))
-    return portrait*(1.-region*(1.-occupancy))
+from inference import Portrait,PromptedPortrait,prompt_mask,at_prompts
+from transport import FlowProvider,Transport
 
 
 @dataclass
 class State:
     index: int
-    gray: np.ndarray
-    prompts: np.ndarray
-    semantic: np.ndarray | None
-    portrait: np.ndarray | None
+    frame: object
+    rgb: np.ndarray
     alpha: np.ndarray
     support: dict
-    transport: Transport | None
-    forward: bool
-    frame: object
+    pair: Transport | None
+
+
+def support_at_reference(alpha,points,npos,mask):
+    """Validate the *predicted* alpha against the selection. EdgeSAM initializes
+    memory but is never returned as the matte, even on the reference frame."""
+    samples = at_prompts(alpha,points)
+    inside = alpha>.5
+    target = mask>0
+    iou = np.count_nonzero(inside & target)/max(1,np.count_nonzero(inside | target))
+    if (samples[:npos]<.5).any() or (samples[npos:]>.5).any() or iou<.53:
+        raise VisionFailure("matte_gap","Predicted human matte disagrees with reference prompts",
+                            dict(alpha=samples,iou=iou),
+                            "Place positives inside the subject and negatives on neighboring objects.")
+    return dict(referenceOverlap=iou,promptAlpha=samples)
+
+
+def area_check(alpha,prompted):
+    if not np.isfinite(alpha).all():
+        raise VisionFailure("model_invalid","The selected matte model emitted a nonfinite value")
+    body = np.uint8(alpha>.65)
+    area = float(body.mean())
+    if area<.002 or area>.978:
+        raise VisionFailure("matte_gap","No isolated foreground with reliable interior",dict(coverage=area))
+    n,labels,stats,_ = cv.connectedComponentsWithStats(body,8)
+    # RVM has no target assignment. Decline two substantial disconnected
+    # occupants instead of silently picking one or painting behind both.
+    if not prompted and n>2:
+        areas = np.sort(stats[1:,cv.CC_STAT_AREA])
+        if areas[-2]>.25*areas[-1]:
+            raise VisionFailure("identity_lost","Multiple foregrounds require a prompted selection",
+                                dict(largest=areas[-2:]),"Select edgesam-matanyone-e and an interior point.")
+    return area
+
+
+def continuity(previous,current,pair):
+    """Require bidirectional witnesses *on the subject*. A stationary wall
+    could otherwise certify a different person walking into the same shot."""
+    moved,valid = pair.warp(previous)
+    occupied = (current>.55) | (moved>.55)
+    witnessed = valid & occupied
+    fraction = np.count_nonzero(witnessed)/max(1,np.count_nonzero(occupied))
+    iou = np.count_nonzero(valid & (current>.55) & (moved>.55))/max(1,np.count_nonzero(witnessed))
+    detail = dict(flow=pair.report,subjectSupport=fraction,subjectOverlap=iou)
+    if fraction<.20 or iou<.60:
+        raise VisionFailure("identity_lost","Motion no longer confirms the same subject",detail,
+                            "Choose a supported interval or initialize a new selection after the gap.")
+    return detail
+
+
+def finish(job,state,neighbors):
+    i = state.index
+    if i not in job.wanted:
+        return
+    value = state.alpha
+    total = value*2.
+    weight = np.full_like(value,2.)
+    low,high = cv.erode(value,None),cv.dilate(value,None)
+    uncertainty = np.zeros_like(value)
+    witnesses = np.zeros_like(value,dtype=bool)
+    for peer,pair,reverse in neighbors:
+        moved,valid = pair.warp(peer.alpha,reverse)
+        difference = np.abs(moved-value)
+        consistent = valid & (difference<.32)
+        total += np.where(consistent,np.clip(moved,low,high),0.)
+        weight += consistent
+        witnesses |= valid
+        uncertainty = np.maximum(uncertainty,np.where(valid,difference,0.))
+    current = total/weight
+    confidence = 1.-np.minimum(1.,uncertainty)
+    boundary = high-low>.03
+    if neighbors:
+        # No neighbor can improve an unregistered pixel. Keep this frame's
+        # prediction there and report the missing temporal support.
+        confidence[~witnesses & boundary] *= .6
+    widen = min(16,round(16*np.mean(uncertainty[boundary]))) if boundary.any() else 0
+    full = native(current,state.frame,job.source,widen=widen)
+    if full.shape!=job.source.size[::-1]:
+        raise VisionFailure("matte_gap","Native alpha has the wrong source dimensions",full.shape)
+    planes,details = packet(job,state.frame,i,full,confidence)
+    confidence = details.pop("confidence")
+    separation = details.pop("separation")
+    state.support.update(details)
+    job.result[i] = dict(visible=True,planes=planes,support=state.support,
+                         confidence=confidence,separation=separation)
 
 
 def prepare(job):
-    source = job.source
-    grid = source.grid()
-    req = job.request
-    portrait = Portrait(job) if "rvm" in job.models else None
-    segmenter = PromptMask(job) if "sam_encoder" in job.models else None
-    transformer = TransformerEdges(job) if "vitmatte" in job.models else None
-    positive = [req["seed"],*req.get("positive",[])]
-    initial = np.array([*positive,*req.get("negative",[])])*grid
-    detail = Portrait(job) if portrait else None
-    reference_crop = None
-    if len(initial)>1 and segmenter is None:
-        raise VisionFailure("prompt_unsupported","The person-only method cannot satisfy negative prompts",
-                            repair="Use the sam-rvm provider for prompted exclusion.")
+    source,req = job.source,job.request
+    prompted = req["provider"]=="edgesam-matanyone-e"
+    grid = source.grid(short=540 if prompted else 720)
+    flow = FlowProvider(job)
+    points = initial = None
+    npos = 0
+    ref_support = {}
+    if prompted:
+        positives = [req["seed"],*req.get("positive",[])]
+        points = np.array([*positives,*req.get("negative",[])],dtype=np.float64)
+        npos = len(positives)
+        _,reference = next(source.walk(job.ref,job.ref))
+        initial,selection = prompt_mask(job,source.image(reference),points,npos)
+        initial = cv.resize(initial,grid,interpolation=cv.INTER_NEAREST)
+        del reference
+        ref_support["segmentation"] = selection
+    model = PromptedPortrait(job) if prompted else Portrait(job)
     job.provenance.update(grid=grid,sourceSize=source.size,edgeFormat="residual=a(F-I), alpha",
-        transfer=source.color.get("transfer","source"),guide="same-side nearest interior median",
-        flow="bidirectional DIS",upsample="native",keyframeStride=8,seed=req["seed"],
-        positive=req.get("positive",[]),negative=req.get("negative",[]))
+        transfer=source.color.get("transfer","source"),referencePTS=source.pts[job.ref],
+        guide="native color regression",upsample="native",seed=req.get("seed"),
+        positive=req.get("positive",[]),negative=req.get("negative",[]),
+        model="EdgeSAM-3x + MatAnyone-E v1.0.0" if prompted else "RVM MobileNetV3")
     completed = 0
-
-    def observe(i,frame,prev,forward):
-        nonlocal reference_crop
-        rgb = source.image(frame,grid)
-        gray = cv.cvtColor(rgb,cv.COLOR_RGB2GRAY)
-        trans = None
-        prompts = initial.copy()
-        prev_portrait = None
-        semantic = None
-        support = {}
-        reanchor = prev is None or abs(i-job.ref)%8==0
-        if prev is not None:
-            trans = Transport(prev.gray,gray)
-            support["flowSupport"] = trans.support
-            if trans.support<.12:
-                raise VisionFailure("identity_lost","Insufficient continuity between source presentations",support)
-            prompts, valid = trans.prompts(prev.prompts)
-            support["promptTracked"] = valid
-            if prev.portrait is not None:
-                prev_portrait,_ = trans.warp(prev.portrait)
-            if prev.semantic is not None and not reanchor:
-                semantic,good = trans.warp(prev.semantic)
-                boundary = np.abs(semantic)<1.5
-                if boundary.any() and good[boundary].mean()<.45:
-                    reanchor = True
-        alpha = None
-        if portrait:
-            alpha = component(portrait.run(rgb),prompts[0],prev_portrait)
-            alpha,reference_crop,crop = crop_subject(rgb,alpha,detail,reference_crop)
-            if crop:
-                support["detail"] = crop
-            x,y = np.clip(prompts[0].astype(int),0,np.array(grid)-1)
-            if alpha[y,x]<.5:
-                raise VisionFailure("identity_lost","The propagated prompt left the selected subject",prompts[0])
-        if segmenter and reanchor:
-            semantic,details = segmenter.run(rgb,prompts,len(positive),alpha)
-            support["segmentation"] = details
-        support.update(prompts=prompts,reanchored=bool(segmenter and reanchor))
-        current = combine(alpha,semantic) if semantic is not None else alpha
-        if current is None:
-            raise VisionFailure("model_missing","No foreground method selected")
-        if prev is not None:
-            warped,valid = trans.warp(prev.alpha)
-            changed = valid & (np.abs(current-warped)>.38)
-            support["disagreement"] = float(np.mean(changed))
-            if np.count_nonzero(changed) > .32*max(1,np.count_nonzero(current>.5)):
-                raise VisionFailure("matte_uncertain","Prompted coverage changed beyond measured motion",support)
-        return State(i,gray,prompts,semantic,alpha,current,support,trans,forward,frame)
-
-    def finish(state,neighbors):
-        i = state.index
-        if i not in job.wanted:
-            return
-        value = state.alpha
-        stabilized = 2.*value
-        weight = np.full_like(value,2.)
-        l,h = cv.erode(value,None),cv.dilate(value,None)
-        uncertainty = np.zeros_like(value)
-        for neighbor,transport,reverse in neighbors:
-            if neighbor is None or transport is None:
-                continue
-            moved,valid = transport.warp(neighbor.alpha,reverse)
-            difference = np.abs(moved-value)
-            same = valid & (difference<.38)
-            stabilized += np.where(same,np.clip(moved,l,h),0.)
-            weight += same
-            uncertainty = np.maximum(uncertainty,np.where(valid,difference,0.))
-        current = stabilized/weight
-        confidence = 1.-np.minimum(1.,uncertainty)
-        widen = 0
-        boundary = h-l>.03
-        if boundary.any():
-            widen = min(16,round(16*np.mean(uncertainty[boundary])))
-        full = native(current,state.frame,source,transformer,widen)
-        planes,details = packet(job,state.frame,i,full,confidence)
-        state.support.update(details)
-        job.result[i] = dict(visible=True,planes=planes,support=state.support)
-
-    ref_state = None
+    reference = None
+    checkpoint = None
     reference_neighbors = []
-    # The two chains start from the same reference. No optical flow, recurrent
-    # state or identity is ever carried across a cut or a lost observation.
     for end,step in ((job.last,1),(job.first,-1)):
         if step<0 and end==job.ref:
             continue
-        if portrait:
-            portrait.reset()
-            detail.reset()
-            reference_crop = None
+        if step>0:
+            model.reset()
+        else:
+            model.restore(checkpoint)
         prev = before = None
         failed = None
-        for i,frame in source.walk(job.ref,end,block=6):
-            if i==job.ref and step<0:
-                prev = ref_state
-                if portrait:
-                    rgb = source.image(frame,grid)
-                    seed_mask = component(portrait.run(rgb),initial[0])
-                    _,reference_crop,_ = crop_subject(rgb,seed_mask,detail,None)
-                continue
+        if step<0:
+            prev = reference
+        for i,frame in source.walk(job.ref if step>0 else job.ref-1,end,block=4):
             completed += 1
             job.progress("matte",completed)
             if failed is not None:
                 job.result[i] = dict(visible=False,reason="identity_lost",support=dict(firstGap=failed))
                 continue
             try:
-                sample = observe(i,frame,prev,step>0)
+                rgb = source.image(frame,grid)
+                pair = Transport(prev.rgb,rgb,flow,pts=(source.pts[prev.index],source.pts[i])) if prev else None
+                alpha = model.run(rgb,initial) if prompted and i==job.ref else model.run(rgb)
+                support = dict(interiorFraction=area_check(alpha,prompted))
+                if i==job.ref and prompted:
+                    support.update(ref_support,warmup=model.warmup,
+                                   **support_at_reference(alpha,points,npos,initial))
+                if prev is not None:
+                    support.update(continuity(prev.alpha,alpha,pair))
+                sample = State(i,frame,rgb,alpha,support,pair)
             except VisionFailure as error:
-                if i==job.ref:
+                if i==job.ref or error.info["error"] not in {"identity_lost","matte_gap","flow_gap"}:
                     raise
                 failed = source.pts[i]
                 job.result[i] = dict(visible=False,reason=error.info["error"],support=error.info)
                 continue
             if i==job.ref:
-                ref_state = sample
+                reference = sample
+                if job.first<job.ref:
+                    checkpoint = model.checkpoint()
             elif prev.index==job.ref:
-                reference_neighbors.append((sample,sample.transport,True))
+                reference_neighbors.append((sample,pair,True))
             else:
-                finish(prev,[(before,prev.transport,False),(sample,sample.transport,True)])
+                finish(job,prev,[(before,prev.pair,False),(sample,pair,True)])
             before,prev = prev,sample
         if prev is not None and prev.index!=job.ref:
-            finish(prev,[(before,prev.transport,False)])
-    finish(ref_state,reference_neighbors)
-    method = "+".join([name for name in ("sam_encoder","rvm","vitmatte") if name in job.models])
-    limitations = ["No evidence for fully hidden background"]
-    if segmenter is None:
-        limitations.append("Person-only matte. Overlapping independent props require their own prompt.")
-    job.finish(method+"-native-linear",limitations=limitations)
+            finish(job,prev,[(before,prev.pair,False)])
+    finish(job,reference,reference_neighbors)
+    limitations = ["Opaque human pixels have no observed background"]
+    if not prompted:
+        limitations.append("RVM previews one principal person without target identity prompts")
+    job.finish(req["provider"],limitations=limitations)

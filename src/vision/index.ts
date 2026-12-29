@@ -20,7 +20,24 @@ const inflateAsync = promisify(inflate)
 const run = promisify(execFile)
 const modelRoot = (dir?: string) => path.resolve(dir ?? '.models/vision')
 type Model = {name: string, sha256: string}
-const catalog = async (): Promise<Record<string,Model>> => JSON.parse(await readFile(path.join(home,'models.json'),'utf8'))
+async function catalog(): Promise<Record<string,Model>> {
+  const load = async (file: string)=> JSON.parse(await readFile(path.join(home,file),'utf8'))
+  return {...await load('models.json'),...await load('flow_models.json')}
+}
+
+const workerEnvironment = () => ({
+  ...process.env, GROQ_API_KEY:undefined, CUDA_VISIBLE_DEVICES:'', HF_HUB_OFFLINE:'1',
+  PYTHONIOENCODING:'utf8', OMP_NUM_THREADS:'2', OPENBLAS_NUM_THREADS:'1', MKL_NUM_THREADS:'2'
+})
+
+async function interpreter(opt: Partial<VisionOptions>) {
+  if(opt.python) return opt.python
+  const local = path.join(modelRoot(opt.modelDir),'.matting-runtime',
+    process.platform==='win32'?'Scripts/python.exe':'bin/python')
+  return (await stat(local).catch(()=>null))?.isFile()?[local]:defaultPython
+}
+
+const mattingPackages = ['torch','torchvision','omegaconf','huggingface_hub','imageio','PIL','tqdm']
 
 export class VisionError extends Error {
   constructor(readonly code: string, message: string, readonly observed?: unknown, readonly repair?: string) {
@@ -38,25 +55,20 @@ async function shaFile(filename: string, signal?: AbortSignal) {
 function profile(req: VisionRequest): {provider: string, models: string[], modules: string[]} {
   switch (req.kind) {
     case 'track_point': case 'track_surface':
-      return {provider:'opencv',models:[],modules:['geometry','patch',...(req.mode==='deform'?['deform']:[])]}
+      if (req.kind==='track_surface' && req.mode!==undefined && req.mode!=='plane')
+        throw new VisionError('surface_mode','Only a rigid planar surface can be tracked',req.mode)
+      return {provider:'opencv',models:[],modules:['geometry','patch']}
     case 'isolate_subject': {
-      const provider = req.provider
-      const sam = ['sam_encoder','sam_decoder']
-      const options: Record<string,string[]> = {
-        rvm:['rvm'],sam,'sam-rvm':[...sam,'rvm'],'sam-vitmatte':[...sam,'rvm','vitmatte']
-      }
-      if (!provider || !Object.hasOwn(options,provider))
-        throw new VisionError('vision_provider_unavailable','Select a local matte provider explicitly',provider,
-          'Use rvm for a person, sam for an independent object, sam-rvm for a prompted person or sam-vitmatte for native transformer refinement.')
-      return {provider,models:options[provider],modules:['inference','edges','transport','matte']}
-    }
-    case 'solve_camera': case 'reconstruct': {
-      const provider = req.provider ?? (req.kind==='solve_camera' && (req.K || req.focal) ? 'opencv' : undefined)
-      if (provider!=='moge' && !(provider==='opencv' && req.kind==='solve_camera' && (req.K || req.focal)))
-        throw new VisionError('vision_provider_unavailable','Select a geometry provider explicitly',provider,
-          'Use moge for a local point-map prior, or supply camera intrinsics for an OpenCV camera solve.')
-      return {provider,models:provider==='opencv'?[]:['moge','pose','face'],
-        modules:['geometry','inference','person','prior','camera','gauge','surface','transport','depth']}
+      const {provider, flow='neuflow-v2'} = req
+      if (provider!=='rvm' && provider!=='edgesam-matanyone-e')
+        throw new VisionError('vision_provider_unavailable','Select a supported human matte provider',provider,
+          'Choose rvm for zero-click preview or edgesam-matanyone-e with an interior seed.')
+      if (flow!=='neuflow-v2' && flow!=='dis')
+        throw new VisionError('vision_provider_unavailable','Choose neuflow-v2 or dis for flow',flow)
+      const models = provider==='rvm'?['rvm']:['edgesam_encoder','edgesam_decoder','matanyone_e','matanyone_e_source']
+      const modules = ['inference','edges','transport','matte']
+      if (flow==='neuflow-v2') {models.push('neuflow'); modules.push('flow_neuflow')}
+      return {provider,models,modules}
     }
     case 'track_person': {
       const part = req.part ?? 'head'
@@ -75,8 +87,8 @@ function profile(req: VisionRequest): {provider: string, models: string[], modul
 async function runtime(python = defaultPython, required = ['av','cv2','numpy','scipy'], signal?: AbortSignal) {
   try {
     const script = 'import sys,json,importlib.metadata as p,importlib.util as i;mods=json.loads(sys.argv[1]);print(json.dumps([sys.executable,sys.version.split()[0],{k:p.version(v) if i.find_spec(k) else None for k,v in mods.items()}]))'
-    const names: Record<string,string> = {cv2:'opencv-python'}
-    const {stdout} = await run(python[0],[...python.slice(1),'-c',script,JSON.stringify(Object.fromEntries(required.map(n=>[n,names[n]??n])))],{windowsHide:true,signal})
+    const names: Record<string,string> = {cv2:'opencv-python',PIL:'Pillow'}
+    const {stdout} = await run(python[0],[...python.slice(1),'-c',script,JSON.stringify(Object.fromEntries(required.map(n=>[n,names[n]??n])))],{windowsHide:true,signal,env:workerEnvironment()})
     const [executable,version,packages]: [string,string,Record<string,string|null>] = JSON.parse(stdout)
     return {executable,version,packages}
   } catch {
@@ -86,7 +98,7 @@ async function runtime(python = defaultPython, required = ['av','cv2','numpy','s
 }
 export async function visionCapabilities(options: Partial<VisionOptions> = {}) {
   const models = await catalog()
-  const runtimeInfo = await runtime(options.python,['av','cv2','numpy','scipy','mediapipe','onnxruntime'], options.signal).catch(() => undefined)
+  const runtimeInfo = await runtime(await interpreter(options),['av','cv2','numpy','scipy','mediapipe','onnxruntime',...mattingPackages], options.signal).catch(() => undefined)
   const available: Record<string,boolean> = {}
   for (const [id,m] of Object.entries(models)) {
     available[id] = await shaFile(path.join(modelRoot(options.modelDir),m.name), options.signal).catch(()=>null) === m.sha256
@@ -107,37 +119,16 @@ function validateRequest(req: VisionRequest) {
     !Number.isSafeInteger(q.pts) || !Number.isSafeInteger(q.displayID) || q.displayID < 0 ||
     (i>0 && (q.pts<=a[i-1].pts || q.displayID<=a[i-1].displayID))))
     throw new VisionError('vision_samples_invalid','Expected strictly ordered source presentations and a reference PTS')
-  if ((req.seed && !uv(req.seed)) || (['track_point','isolate_subject'].includes(req.kind) && !req.seed)
-    || req.positive?.some(p=>!uv(p)) || req.negative?.some(p=>!uv(p)))
+  const seeded = req.kind==='track_point' || (req.kind==='isolate_subject' && req.provider==='edgesam-matanyone-e')
+  if ((req.seed!==undefined && !uv(req.seed)) || (seeded && !req.seed) ||
+      [req.positive,req.negative].some(group=>group!==undefined && (!Array.isArray(group) || !group.every(uv))))
     throw new VisionError('seed_invalid','Choose a seed inside the oriented source image')
+  if (req.kind==='isolate_subject' && req.provider==='rvm' && (req.seed||req.positive?.length||req.negative?.length))
+    throw new VisionError('prompt_unsupported','RVM previews the principal person without prompts',undefined,
+      'Remove the prompts or select edgesam-matanyone-e.')
   if (req.kind === 'track_surface' && (req.corners?.length !== 4 || !req.corners.every(uv)))
     throw new VisionError('surface_invalid','Supply four cyclic corners in source UV')
-  if (req.kind==='solve_camera' || req.kind==='reconstruct') {
-    const k = req.calibration?.K ?? req.K
-    if (k && (!Array.isArray(k) || k.length!==9 || !k.every(Number.isFinite) || k[0]<=0 || k[4]<=0 ||
-      k[1]!==0 || k[3]!==0 || k[6]!==0 || k[7]!==0 || k[8]!==1))
-      throw new VisionError('intrinsics_invalid','Expected rectified native camera K with positive focal length')
-    if (req.focal!==undefined && (!Number.isFinite(req.focal) || req.focal<=0 || k))
-      throw new VisionError('intrinsics_invalid','Supply either a positive native focal length or a calibrated matrix')
-    if (req.mode==='metric') {
-      const c = req.calibration
-      if (!k || !c || !c.provenance?.trim() || !Number.isFinite(c.metresPerUnit) || c.metresPerUnit<=0 ||
-          !Number.isFinite(c.relativeSigma) || c.relativeSigma<=0)
-        throw new VisionError('calibration_required','Measured scale and lens calibration require independent provenance',
-          undefined,'Register calibrated intrinsics, metres per unit and relative uncertainty, or choose relative mode.')
-      if (c.focalMm!==undefined || c.activeWidthMm!==undefined) {
-        const w = s.rotation%180?s.height:s.width
-        if (!(c.focalMm && c.activeWidthMm && c.focalMm>0 && c.activeWidthMm>0) ||
-            Math.abs(c.focalMm*w/c.activeWidthMm/k[0]-1)>.02)
-          throw new VisionError('lens_calibration_required','The supplied lens and active sensor width disagree with K')
-      }
-    }
-    if (req.constraints?.some(c=>!Number.isSafeInteger(c.pts) || !uv(c.uv) ||
-          !Number.isFinite(c.sigma) || c.sigma<=0 || !Number.isFinite(c.z) || c.z<=0))
-      throw new VisionError('constraint_invalid','Expected a source presentation, UV, positive camera Z and uncertainty')
-  }
-  if (req.subject && (req.subject.source.digest !== s.digest || req.subject.source.stream !== s.stream))
-    throw new VisionError('basis_conflict','Subject observation belongs to another source')
+
 }
 
 function planePath(dir: string, plane: VisionPlane) {
@@ -167,7 +158,7 @@ async function executeWorker(executable: string, request: VisionRequest, temp: s
   key: string, models: Record<string,Model>) {
   const child = spawn(executable,['-B',path.join(home,'worker.py')],{
     stdio:['pipe','pipe','pipe'], windowsHide:true,
-    env: {...process.env, PYTHONIOENCODING:'utf8', OMP_NUM_THREADS:'2', OPENBLAS_NUM_THREADS:'1', MKL_NUM_THREADS:'1'},
+    env:workerEnvironment(),
   })
   let failure: VisionError | undefined
   let stderr = ''
@@ -211,6 +202,18 @@ function validateResult(req: VisionRequest, artifact: VisionArtifact) {
     artifact.samples.some((s,i)=>s.pts !== req.samples[i].pts || s.displayID !== req.samples[i].displayID ||
       typeof s.visible !== 'boolean' || (!s.visible && !s.reason)))
     throw new VisionError('evidence_invalid','Result does not cover the submitted source presentations')
+  if (req.kind==='isolate_subject') for (const sample of artifact.samples) {
+    if (!sample.visible) continue
+    const expected = [['matte','f16',4],['confidence','u8',1],['validity','u8',1]] as const
+    for (const [slot,dtype,channels] of expected) {
+      const plane=sample.planes?.[slot]
+      if (!plane || plane.width!==w || plane.height!==h || plane.dtype!==dtype || plane.channels!==channels)
+        throw new VisionError('evidence_invalid','Missing or invalid native human evidence',{pts:sample.pts,slot})
+    }
+    if (!sample.separation || sample.separation.encoding!=='linear-opposite-residual-v1' ||
+        typeof sample.confidence!=='number' || !(sample.confidence>=0 && sample.confidence<=1))
+      throw new VisionError('evidence_invalid','Missing native separation support or sample confidence',sample.pts)
+  }
 }
 
 /** Read and verify a pinned prepared artifact. Does not invoke Python, access models or mutate the cache. */
@@ -258,13 +261,16 @@ export async function prepareVision(req: VisionRequest, opt: VisionOptions): Pro
   const packages = ['av','cv2','numpy','scipy']
   if (models.some(id=>['pose','face','hand'].includes(id))) packages.push('mediapipe')
   if (models.some(id=>files[id].name.endsWith('.onnx'))) packages.push('onnxruntime')
-  const {executable,...versions} = await runtime(opt.python,packages,opt.signal)
+  if (models.includes('matanyone_e')) packages.push(...mattingPackages)
+  else if (models.includes('neuflow')) packages.push('torch')
+  const {executable,...versions} = await runtime(await interpreter(opt),packages,opt.signal)
   for (const name of packages) if (!versions.packages[name])
     throw new VisionError('vision_runtime_missing','Missing vision dependency',name)
   const kernels = Object.fromEntries(await Promise.all(['worker','common',...modules].map(async m=>
     [m,hash(await readFile(path.join(home,m+'.py'),'utf8').then(s=>s.replace(/\r\n/g,'\n')))])))
   const provenance = {provider,models:selected,versions,kernels}
-  const input = {...req, provider,source,subject:req.subject?.digest,previous:req.previous?.digest}
+  const input = {...req,provider,source}
+  if (req.kind==='isolate_subject') input.flow??='neuflow-v2'
   const key = hash(canonical({input,provenance}))
   const dest = path.join(opt.dir,key)
   if (await stat(dest).catch(()=>null)) {
@@ -276,9 +282,7 @@ export async function prepareVision(req: VisionRequest, opt: VisionOptions): Pro
   const temp = path.resolve(opt.dir,'.preparing-'+randomUUID())
   await mkdir(temp,{recursive:true})
   try {
-    const subject = req.subject && await readVisionArtifact(opt.dir,req.subject.key,req.subject.digest)
-    const previous = req.previous && await readVisionArtifact(opt.dir,req.previous.key,req.previous.digest)
-    const result = await executeWorker(executable,{...req,provider,subject,previous},temp,opt,key,selected)
+    const result = await executeWorker(executable,{...req,provider},temp,opt,key,selected)
     const body = {...result,key,kind:req.kind,source,ref:req.ref,timeBase:source.timeBase,
       provenance:{...provenance,...result.provenance}}
     const artifact: VisionArtifact = {...body,digest:hash(canonical(body))}
