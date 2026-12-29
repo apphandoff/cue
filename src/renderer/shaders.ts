@@ -81,12 +81,13 @@ uniform int splitMode;
 out vec4 result;
 // A native mixed pixel stores R=a(F-I) and a. The opposite signed
 // contribution reconstructs (1-a)B exactly. Split BEFORE bilinear filtering.
-void contributions(ivec2 q,float w,inout vec4 person,inout vec3 wall){
+void contributions(ivec2 q,float w,inout vec4 person,inout vec4 wall){
   q=clamp(q,ivec2(0),textureSize(src,0)-1);
   vec3 I=texelFetch(src,q,0).rgb;
   vec4 packet=texelFetch(splitPlane,q,0);
   person+=w*vec4(I*packet.a+packet.rgb,packet.a);
-  wall+=w*(I*(1.-packet.a)-packet.rgb);
+  float clear=1.-packet.a;
+  wall+=w*vec4(I*clear-packet.rgb,clear);
 }
 vec4 composeSubject(vec2 pos){
   // Use exactly the same filtered sample as an unsplit draw wherever the
@@ -103,14 +104,17 @@ vec4 composeSubject(vec2 pos){
   ivec2 q=ivec2(floor(coord));
   vec2 f=fract(coord),b=1.-f;
   vec4 person=vec4(0.);
-  vec3 wall=vec3(0.);
+  vec4 wall=vec4(0.);
   contributions(q,b.x*b.y,person,wall);
   contributions(q+ivec2(1,0),f.x*b.y,person,wall);
   contributions(q+ivec2(0,1),b.x*f.y,person,wall);
   contributions(q+ivec2(1),f.x*f.y,person,wall);
+  // Rounded bilinear weights need not sum to exactly one. Accumulating
+  // clear coverage directly gives exact zero for opaque taps at any crop
+  // and preserves even a tiny contribution from a mixed edge.
+  if(wall.a==0.)return original;
   if(splitMode==1)return person;
-  if(person.a>=1.)return original;
-  vec3 seenBackground=wall*(1.-art.a)+(1.-person.a)*art.rgb;
+  vec3 seenBackground=wall.rgb*(1.-art.a)+wall.a*art.rgb;
   return vec4(person.rgb+seenBackground,1.);
 }
 void main(){
