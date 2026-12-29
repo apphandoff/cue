@@ -94,12 +94,12 @@ export async function prepareAudio(req: PrepareAudioRequest): Promise<AudioEvide
     const levels = await energy(source, start, end, req.signal);
     const stream = req.stream ?? "a:0";
     const metadata: Record<string, unknown> = {
-      source: digest, stream, origin: source.origin, timeBase: [1, HZ], requested: [req.start, req.end],
+      kind: req.kind, source: digest, stream, origin: source.origin, timeBase: [1, HZ], requested: [req.start, req.end],
       support: [start, end], channels: source.channels, peak: levels.peak,
     };
     const data: Omit<AudioEvidence, "digest" | "tokens"> = {
       provider: "pcm", sampleRate: HZ, start, end, state: levels.peak ? "ready" : "silent",
-      transients: [], voice: [], pauses: [], unresolved: [], metadata,
+      validIntervals: [[start, end]], transients: [], voice: [], pauses: [], unresolved: [], metadata,
     };
     let words: TimedToken[] = [];
     if (levels.peak && req.kind === "speech") {

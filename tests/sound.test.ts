@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mixAudio, validateAudio, prepareAudio, HZ, type AudioSpan, type TimedToken } from "../src/sound/index.js";
+import { mixAudio, validateAudio, prepareAudio, mergeAudioEvidence, HZ, type AudioSpan, type TimedToken } from "../src/sound/index.js";
 import { observedPauses } from "../src/sound/prepare.js";
 import { reconcileWindows, sourceWords, speechWindows } from "../src/sound/remote.js";
 import { survivingTokenIds } from "../src/sound/words.js";
@@ -295,4 +295,22 @@ test("a redundant knot cannot restart the time stretch or alter surrounding PCM"
     const trim = "atrim=start_sample=" + (out-1) + ":end_sample=" + (out+1) + ",asetnsamples=n=2:p=0";
     assert.equal(measure(split, trim, "Overall.Peak_level")[0].level, -Infinity);
   }
+}));
+
+
+test("merging measured support preserves unobserved gaps and does not duplicate a transient", () => temporary(async dir => {
+  const path = fixture(dir, "marker", "if(eq(n\\,12345)\\,0.5\\,0)");
+  const request = { path, digest: await fileHash(path), channels: 1, origin: 500, cacheDir: dir, kind: "transient" as const };
+  const a = await prepareAudio({ ...request, start: 0, end: 19000 });
+  const b = await prepareAudio({ ...request, start: 8011, end: 24000 });
+  const c = await prepareAudio({ ...request, start: 48000, end: 145000 });
+  const merged = mergeAudioEvidence([b, c, a, c]);
+  assert.deepEqual(merged.validIntervals, [[500, 24000], [48000, 96500]]);
+  assert.deepEqual(merged.transients.map(t => t.sample), [12845]);
+  assert.deepEqual(mergeAudioEvidence([c,b,a]), merged);
+  assert.deepEqual(mergeAudioEvidence([a,a]), a);
+  assert.deepEqual(merged.pauses, []);
+  assert.throws(() => mergeAudioEvidence([]), { code: "audio_empty" });
+  const speech = await prepareAudio({ ...request, kind: "speech", start: 48000, end: 96500 });
+  assert.throws(() => mergeAudioEvidence([a, speech]), { code: "evidence_incompatible" });
 }));

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { prepareAudio, HZ, type Window } from "../src/sound/index.js";
+import { mergeAudioEvidence, prepareAudio, HZ, type AudioEvidence, type Window } from "../src/sound/index.js";
 import { fileHash } from "../src/sound/io.js";
 
 const root = resolve(process.argv[2] ?? ".");
@@ -13,10 +13,11 @@ await mkdir(dir, { recursive: true });
 const digest = await fileHash(path);
 const allowRemote = process.argv.includes("--submit");
 const profile = { path, digest, origin: 0, stream: 1, channels: 2, cacheDir, language: "en" };
-const logs = [];
+const logs = [], observed: AudioEvidence[] = [];
 for (const [name, start, end] of [["desk", 144000, 480000], ["film", 139200, 715200]] as const) {
   const request = { ...profile, start, end, kind: "speech" as const, provider: "groq" as const };
   const data = await prepareAudio({ ...request, allowRemote });
+  observed.push(data);
   const replay = await prepareAudio({ ...request, allowRemote: false, prior: data });
   assert.deepEqual(replay, data, "Offline reopening changed observed evidence");
   const receipts = data.metadata.receipts as { key: string; send: Window; own: Window }[];
@@ -56,5 +57,25 @@ for (const [name, start, end] of [["desk", 144000, 480000], ["film", 139200, 715
   logs.push({ name, start, end, evidence: data.digest, receipt: receipt.key, words: data.tokens.length,
     transients: transients.transients.length, pauses: data.pauses, peak, offline: replay.digest === data.digest });
 }
-await writeFile(join(dir, "verified.json"), JSON.stringify({ digest, logs }, null, 2) + "\n");
+const joint = mergeAudioEvidence(observed);
+assert.deepEqual(mergeAudioEvidence(observed.slice().reverse()), joint, "Reversing request order changed the observations");
+assert.deepEqual(joint.validIntervals, [[139200, 715200]]);
+assert.equal((joint.metadata.receipts as unknown[]).length, 2);
+assert(joint.tokens.every(t => t.evidenceDigest === joint.digest));
+assert.equal(joint.tokens.filter(t => t.normalized === "61").length, 1);
+assert(joint.tokens.some(t => t.startSample >= observed[0].end), "An inner window erased unrelated speech");
+assert.equal(joint.state, "partial");
+assert(joint.unresolved.includes("head-to-head") && joint.unresolved.includes("head"));
+assert(!joint.tokens.some(t => t.normalized === "head" || t.normalized === "head-to-head"));
+const extension = await prepareAudio({ ...profile, kind: "speech", provider: "groq", allowRemote: false,
+  start: observed[1].start, end: observed[1].end, prior: observed[0] });
+const oldToken = observed[0].tokens.find(t => t.normalized === "best")!;
+const newToken = extension.tokens.find(t => t.normalized === "best")!;
+assert(oldToken.id === newToken.id && oldToken.startSample !== newToken.startSample);
+const extended = mergeAudioEvidence([observed[0], extension]);
+assert(extended.tokens.some(t => t.id === oldToken.id));
+const overlap = { evidence: joint.digest, unresolved: joint.unresolved, retained: joint.tokens.length,
+  source: joint.validIntervals, preserved: oldToken.id };
+await writeFile(join(dir, "overlap.json"), JSON.stringify(joint, null, 2) + "\n");
+await writeFile(join(dir, "verified.json"), JSON.stringify({ digest, logs, overlap }, null, 2) + "\n");
 console.log(logs);

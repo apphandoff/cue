@@ -91,6 +91,8 @@ export interface AudioEvidence {
   digest: string;
   provider: string;
   sampleRate: typeof HZ;
+  /** Union of prepared source support, excluding missing ranges. */
+  validIntervals: Window[];
   start: number;
   end: number;
   state: "ready" | "silent" | "unvoiced" | "partial";

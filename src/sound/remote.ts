@@ -193,15 +193,18 @@ function uniquePairs(left: TimedToken[], right: TimedToken[]) {
 export function reconcileWindows(chunks: readonly Observation[]) {
   const dropped = new Set<TimedToken>();
   const conflicts = new Set<TimedToken>();
-  for (let i = 1; i < chunks.length; i++) {
-    const left = chunks[i - 1], right = chunks[i];
-    const start = right.send[0], end = left.send[1];
-    if (start >= end) continue;
-    const wordsA = left.words.filter(w => w.endSample > start);
-    const wordsB = right.words.filter(w => w.startSample < end);
+  const ordered = chunks.slice().sort((a, b) => a.send[0] - b.send[0] || b.send[1] - a.send[1]);
+  const context = (w: TimedToken, [a, b]: Window) => Math.min(midpoint(w) - a, b - midpoint(w));
+  for (const [i, left] of ordered.entries()) for (let j = i+1; j < ordered.length; j++) {
+    const right = ordered[j];
+    const start = right.send[0], end = Math.min(left.send[1], right.send[1]);
+    if (start >= end) break;
+    const intersects = (w: TimedToken) => w.endSample > start && w.startSample < end;
+    const wordsA = left.words.filter(intersects);
+    const wordsB = right.words.filter(intersects);
     const matched = new Set<TimedToken>();
     for (const [a, b] of uniquePairs(wordsA, wordsB)) {
-      dropped.add(end - midpoint(a) >= midpoint(b) - start ? b : a);
+      if (a !== b) dropped.add(context(a, left.send) >= context(b, right.send) ? b : a);
       matched.add(a); matched.add(b);
     }
     for (const word of [...wordsA, ...wordsB]) {
@@ -212,7 +215,7 @@ export function reconcileWindows(chunks: readonly Observation[]) {
       conflicts.add(word);
     }
   }
-  const tokens = chunks.flatMap(chunk => chunk.words.filter(w => !dropped.has(w) && !conflicts.has(w)))
+  const tokens = [...new Set(ordered.flatMap(chunk => chunk.words.filter(w => !dropped.has(w) && !conflicts.has(w))))]
     .sort((a, b) => a.startSample - b.startSample || a.endSample - b.endSample);
   return { tokens, unresolved: [...conflicts].map(w => w.original),
     gaps: [...conflicts].map(w => [w.startSample, w.endSample] as Window) };
