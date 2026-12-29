@@ -1,0 +1,7 @@
+{
+  "neuflow": {
+    "name": "neuflow_mixed.pth",
+    "url": "https://raw.githubusercontent.com/neufieldrobotics/NeuFlow_v2/204b5e3744461d90303b9ff82caa7a1bb56a2ca2/neuflow_mixed.pth",
+    "sha256": "76152c8068f247a7d073aa13e61da8cb4c3c6a798076d4dc8e20f7995fcc019f"
+  }
+}
