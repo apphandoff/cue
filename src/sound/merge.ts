@@ -34,7 +34,13 @@ function consolidate(events: AudioEvidence["transients"]) {
  * an extension. Only independently observed pauses survive the merge. */
 export function mergeAudioEvidence(windows: readonly AudioEvidence[]): AudioEvidence {
   const unique = new Map(windows.map(input => [input.digest, input]));
-  const inputs = [...unique.values()].sort((a,b) =>
+  // A reopened project may supply its last aggregate together with the same
+  // child observations. Never count a child a second time or duplicate a gap.
+  const included = new Set<string>();
+  for (const data of unique.values()) {
+    for (const child of (data.metadata.artifacts ?? []) as string[]) included.add(child);
+  }
+  const inputs = [...unique.values()].filter(input => !included.has(input.digest)).sort((a,b) =>
     a.start - b.start || b.end - a.end || a.digest.localeCompare(b.digest));
   if (!inputs.length) throw new SoundError("audio_empty", "No prepared sound intervals to merge.");
   const original = inputs[0].metadata;
@@ -84,7 +90,8 @@ export function mergeAudioEvidence(windows: readonly AudioEvidence[]): AudioEvid
   const metadata = {
     kind, source, stream, origin, channels, timeBase: [1, HZ], support: validIntervals,
     peak: Math.max(...inputs.map(input => Number(input.metadata.peak))),
-    artifacts: inputs.map(input => input.digest), gaps: uncertain, receipts: [...receipts.values()],
+    artifacts: [...new Set([...included, ...inputs.map(input => input.digest)])].sort(),
+    gaps: uncertain, receipts: [...receipts.values()],
     ...(receipts.size && { model: "whisper-large-v3", voiceBasis: "timed_words", pauseMaxDb: -36 }),
   };
   const digest = fingerprint([metadata, words, pauses, transients, unresolved]);

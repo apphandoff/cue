@@ -65,6 +65,9 @@ assert.deepEqual(short.transients, long.transients.filter(({ sample }) =>
 const joint = mergeAudioEvidence(observed);
 assert.deepEqual(mergeAudioEvidence(observed.slice().reverse()), joint, "Reversing request order changed the observations");
 assert.deepEqual(joint.validIntervals, [[139200, 715200]]);
+for (const duplicate of [observed, [observed[0]], [observed[1]]]) {
+  assert.deepEqual(mergeAudioEvidence([joint, ...duplicate]), joint, "Duplicate receipts changed the aggregate");
+}
 assert.equal((joint.metadata.receipts as unknown[]).length, 2);
 assert(joint.tokens.every(t => t.evidenceDigest === joint.digest));
 assert.equal(joint.tokens.filter(t => t.normalized === "61").length, 1);

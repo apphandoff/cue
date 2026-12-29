@@ -309,6 +309,9 @@ test("merging measured support preserves unobserved gaps and does not duplicate 
   assert.deepEqual(merged.transients.map(t => t.sample), [12845]);
   assert.deepEqual(mergeAudioEvidence([c,b,a]), merged);
   assert.deepEqual(mergeAudioEvidence([a,a]), a);
+  assert.deepEqual(mergeAudioEvidence([merged, a, c]), merged);
+  const pair = mergeAudioEvidence([a,b]), extended = mergeAudioEvidence([pair,c]);
+  assert.deepEqual(mergeAudioEvidence([extended, pair, b, c]), extended);
   assert.deepEqual(merged.pauses, []);
   assert.throws(() => mergeAudioEvidence([]), { code: "audio_empty" });
   const speech = await prepareAudio({ ...request, kind: "speech", start: 48000, end: 96500 });
