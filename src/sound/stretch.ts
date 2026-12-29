@@ -39,8 +39,13 @@ function align(tail: Float32Array, input: Float32Array, channels: number,
 /** A repeated high-frequency onset sounds like a second hit. Detect abrupt
  * rises relative to the previous 12.5 ms on *either* channel. A falling step
  * lacks the energy rise and cannot create a second protection interval. */
-export async function attacks(plane: Plane, start: number, length: number, signal?: AbortSignal, history = 0) {
+async function attacks(plane: Plane, start: number, length: number, signal?: AbortSignal,
+                              purpose: "stretch" | "marker" = "stretch") {
   const hop = 120, block = hop * 400, channels = plane.channels;
+  // A marker needs a measured predecessor and an attack above -60 dBFS.
+  // Exclude isolated codec pre-echo when a trim ends just before an impulse.
+  const history = purpose === "marker" ? 5 * hop : 0;
+  const floor = purpose === "marker" ? .001 : 1e-6;
   const recent = new Float64Array(5);
   const prior = new Float64Array(channels);
   let power = 0, index = 0;
@@ -55,14 +60,18 @@ export async function attacks(plane: Plane, start: number, length: number, signa
       for (let k = i; k < end; k++) {
         for (let c = 0; c < channels; c++) {
           const sample = values[k * channels + c];
-          const rise = Math.abs(sample - prior[c]);
+          // A compressed impulse may have a steeper falling edge one sample
+          // later. The marker follows rising magnitude, never the release.
+          const rise = purpose === "marker" ?
+            Math.abs(sample) - Math.abs(prior[c]) : Math.abs(sample - prior[c]);
           energy += sample * sample;
           if (rise > peak) { at = k; peak = rise; channel = c; }
           prior[c] = sample;
         }
       }
-      const baseline = Math.max(1e-14, power / recent.length);
-      if (base + at >= history && energy > baseline * 8 && peak > 1e-6 && peak * peak * hop > baseline * 12) {
+      const historyPower = purpose === "marker" ? recent.reduce((a,b) => a + b, 0) : power;
+      const baseline = Math.max(1e-14, historyPower / recent.length);
+      if (base + at >= history && energy > baseline * 8 && peak > floor && peak * peak * hop > baseline * 12) {
         const candidate = { at: base + at, channel, strength: peak * Math.log1p(energy / baseline) };
         const last = events.at(-1);
         if (last && candidate.at - last.at < 2400) {
@@ -75,6 +84,19 @@ export async function attacks(plane: Plane, start: number, length: number, signa
     }
   }
   return events;
+}
+
+/** Align analysis to the original recording. Local pre-roll distinguishes a
+ * genuine attack at the trim from a synthetic jump out of silence. Only
+ * onsets inside the requested half-open interval are ever published. */
+export async function observedOnsets(source: Plane, start: number, end: number, signal?: AbortSignal) {
+  const hop = 120, history = 600, separation = 2400;
+  const relative = start - source.origin - history - separation;
+  const a = source.origin + Math.max(0, Math.floor(relative / hop) * hop);
+  const b = Math.min(source.origin + source.samples, end + separation + hop);
+  const events = await attacks(source, a, b - a, signal, "marker");
+  return events.filter(e => a + e.at >= start && a + e.at < end)
+    .map(({ at, strength, channel }) => ({ sample: a + at, strength, channel }));
 }
 
 function position(source: number, length: number, target: number) {

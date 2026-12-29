@@ -314,3 +314,25 @@ test("merging measured support preserves unobserved gaps and does not duplicate 
   const speech = await prepareAudio({ ...request, kind: "speech", start: 48000, end: 96500 });
   assert.throws(() => mergeAudioEvidence([a, speech]), { code: "evidence_incompatible" });
 }));
+
+test("AAC priming, stream lag and range cuts never displace or duplicate an onset", () => temporary(async dir => {
+  const path = join(dir, "primed.m4a");
+  ffmpeg("-f", "lavfi", "-i", "aevalsrc=if(eq(n\\,12345)\\,0.5\\,0):s=48000:d=2", "-c:a", "aac", "-b:a", "192k", path);
+  const probe = execFileSync("ffprobe", ["-v", "error", "-select_streams", "a:0", "-read_intervals",
+    "%+#1", "-show_packets", "-of", "json", path], { encoding: "utf8", windowsHide: true });
+  const packet = JSON.parse(probe).packets[0];
+  assert(packet.pts < 0 && packet.side_data_list[0].skip_samples === -packet.pts);
+  const request = { path, digest: await fileHash(path), channels: 1, origin: 500, cacheDir: dir, kind: "transient" as const };
+  const actual = peakSample(path, 12345) + request.origin;
+  const full = await prepareAudio({ ...request, start: 0, end: 100000 });
+  const partial = await prepareAudio({ ...request, start: 10001, end: 16001 });
+  const exact = await prepareAudio({ ...request, start: actual, end: actual + 1 });
+  const before = await prepareAudio({ ...request, start: 0, end: actual });
+  const after = await prepareAudio({ ...request, start: actual + 1, end: 16001 });
+  assert.deepEqual(full.validIntervals, [[500, 96500]]);
+  assert.deepEqual(full.transients.map(t => t.sample), [actual]);
+  assert.deepEqual(partial.transients, full.transients);
+  assert.deepEqual(exact.transients, full.transients);
+  assert.deepEqual(before.transients, [], "An isolated codec precursor must not be accepted as the attack");
+  assert.deepEqual(after.transients, [], "An isolated decay must not be accepted as the attack");
+}));

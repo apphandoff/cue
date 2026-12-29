@@ -13,7 +13,7 @@ await mkdir(dir, { recursive: true });
 const digest = await fileHash(path);
 const allowRemote = process.argv.includes("--submit");
 const profile = { path, digest, origin: 0, stream: 1, channels: 2, cacheDir, language: "en" };
-const logs = [], observed: AudioEvidence[] = [];
+const logs = [], observed: AudioEvidence[] = [], acoustic: AudioEvidence[] = [];
 for (const [name, start, end] of [["desk", 144000, 480000], ["film", 139200, 715200]] as const) {
   const request = { ...profile, start, end, kind: "speech" as const, provider: "groq" as const };
   const data = await prepareAudio({ ...request, allowRemote });
@@ -39,6 +39,7 @@ for (const [name, start, end] of [["desk", 144000, 480000], ["film", 139200, 715
     assert.equal(observed.evidenceDigest, data.digest);
   }
   const transients = await prepareAudio({ ...profile, start, end, kind: "transient" });
+  acoustic.push(transients);
   assert(transients.transients.every(event => start <= event.sample && event.sample < end));
   const stats = execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-i", path, "-vn", "-af",
     "atrim=start_sample=" + start + ":end_sample=" + end +
@@ -57,6 +58,10 @@ for (const [name, start, end] of [["desk", 144000, 480000], ["film", 139200, 715
   logs.push({ name, start, end, evidence: data.digest, receipt: receipt.key, words: data.tokens.length,
     transients: transients.transients.length, pauses: data.pauses, peak, offline: replay.digest === data.digest });
 }
+const [short, long] = acoustic;
+assert(short.transients.length > 0);
+assert.deepEqual(short.transients, long.transients.filter(({ sample }) =>
+  sample >= short.start && sample < short.end), "The same onset changed across source windows");
 const joint = mergeAudioEvidence(observed);
 assert.deepEqual(mergeAudioEvidence(observed.slice().reverse()), joint, "Reversing request order changed the observations");
 assert.deepEqual(joint.validIntervals, [[139200, 715200]]);

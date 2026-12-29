@@ -1,7 +1,7 @@
 import { setImmediate } from "node:timers/promises";
 import { AudioSession, checkRange, fileHash, fingerprint, validateSource, type Plane } from "./io.js";
 import { HZ, SoundError, type AudioEvidence, type PrepareAudioRequest, type TimedToken, type Window } from "./types.js";
-import { attacks } from "./stretch.js";
+import { observedOnsets } from "./stretch.js";
 import { remoteSpeech } from "./remote.js";
 import { normalizeWord, survivingTokenIds } from "./words.js";
 
@@ -117,10 +117,10 @@ export async function prepareAudio(req: PrepareAudioRequest): Promise<AudioEvide
       if (result.unresolved.length) data.state = "partial";
       Object.assign(metadata, result.metadata, { gaps: result.gaps, voiceBasis: "timed_words", pauseMaxDb: -36 });
     } else if (levels.peak && req.kind === "transient") {
-      // Require a measured energy history. A new decoding window is not an attack.
-      const events = await attacks(source, start, end - start, req.signal, 600);
-      data.transients = events.map(({ at, strength, channel }) => ({ sample: start + at, strength, channel }));
+      data.transients = await observedOnsets(source, start, end, req.signal);
       metadata.method = "waveform-rise";
+      metadata.minRiseDb = -60;
+      metadata.historySamples = 600;
       if (!data.transients.length) data.state = "partial";
     }
     req.onProgress?.(2, 3);
