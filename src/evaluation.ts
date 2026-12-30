@@ -161,8 +161,15 @@ export class Session {
     if(!w)return initial;
     const d=this.driver(w),keys=d.keys.map(x=>({at:value(mul(x.at,[48000,1])),value:x.value as number}));
     return (sample:number)=>{
-      const j=keys.findIndex(x=>x.at>=sample);
-      if(j<0)return keys.at(-1)!.value;
+      // Seek to the first key at or after this sample. Mixes can begin
+      // mid-segment and join checks may visit the same span out of order.
+      let j=0,end=keys.length;
+      while(j<end){
+        const mid=Math.floor((j+end)/2);
+        if(keys[mid].at<sample)j=mid+1;
+        else end=mid;
+      }
+      if(j===keys.length)return keys[j-1].value;
       if(!j||keys[j].at===sample)return keys[j].value;
       const a=keys[j-1],b=keys[j];
       return curve(a.value,b.value,(sample-a.at)/48000,(b.at-a.at)/48000,d.ease);
