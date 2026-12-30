@@ -355,6 +355,20 @@ let device:Device;
 const report=(e:unknown)=>socket.send(JSON.stringify({error:e instanceof Error?e.message:String(e)}));
 socket.onopen=()=>{try{device=new Device();socket.send(JSON.stringify(device.info))}catch(e){report(e)}};
 
+// Only the returned readback moves to a worker. All uploads, drawing and
+// releases stay in device command order, even if packets finish out of order.
+const encoders:Worker[]=[];
+function encoder(serial:number){
+  const slot=serial%2;
+  if(!encoders[slot]){
+    const worker=encoders[slot]=new Worker(location.pathname+"/packet.js");
+    worker.onerror=e=>report(e.message);
+    worker.onmessageerror=()=>report("Invalid picture worker response");
+    worker.onmessage=e=>socket.send(e.data);
+  }
+  return encoders[slot];
+}
+
 // The provider already compressed native residuals. Keep the packet compressed
 // over the socket and inflate into a single, bounded upload in command order.
 async function unpackResidual(input:ArrayBuffer,[w,h]:Pair){
@@ -380,6 +394,7 @@ socket.onmessage=({data})=>{
     if(cmd.op==="source"&&cmd.plane.compression==="zlib")bytes=await unpackResidual(bytes!,cmd.plane.size);
     pending=undefined;
     const out=device.run(cmd,bytes);
-    if(out)socket.send(out);
+    if(cmd.op==="frame"&&out)
+      encoder(cmd.serial).postMessage({serial:cmd.serial,size:cmd.plan.size,pixels:out},[out.buffer]);
   }).catch(report);
 };

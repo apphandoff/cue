@@ -1,18 +1,20 @@
 import http from "node:http";
 import {once} from "node:events";
 import {randomUUID} from "node:crypto";
+import {basename} from "node:path";
 import {fileURLToPath} from "node:url";
-import {chromium,type Browser} from "playwright";
+import type {Browser} from "playwright";
 import {WebSocketServer,type WebSocket} from "ws";
 import {build} from "esbuild";
 import {checkAbort,fail,CueError} from "../errors.js";
 import type {DeviceInfo,GpuCommand,Mesh,FramePlan} from "./plan.js";
 import type {Picture} from "../media/decode.js";
 
-let script:Promise<string>|undefined;
+let scripts:Promise<Map<string,string>>|undefined;
 function bundle(){
-  return script??=build({entryPoints:[fileURLToPath(new URL("./device.ts",import.meta.url))],
-    bundle:true,write:false,target:"es2022",platform:"browser",format:"iife"}).then(b=>b.outputFiles[0].text);
+  const entries=["device","packet"].map(k=>fileURLToPath(new URL("./"+k+".ts",import.meta.url)));
+  return scripts??=build({entryPoints:entries,outdir:".",bundle:true,write:false,target:"es2022",
+    platform:"browser",format:"iife"}).then(b=>new Map(b.outputFiles.map(f=>[basename(f.path),f.text])));
 }
 function deferred<T>(){
   let resolve!:(v:T)=>void,reject!:(e:Error)=>void;
@@ -25,11 +27,12 @@ export class Gpu {
   private sendTo?:WebSocket;
   private browser?:Browser;
   private init=deferred<DeviceInfo>();
-  private frame?:ReturnType<typeof deferred<Buffer>>;
+  private serial=0;
+  private pending=new Map<number,ReturnType<typeof deferred<Buffer>>>();
   private error?:Error;
   private closed=false;
   private abort=()=>this.stop(new CueError({code:"cancelled",message:"Rendering cancelled.",severity:"error"},130));
-  private constructor(private signal?:AbortSignal){}
+  private constructor(private signal?:AbortSignal){this.init.promise.catch(()=>{})}
   info!:DeviceInfo;
   static async open(signal?:AbortSignal){
     checkAbort(signal);
@@ -43,15 +46,21 @@ export class Gpu {
   }
   private stop(error:Error){
     if(this.closed||this.error)return;
-    this.error=error;this.init.reject(error);this.frame?.reject(error);
+    this.error=error;this.init.reject(error);
+    for(const request of this.pending.values())request.reject(error);
+    this.pending.clear();
   }
   private async start(){
-    const source=await bundle();
+    const [source,{chromium}]=await Promise.all([bundle(),import("playwright")]);
     const token="/"+randomUUID();
     this.server=http.createServer((req,res)=>{
+      if(req.url===token+"/packet.js"){
+        res.writeHead(200,{"content-type":"text/javascript","cache-control":"no-store"});
+        res.end(source.get("packet.js"));return;
+      }
       if(req.url!==token){res.writeHead(404);res.end();return}
       res.writeHead(200,{"content-type":"text/html","cache-control":"no-store","referrer-policy":"no-referrer"});
-      res.end("<!doctype html><script>"+source+"</script>");
+      res.end("<!doctype html><script>"+source.get("device.js")+"</script>");
     });
     this.server.listen(0,"127.0.0.1");
     await once(this.server,"listening");
@@ -63,8 +72,12 @@ export class Gpu {
       this.sendTo=ws;
       ws.on("message",(data,binary)=>{
         if(binary){
-          if(!this.frame){this.stop(Error("Unrequested readback"));return}
-          this.frame.resolve(data as Buffer);
+          const packet=data as Buffer;
+          const serial=packet.length>=4?packet.readUInt32BE(0):-1;
+          const task=this.pending.get(serial);
+          if(!task){this.stop(Error("Unrequested picture packet"));return}
+          this.pending.delete(serial);
+          task.resolve(packet.subarray(4));
           return;
         }
         const msg=JSON.parse(data.toString());
@@ -78,15 +91,17 @@ export class Gpu {
     this.browser=await chromium.launch({headless:true,executablePath:exe,channel:exe?undefined:"chromium",
       args:["--enable-gpu","--ignore-gpu-blocklist","--force_high_performance_gpu","--disable-renderer-backgrounding",
         "--disable-background-timer-throttling","--disable-gpu-vsync",...(angle?["--use-angle="+angle]:[])]});
-    const page=await this.browser.newPage();
-    page.on("crash",()=>this.stop(Error("Rendering process crashed")));
-    page.on("pageerror",e=>this.stop(e));
-    this.init.promise.catch(()=>{});
+    this.browser.once("disconnected",()=>this.stop(Error("Rendering process disconnected")));
     this.signal?.addEventListener("abort",this.abort,{once:true});
     checkAbort(this.signal);
     const timeout=setTimeout(()=>this.stop(Error("WebGL initialization timed out")),30000);
     try{
-      await page.goto(origin+token);
+      // A managed Page enables Network events, duplicating every source and
+      // picture as base64 over the debugging pipe. Only launch the target.
+      // The private device socket owns readiness, errors and disconnection.
+      const control=await this.browser.newBrowserCDPSession();
+      try{await control.send("Target.createTarget",{url:origin+token})}
+      finally{await control.detach()}
       this.info=await this.init.promise;
     }finally{clearTimeout(timeout)}
   }
@@ -103,18 +118,20 @@ export class Gpu {
     this.send({op:"mesh",key,vertices:positions.length/3},Buffer.concat([bytes(positions),bytes(normals)]));
   }
   release(sources:string[],meshes:string[]){if(sources.length||meshes.length)this.send({op:"release",sources,meshes})}
-  async draw(plan:FramePlan,transfer:"srgb"|"bt709"){
-    if(this.frame)throw Error("GPU readback already in flight");
-    const waiting=this.frame=deferred<Buffer>();
+  draw(plan:FramePlan,transfer:"srgb"|"bt709"){
+    const serial=this.serial++;
+    const task=deferred<Buffer>();
+    this.send({op:"frame",serial,plan,transfer});
+    this.pending.set(serial,task);
     const timeout=setTimeout(()=>this.stop(Error("GPU readback timed out")),90000);
-    try{
-      this.send({op:"frame",plan,transfer});
-      const b=await waiting.promise;
-      if(b.length!==plan.size[0]*plan.size[1]*4)throw Error("Incomplete GPU readback");
-      return b;
-    }finally{this.frame=undefined;clearTimeout(timeout)}
+    const packet=task.promise.finally(()=>clearTimeout(timeout));
+    // A sibling may fail before the consumer reaches this slot in draw order.
+    packet.catch(()=>{});
+    return packet;
   }
   async close(){
+    if(this.closed)return;
+    this.stop(Error("Rendering device closed"));
     this.closed=true;
     this.signal?.removeEventListener("abort",this.abort);
     this.sendTo?.terminate();this.ws?.close();

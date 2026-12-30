@@ -208,7 +208,11 @@ async function decodeAudio(path: string, spec: MovieSpec) {
 export async function auditMovie(path: string, spec: MovieSpec) {
   const clock = deliveryClock(spec);
   const packets = await auditPackets(path, spec, clock);
-  const picture = await decodePicture(path, spec, clock);
-  const audio = spec.audio && packets.audio ? { ...packets.audio, ...await decodeAudio(path, spec) } : undefined;
-  return { ...packets, video: { ...packets.video, ...picture }, audio };
+  // Wait for both decoders to release the temporary file, including on failure.
+  const [picture,sound]=await Promise.allSettled([decodePicture(path,spec,clock),
+    spec.audio && packets.audio ? decodeAudio(path,spec) : undefined]);
+  if(picture.status==="rejected")throw picture.reason;
+  if(sound.status==="rejected")throw sound.reason;
+  const audio=sound.value&&packets.audio?{...packets.audio,...sound.value}:undefined;
+  return { ...packets, video: { ...packets.video, ...picture.value }, audio };
 }

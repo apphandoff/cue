@@ -39,6 +39,6 @@ export interface PlaneInfo {
 export type GpuCommand=
   | {op:"source";plane:PlaneInfo}
   | {op:"mesh";key:string;vertices:number}
-  | {op:"frame";plan:FramePlan;transfer:"srgb"|"bt709"}
+  | {op:"frame";serial:number;plan:FramePlan;transfer:"srgb"|"bt709"}
   | {op:"release";sources:string[];meshes:string[]};
 export interface DeviceInfo {renderer:string;samples:number;maxTexture:number;precision:number}
