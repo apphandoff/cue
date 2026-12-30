@@ -1,0 +1,22 @@
+# Cue v1 | Direction and decision record
+
+PLANNER.md defines the sequence. GOAL.md defines the review bar. The two design essays in _not_for_coder set the capability floor. Keep the working public JSON contract. A named change is one atomic patch. Use the essays for meaning, particularly source facts vs decisions vs evaluated pictures. The newer speech and compute boundaries win. The earlier first-version freeze ended at 51cce30.
+
+## Release rule
+
+A stage earns the next only after independent blind direction, optical review under stress and revision speed plus integrity all pass. The director owns this ledger and the private holdout. Astra owns implementation, removal of obsolete paths, caller docs and reproducible development evidence. Only send Astra the active outcome and measurements.
+
+1. **Direction, believable edges and delivery** must hold together from raw media. See core.md. Keep the useful existing camera, text, media, sound and compositing behavior intact.
+2. **Shared geometry** must keep an approaching person moving against a stable room in one supported basis. Prove a sloping translucent crossing within one frame and independent editable children under parent camera, lock, orbit and reframing. Verify keyed collections, local exceptions and all five distribution rules. No real depth claim from a flat cutout.
+3. **New behavior and attachment** must let a caller invent, revise and reuse a bounded versioned tool over fields and relationships. Reorder without losing a member override. Keep live type and video pinned to a moving plane and a supported deforming mesh, including a camera move through a live plate.
+4. **Optics and the film** must use that same geometry for focus and world light. Check receiver orientation, shadow support, focus pulls, independent mixed surfaces, native texture and exact zero power. Then release the unseen material once for a coherent interview with real recuts, coupled speech and pause events, crossings, a new tool, an integrated plate or optics and ducked sound. Stop when the original and two or three real revisions jointly pass.
+
+## What counts
+
+- A zero-context caller gets only the public contract, source paths, a new editorial brief and the allowed analysis budget. No prior layouts, transcript, project, renders, source coordinates or private engine access. Holdout identities and shot boundaries are withheld from implementation. Preserve the exposure history. Failed attempts cannot become fresh trials by renaming them.
+- Count every public request including failed calls, discovery, evidence, inspect, both exports and the change. Aim for at most 12 total including the final revisions. A graph transaction can express many simultaneous decisions. A hidden request loop, a fixture generator, a prepared project, a preset or moving creative work outside the API invalidates the trial. Save each input, result, wall time and ordered decision. Separate independent post-trial controls from the caller's count.
+- Watch the encoded output muted at 1×. Inspect one compact strip plus the worst changing boundaries against a clean plate, a control and adjacent frames. State the time, region, expectation, observed failure and repair. Match the authored material's contrast, edge spread, grain, occlusion, contact and motion exposure to the photographed scene. Treat a missing, frozen, unreadable or clipped effect as a failed shot.
+- Pin the old revision and compare after reopening with the picture cache off. Compare decoded like with like. Require equality for repeated rendered samples in the same encoding, untouched frames and unchanged audio. Compare lossless seeks to their pre-encode reference and decoded movie seeks to linear decode. Report codec residuals separately. Verify frame timestamps, sample bounds, cut continuity and duck response via FFmpeg/ffprobe text only.
+- Compare fixed source, size, device, quality, shutter, filters, encoding, cache state and work. Attribute startup, analysis, planning, rendering, readback, audio, encode and audit separately without summing overlapping stages. Name the work that vanished. Reject speed paid for by weaker pictures, less motion or hidden preparation.
+
+Keep large data and diagnostics in ignored _test/runs. No UI, auto composition, imported full-scene CV, local speech, arbitrary host code, credential output or publishing footage. Review actual diff, removal and performance at each handoff. No new feature after acceptance.
