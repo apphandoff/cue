@@ -170,11 +170,19 @@ void main(){
     vec4 sum=c;float w=1.;
     float inv=.5/(args.z*args.z);
     int r=int(ceil(3.*args.z));
+    ivec2 size=textureSize(a,0);
+    int lo=args.x>0.?int(gl_FragCoord.x):int(gl_FragCoord.y);
+    int hi=(args.x>0.?size.x:size.y)-1-lo;
     // Pair adjacent taps at their exact weighted centroid for bilinear sampling.
     for(int j=1;j<=r;j+=2){
       float i=float(j),u=exp(-inv*i*i),v=j<r?exp(-inv*(i+1.)*(i+1.)):0.;
-      vec2 d=args.xy*(i+v/(u+v));
-      sum+=(sampleAt(a,uv-d)+sampleAt(a,uv+d))*(u+v);w+=2.*(u+v);
+      if(u==0.)break;
+      float t=v/(u+v);
+      vec2 d=args.xy*(i+t);
+      // CLAMP_TO_EDGE repeats the last texel when the second tap is outside.
+      // Keep only the first tap's share there, with transparent padding beyond.
+      float left=j<lo?1.:j==lo?1.-t:0.,right=j<hi?1.:j==hi?1.-t:0.;
+      sum+=(texture(a,uv-d)*left+texture(a,uv+d)*right)*(u+v);w+=2.*(u+v);
     }
     result=sum/w;return;
   }
