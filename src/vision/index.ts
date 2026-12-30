@@ -52,6 +52,8 @@ async function shaFile(filename: string, signal?: AbortSignal) {
   return digest.digest('hex')
 }
 
+const workerEntry = (req: VisionRequest)=>req.kind==='isolate_subject'&&req.previous?'temporal':'worker'
+
 function profile(req: VisionRequest): {provider: string, models: string[], modules: string[]} {
   switch (req.kind) {
     case 'track_point': case 'track_surface':
@@ -68,7 +70,7 @@ function profile(req: VisionRequest): {provider: string, models: string[], modul
       if (req.previous && provider!=='edgesam-matanyone-e')
         throw new VisionError('prompt_required','Temporal separation needs a prompted subject')
       const models = req.previous?[]:provider==='rvm'?['rvm']:['edgesam_encoder','edgesam_decoder','matanyone_e','matanyone_e_source']
-      const modules = req.previous?['temporal','edges','transport']:['inference','edges','transport','matte']
+      const modules = req.previous?['edges','transport']:['inference','edges','transport','matte']
       if (flow==='neuflow-v2') {models.push('neuflow'); modules.push('flow_neuflow')}
       return {provider,models,modules}
     }
@@ -165,8 +167,7 @@ export async function readVisionPlane(dir: string, plane: VisionPlane): Promise<
 
 async function executeWorker(executable: string, request: VisionRequest, temp: string, opt: VisionOptions,
   key: string, models: Record<string,Model>) {
-  const entry=request.kind==='isolate_subject'&&request.previous?'temporal.py':'worker.py'
-  const child = spawn(executable,['-B',path.join(home,entry)],{
+  const child = spawn(executable,['-B',path.join(home,workerEntry(request)+'.py')],{
     stdio:['pipe','pipe','pipe'], windowsHide:true,
     env:workerEnvironment(),
   })
@@ -295,7 +296,7 @@ export async function prepareVision(req: VisionRequest, opt: VisionOptions): Pro
   const {executable,...versions} = await runtime(await interpreter(opt),packages,opt.signal)
   for (const name of packages) if (!versions.packages[name])
     throw new VisionError('vision_runtime_missing','Missing vision dependency',name)
-  const kernels = Object.fromEntries(await Promise.all(['worker','common',...modules].map(async m=>
+  const kernels = Object.fromEntries(await Promise.all([workerEntry(req),'common',...modules].map(async m=>
     [m,hash(await readFile(path.join(home,m+'.py'),'utf8').then(s=>s.replace(/\r\n/g,'\n')))])))
   const provenance = {provider,models:selected,versions,kernels}
   const input = {...req,provider,source}

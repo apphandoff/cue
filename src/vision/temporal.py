@@ -47,9 +47,9 @@ def witness(source, flow, current, peer, x, y):
     u, v = np.clip(np.floor(xy/scale).astype(int), 0, np.array(source.size)-1).T
     # A registered opaque peer is a direct foreground observation only.
     # Its background still needs an independent, visible interior nearby.
-    ok &= (peer.validity[v, u] != 0) & (peer.confidence[v, u] >= 16)
     matte = peer.rgba[:, :, 3].astype(np.float32)
     a = matte[v, u]
+    ok &= (peer.validity[v, u] == np.where(a==1., 128, 255)) & (peer.confidence[v, u] >= 16)
     image = source.linear_at(peer.frame, u, v)
     guides = []
     for foreground in (True, False):
@@ -61,7 +61,12 @@ def witness(source, flow, current, peer, x, y):
         clean = (peer.validity[gy, gx] == (128 if foreground else 255)) & (matte[gy, gx] == int(foreground))
         clean &= (peer.confidence[gy, gx] >= 128) & (np.linalg.norm(samples-guide[:, None], axis=2) < .055)
         n = clean.sum(axis=1)
-        ok &= near & (n >= 2)
+        # Nearest-side fallback can return a seed more than once. Only
+        # accept a single coordinate when observing that exact interior.
+        direct = clean & (gx == u[:, None]) & (gy == v[:, None])
+        labels = gx+gy*source.size[0]
+        distinct = np.max(np.where(clean, labels, -1), axis=1) > np.min(np.where(clean, labels, np.inf), axis=1)
+        ok &= near & (distinct | direct.any(axis=1))
         guides.append((samples*clean[:, :, None]).sum(axis=1)/np.maximum(n[:, None], 1).astype(np.float32))
     fg, bg = guides
     ok &= norm(image-bg-a[:, None]*(fg-bg)) < .075
@@ -168,7 +173,7 @@ def prepare(job):
                 job.progress("temporal_edges", i-min(targets), max(targets)-min(targets)+1)
     recovered = sum(sample.get("support", {}).get("temporalEdges", {}).get("recovered", 0)
                     for sample in job.result.values())
-    job.provenance["temporalEdges"] = dict(version=1, parent=prior["digest"], recovered=recovered)
+    job.provenance["temporalEdges"] = dict(version=1, parent=prior["digest"], key=prior["key"], recovered=recovered)
     job.finish(prior["method"], limitations=prior.get("limitations", []),
                confidence_source=provenance["confidenceSource"])
 
