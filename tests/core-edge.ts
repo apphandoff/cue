@@ -1,4 +1,4 @@
-/** Replay on a fresh copy of the locked edit. tsx tests/core-edge.ts core-witness-<run> [--png] */
+/** Replay on a fresh copy of the locked edit. tsx tests/core-edge.ts core-witness-<run> [--png] [--temporal] */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -15,20 +15,24 @@ const edit=(name:string)=>{
   return project;
 };
 const park=edit("park"),desk=edit("desk");
-for(const [name,p] of [["desk",desk],["park",park]] as const){
+async function replay(name:"desk"|"park",base:number,label:string){
+  const p=name==="desk"?desk:park;
   const req=read(name),expected=read(name+".reply");
-  const reply=await p.send(name+"-lock",req,3);
+  const reply=await p.send(label+"-lock",{...req,base},3);
   assert.equal(reply.state,"rejected");
-  assert.equal(reply.rev,req.base);
+  assert.equal(reply.rev,base);
   const got=reply.diagnostics[0],want=expected.diagnostics[0];
   for(const key of ["code","node","requestId","project"] as const)assert.deepEqual(got[key],want[key]);
   const hit=got.observed as Record<string,unknown>;
   assert.deepEqual(hit.sourceBox,want.observed.sourceBox);
   assert.deepEqual(hit.outputBox,want.observed.outputBox);
-  const after=await p.send(name+"-head",{op:"inspect"},0,true);
-  assert.equal(after.rev,req.base);
+  const after=await p.send(label+"-head",{op:"inspect"},0,true);
+  assert.equal(after.rev,base);
   for(const {id} of req.add)assert.ok(!after.result.nodes[id]);
 }
+
+await replay("desk",13,"desk");
+await replay("park",2,"park");
 
 const {file,send,save}=desk;
 const band=(id:string,[x,y,r,b]:number[],fill:string,at:string,until:string)=>({
@@ -41,14 +45,21 @@ async function refusals(base:number){
   assert.equal(gap.diagnostics[0].code,"matte_gap");
   assert.equal(gap.diagnostics[0].observed,"identity_lost");
   assert.deepEqual(gap.diagnostics[0].project,[[13,3],[13,3]]);
+  assert.deepEqual(gap.diagnostics[0].source,{asset:"desk",ticks:[580000,581000],timeBase:[1,30000]});
   const unknown=await send("chair-"+base,{op:"apply",base,add:[
     band("mesh",[180,980,400,1160],"#FFFFFF","136f","153f")
   ]},3);
   assert.equal(unknown.diagnostics[0].code,"background_unsupported");
   assert.equal(unknown.diagnostics[0].node,"mesh");
+  // Recovery of one mixed sample cannot certify its surrounding footprint.
+  const edge=await send("finger-"+base,{op:"apply",base,add:[
+    band("fingerEdge",[270,1064,310,1090],"#FFFFFF","140f","141f")
+  ]},3);
+  assert.equal(edge.diagnostics[0].code,"background_unsupported");
+  assert.equal(edge.diagnostics[0].node,"fingerEdge");
   const head=await send("head-"+base,{op:"inspect"},0,true);
   assert.equal(head.rev,base);
-  assert.ok(!head.result.nodes.lost&&!head.result.nodes.mesh);
+  assert.ok(!head.result.nodes.lost&&!head.result.nodes.mesh&&!head.result.nodes.fingerEdge);
 }
 await refusals(13);
 
@@ -78,4 +89,16 @@ async function control(base:number){
     }
   }
 }
-await control(13);
+if(process.argv.includes("--temporal")){
+  const request={op:"prepare" as const,edges:"temporal" as const,targets:["speaker"]};
+  const prepared=await send("prepare",{...request,base:13,range:["130f","183f"]});
+  assert.equal(prepared.state,"partial");
+  assert.equal(prepared.result.tasks[0].gaps[0].code,"identity_lost");
+  const base=prepared.rev!;
+  await replay("desk",base,"temporal");
+  await refusals(base);
+  const parkAttempt=await park.send("park-prepare",{...request,base:2,range:["0f","60f"]},3);
+  assert.equal(parkAttempt.diagnostics[0].code,"prompt_required");
+  await replay("park",2,"unprompted");
+  await control(base);
+}else await control(13);
