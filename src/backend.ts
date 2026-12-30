@@ -10,6 +10,7 @@ import {inputsFor} from "./inputs.js";
 import {selector,dialogue} from "./anchors.js";
 import {Session} from "./evaluation.js";
 import {validate} from "./validate.js";
+import {explainFailure} from "./diagnostic-support.js";
 import {inspect,measure,type Query} from "./queries.js";
 import {render,type RenderRequest} from "./render.js";
 import {prepare,invalidate,type PrepareRequest} from "./prepare.js";
@@ -69,7 +70,7 @@ const requests=z.discriminatedUnion("op",[
   z.strictObject({...fields,op:z.literal("prepare"),base:integer,targets:z.array(str).min(1),range:interval,
     language:str.optional(),allowRemote:z.array(z.literal("speech")).optional()}),
   z.strictObject({...query,op:z.literal("inspect")}),
-  z.strictObject({...query,op:z.literal("measure"),what:z.enum(["box","words","pauses","transients","track","projection",
+  z.strictObject({...query,op:z.literal("measure"),range:interval.optional(),what:z.enum(["context","box","words","pauses","transients","track","projection",
     "plan","time","outline","coverage","source","value"]).optional(),point:z.tuple([scalar,scalar,scalar]).optional()}),
   z.discriminatedUnion("kind",[
     z.strictObject({...delivery,cache,kind:z.literal("mp4"),size:size.optional(),range:interval.optional(),transfer:z.literal("bt709").optional()}),
@@ -142,7 +143,13 @@ export async function execute(directory:string,input:Request,opt:ExecuteOptions=
       const {project:p,patch,changed}=applyDirect(old,{add:r.add as GraphMutation["add"],set:r.set,remove:r.remove});
       const s=new Session(dir,p);
       invalidate(s);
-      const diagnostics=validate(s);
+      let diagnostics:Diagnostic[];
+      try{diagnostics=validate(s)}
+      catch(err){
+        try{explainFailure(s,err,signal)}
+        catch{checkAbort(signal)} // A second invalid dependency cannot replace the first failure.
+        throw err;
+      }
       const impact=affected(dir,old,p,changed);
       const dependencies=Object.fromEntries(inputsFor(s,impact.nodes.filter(id=>p.nodes[id])).map(({key})=>[key,p.bindings[key]??[]]));
       rev=await publish(dir,p,{op,base:r.base,changed,patch:{...patch,dependencies},affected:impact},signal);
@@ -157,7 +164,7 @@ export async function execute(directory:string,input:Request,opt:ExecuteOptions=
       const {result,diagnostics}=inspect(s,r);
       return ready(op,rev,result,diagnostics,diagnostics.length?"partial":"ready");
     }
-    const data=measure(s,r);
+    const data=await measure(s,r,signal);
     const incomplete=data.state==="partial"||data.state==="silent";
     return ready(op,rev,data,incomplete?[{severity:"warning",code:data.state==="silent"?"speech_silent":"evidence_partial",
       message:"Only the reported intervals have observations.",observed:data.gaps}]:[],incomplete?"partial":"ready");

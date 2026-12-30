@@ -5,6 +5,7 @@ import {fail} from "./errors.js";
 import {checked,instant,mediaNode,type AnchorSelector,type Instant} from "./graph.js";
 import {readBlob,type Project,type Artifact} from "./project.js";
 import {HZ,normalizeWord,type AudioEvidence} from "./sound/index.js";
+import {hash} from "./io.js";
 
 export type Timing = {p:Project;dir:string;occurrence:(id:string)=>Occurrence;window:(id:string)=>Range};
 export function dialogue(p:Project,clip?:string) {
@@ -91,7 +92,10 @@ export function measuredAudio(ctx:Timing,clip:string,kind:"speech"|"transient"="
     inverseCandidates(occ,{start,end,peak}).result.map(t=>({...t,source:[start,end],clip})):[];
   const words=data.tokens.flatMap(x=>mapped(x.startSample,x.endSample,x.peakSample)
     .map(t=>({...t,word:x.original,normalized:x.normalized,token:x.id})));
-  const pauses=data.pauses.flatMap(([start,end])=>mapped(start,end));
+  // Pauses have no provider token. Pin the measured sample pair to its
+  // recording so removing earlier pauses cannot silently change this one.
+  const pauses=data.pauses.flatMap(([start,end])=>mapped(start,end).map(t=>({...t,
+    token:"pause-"+hash([a.assetDigest,a.stream,start,end])})));
   const transients=data.transients.flatMap(x=>mapped(x.sample,x.sample).map(t=>({...t,strength:x.strength,channel:x.channel})));
   const unresolved=view.gaps.some(g=>g.code==="speech_ambiguous")?data.unresolved.slice():[];
   // A reconciled word may itself touch a disputed boundary. Its timing is
@@ -128,7 +132,8 @@ export function resolve(ctx:Timing,raw:Instant):Rat {
   const kind=a.transient?"transient":"speech",requestId=kind+":"+clip;
   const measured=measuredAudio(ctx,clip,kind);
   if(measured.state==="silent")fail("speech_silent","The requested audio interval is silent.",{node:clip,requestId},3);
-  const matches=a.transient?measured.transients:a.pause?measured.pauses:
+  const pauseToken=a.token?.startsWith("pause-");
+  const matches=a.transient?measured.transients:a.pause?measured.pauses:pauseToken?measured.pauses.filter(t=>t.token===a.token):
     measured.words.filter(t=>a.token?t.token===a.token:t.normalized===normalizeWord(a.word!));
   const nth=a.transient??a.pause??a.nth;
   const m=nth?matches[nth-1]:matches.length===1?matches[0]:undefined;
@@ -136,7 +141,7 @@ export function resolve(ctx:Timing,raw:Instant):Rat {
     const ambiguous=a.word?measured.unresolved.some(t=>normalizeWord(t)===normalizeWord(a.word!)):measured.unresolved.length;
     const missing=measured.gaps.find(g=>g.code==="evidence_pending");
     if(missing&&(nth||!matches.length)&&!(a.word&&ambiguous))pending(requestId,clip,missing.range);
-    const code=a.transient?"transient_missing":a.pause?"pause_missing":!nth&&matches.length>1?"word_ambiguous":
+    const code=a.transient?"transient_missing":a.pause||pauseToken?"pause_missing":!nth&&matches.length>1?"word_ambiguous":
       ambiguous?"speech_ambiguous":"word_missing";
     fail(code,"No unique supported speech or audio anchor.",{node:clip,requestId,observed:{selector:a,candidates:matches},
       repair:"Measure the prepared interval and select a token or an explicit ordinal."},3);

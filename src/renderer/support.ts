@@ -3,10 +3,15 @@ import type {Layer,Mesh} from "./plan.js";
 import type {Pair} from "../media/index.js";
 
 type Rect=[number,number,number,number]; // left, top, right, bottom
-function projected(m:M4,l:number,t:number,r:number,b:number):Rect {
+export type GapHit={node:string;sourceBox:Rect;outputBox:Rect};
+export function projected(m:M4,l:number,t:number,r:number,b:number):Rect {
   const q=[project(m,l,t),project(m,r,t),project(m,l,b),project(m,r,b)];
   return [Math.min(...q.map(p=>p[0])),Math.min(...q.map(p=>p[1])),
     Math.max(...q.map(p=>p[0])),Math.max(...q.map(p=>p[1]))];
+}
+/** A native pixel extends another half pixel on each side under bilinear sampling. */
+export function gapFootprint(source:M4,size:Pair,[x,y,w,h]:Rect) {
+  return projected(source,(x-.5)/size[0],(y-.5)/size[1],(x+w+.5)/size[0],(y+h+.5)/size[1]);
 }
 function overlaps([l,t,r,b]:Rect,[x,y,u,v]:Rect) {
   return l<u&&r>x&&t<v&&b>y;
@@ -30,7 +35,7 @@ function touches([l,t,r,b]:Rect,points:number[],i:number) {
  * holes and the stroke mesh can extend past the fill. Filters on any enclosing
  * group expand the footprint. A texture can occupy its entire projected mesh. */
 export function unsupportedInk(layers:Layer[],meshes:Map<string,Mesh>,source:M4,size:Pair,
-                               gaps:Rect[],design:Pair,pixel:number){
+                               gaps:Rect[],design:Pair,pixel:number,collect?:(hit:GapHit)=>void){
   const draws:{id:string;hits:(box:Rect)=>boolean}[]=[];
   function add(layer:Layer,pad:number):void {
     // A clip or coverage mask can only remove ink.
@@ -65,11 +70,17 @@ export function unsupportedInk(layers:Layer[],meshes:Map<string,Mesh>,source:M4,
   }
   layers.forEach(layer=>add(layer,pixel));
   const canvas:Rect=[0,0,...design];
+  let first:GapHit|undefined;
   for(const gap of gaps){
-    const [x,y,w,h]=gap;
-    // A native pixel extends another half pixel on each side under bilinear sampling.
-    const box=projected(source,(x-.5)/size[0],(y-.5)/size[1],(x+w+.5)/size[0],(y+h+.5)/size[1]);
+    const box=gapFootprint(source,size,gap);
     if(!overlaps(box,canvas))continue;
-    for(const d of draws)if(d.hits(box))return {node:d.id,sourceBox:gap,outputBox:box};
+    for(const d of draws)if(d.hits(box)){
+      const hit={node:d.id,sourceBox:gap,outputBox:box};
+      if(!collect)return hit;
+      collect(hit);
+      first??=hit;
+      break;
+    }
   }
+  return first;
 }

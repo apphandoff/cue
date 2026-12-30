@@ -1,4 +1,5 @@
-import {contains, tick} from "./clock.js";
+import {contains, tick,type Rat} from "./clock.js";
+import {context} from "./context.js";
 import {CueError,fail,type Diagnostic} from "./errors.js";
 import {address,getNode,pathOf,type Address} from "./direct.js";
 import {inputsFor,bindingEvidence} from "./inputs.js";
@@ -14,7 +15,8 @@ import {hash} from "./io.js";
 
 export interface Query {
   id?:string;path?:string;at?:Instant;point?:[number,number,number];
-  what?:"box"|"words"|"pauses"|"transients"|"track"|"projection"|"plan"|"time"|"outline"|"coverage"|"source"|"value";
+  range?:[string|Rat,string|Rat];
+  what?:"context"|"box"|"words"|"pauses"|"transients"|"track"|"projection"|"plan"|"time"|"outline"|"coverage"|"source"|"value";
 }
 function selected(s:Session,r:Query) {
   if(r.id&&r.path)fail("query_invalid","Specify a single ID or path.");
@@ -190,7 +192,13 @@ export function inspect(s:Session,r:Query) {
   return {diagnostics,result};
 }
 
-export function measure(s:Session,r:Query):Record<string,unknown> {
+export async function measure(s:Session,r:Query,signal?:AbortSignal):Promise<Record<string,unknown>> {
+  if(r.what==="context"){
+    if(!r.id||!!r.range===(r.at!==undefined)||r.point||r.path)
+      fail("query_invalid","Use a video ID with a project range or a single instant for context.");
+    return context(s,r.id,r.range,r.at,signal);
+  }
+  if(r.range)fail("query_invalid","Only context accepts a measurement range.");
   if(r.what==="plan"||r.what==="time") {
     if(r.id||r.path||r.point||r.at===undefined)fail("query_invalid","Use at alone for a plan or time measurement.");
     const at=s.time(r.at);

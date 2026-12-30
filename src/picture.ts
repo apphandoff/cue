@@ -9,7 +9,7 @@ import {fail} from "./errors.js";
 import {cmp,add,sub,mul,div,max,min,rat,tick,frame,value,decimal,type Rat} from "./clock.js";
 import {type RGBA} from "./color.js";
 import {hash,sha} from "./io.js";
-import {unsupportedInk} from "./renderer/support.js";
+import {unsupportedInk,type GapHit} from "./renderer/support.js";
 import {point4} from "./renderer/mat.js";
 import {orderPlanes} from "./renderer/planes.js";
 import {observation} from "./observations.js";
@@ -43,7 +43,7 @@ export class Picture {
   private sources=new Map<string,SampleRef>();
   private subjects=new Map<string,Subject>();
   private renderSize:Pair;
-  constructor(readonly session:Session){this.renderSize=session.p.format.size}
+  constructor(readonly session:Session,private collect?:(hit:GapHit)=>void){this.renderSize=session.p.format.size}
   private subject(e:Evaluation,v:NodeOf<"video">,id:string,art:Visual[]):Draw["split"] {
     const {artifact,sample,ref,clip}=observation(e,id);
     const {matte,confidence,validity}=sample.planes??{},sep=sample.separation;
@@ -57,7 +57,7 @@ export class Picture {
         fail("background_unsupported","No measured background residual for this frame.",{node:id,requestId:id,project:[e.t,e.t],observed:ref.pts},3);
       if(sep.gaps?.length){
         const hit=unsupportedInk(behind,this.meshes,sourceMatrix(e,v),artifact.size,sep.gaps,e.format.size,
-          e.format.size[0]/this.renderSize[0]);
+          e.format.size[0]/this.renderSize[0],this.collect);
         if(hit)fail("background_unsupported","A mixed edge lacks a supported background under this artwork.",{
           node:hit.node,requestId:id,project:[e.t,e.t],observed:hit,
           repair:"Choose a supported region or refine the foreground prompts."},3);

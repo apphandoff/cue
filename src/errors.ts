@@ -6,6 +6,7 @@ export interface Diagnostic {
   node?: string; address?: string; requestId?: string; span?: SourceSpan;
   project?: unknown; source?: unknown; uv?: number[];
   observed?: unknown; required?: unknown; repair?: string;
+  support?: import("./diagnostic-support.js").FailureSupport;
 }
 export type StatusCode = 2 | 3 | 4 | 5 | 130;
 export class CueError extends Error {
