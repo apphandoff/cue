@@ -9,11 +9,12 @@ import {audioArtifact,audioDomain,coverage} from "./anchors.js";
 import {identity,visionTask,dataFor,description,compatible,visionSlices} from "./observations.js";
 import {evidence,mediaNode} from "./graph.js";
 import {HZ,prepareAudio,mergeAudioEvidence} from "./sound/index.js";
-import {prepareVision,readVisionArtifact} from "./vision/index.js";
+import {prepareVision,readVisionArtifact,type VisionOptions} from "./vision/index.js";
 import {validate} from "./validate.js";
 
 export interface PrepareRequest {
   targets:string[];range:[string|Rat,string|Rat];allowRemote?:"speech"[];language?:string;
+  edges?:"temporal";
 }
 function audioID(s:Session,clip:string,kind:string,language?:string){
   const asset=s.occurrence(clip).asset;
@@ -57,13 +58,20 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
     fail("evidence_range","Choose an increasing interval inside the project.",{project:range});
   const consumers=new Set<string>(),plan=inputsFor(s,r.targets,consumers);
   if(!plan.length)fail("targets_required","Choose a track, matte, speech:clip, transient:clip or a consumer of evidence.");
+  if(r.edges)for(const task of plan){
+    if(task.kind!=="vision"||task.n.type!=="matte"||!task.n.seed||task.n.provider==="rvm")
+      fail("prompt_required","Temporal separation requires a selected subject with an interior prompt.",
+        {node:task.key,repair:"Prepare a prompted matte directly. A preview does not identify the subject."},3);
+  }
   if(r.language&&!plan.some(t=>t.kind==="speech"))fail("language_invalid","Only speech preparation accepts language.");
   const diagnostics:Diagnostic[]=[],done:Record<string,unknown>[]=[],deps:string[]=[];
   const changed:string[]=[],domains=new Map<string,Range>();
   function report(key:string,a:Artifact,cached:boolean) {
     deps.push(a.digest);
     const {domain,valid,gaps,state}=a;
-    done.push({target:key,provider:a.method,source:a.source,domain,valid,gaps,state,digest:a.digest,cached});
+    const temporalEdges=r.edges?dataFor(s,a).provenance.temporalEdges:undefined;
+    done.push({target:key,provider:a.method,source:a.source,domain,valid,gaps,state,digest:a.digest,cached,
+      ...temporalEdges?{temporalEdges}:{}});
     if(state!=="ready")diagnostics.push({code:state==="silent"?"speech_silent":"evidence_partial",severity:"warning",
       node:key,message:"Only the reported intervals have evidence.",observed:gaps});
   }
@@ -78,7 +86,9 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
       domain=target.domain;
       const folder=path.join(dir,"vision");
       const slices=visionSlices(s,task.n,domain);
-      if(slices.length&&slices.every(a=>a.state==="ready"&&compatible(s,task.n,p.artifacts[a.digest]))) {
+      const complete=slices.length>0&&slices.every(a=>compatible(s,task.n,p.artifacts[a.digest])&&
+        (r.edges?!a.gaps.some(g=>g.code==="evidence_pending"):a.state==="ready"));
+      if(complete&&(!r.edges||slices.every(a=>dataFor(s,a).provenance.temporalEdges))) {
         for(const slice of slices) {
           const data=dataFor(s,slice);
           await readVisionArtifact(folder,data.key,data.digest);
@@ -88,11 +98,18 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
         progress?.("verified",i+1,plan.length,"tasks");
         continue;
       }
-      cached=false;
-      const data=await prepareVision(target.request,{dir:folder,signal,onProgress:event=>{
+      // An existing observation owns its own reference, even if this request
+      // only visits a subrange. Never splice identity across two observations.
+      if(r.edges&&slices.length&&(!complete||slices.length!==1))
+        fail("edge_observation","Refine one prepared subject interval at a time.",
+          {node:key,source:domain,observed:slices.map(a=>a.domain)},3);
+      const options:VisionOptions={dir:folder,signal,onProgress:event=>{
         if(event.stage==="cached")cached=true;
         progress?.(event.stage,event.completed,event.total,event.unit);
-      }});
+      }};
+      const previous=r.edges?(slices.length?dataFor(s,slices[0]):await prepareVision(target.request,options)):undefined;
+      cached=false;
+      const data=await prepareVision(previous?{...target.request,ref:previous.ref,previous}:target.request,options);
       a=description(s,task.n,data,writeBlob(dir,data));
       const replacement=a.domain;
       p.bindings[key]=[...prior.filter(k=>{

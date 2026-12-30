@@ -43,7 +43,8 @@ export interface VisionRequest {
     focalMm?: number
     activeWidthMm?: number
   }
-  /** Optional compatible prior solve. Its shared inner support stays immutable. */
+  /** Optional verified prior. For a prompted matte this requests a temporal
+   * edge pass over the same observation without rerunning segmentation. */
   previous?: VisionArtifact
   /** Optional pinned input evidence, e.g. subject masks for static pose fitting. */
   subject?: VisionArtifact

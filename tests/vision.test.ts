@@ -38,3 +38,10 @@ test('rejects invalid source grids, prompts and unpublished providers before inf
   await assert.rejects(prepareVision(req,{...opts,signal:AbortSignal.abort()}),{name:'AbortError'})
   await assert.rejects(prepareVision(req,opts),{code:'source_missing'})
 })
+
+test('rejects temporal refinement of an unprompted preview before opening source',async ()=>{
+  const req: VisionRequest = {source:{path:'absent',digest:digest('test'),stream:0,width:1080,height:1920,
+    rotation:0,timeBase:[1,600]},samples:[{pts:2740,displayID:137}],ref:2740,kind:'isolate_subject',
+    provider:'rvm',previous:{} as VisionRequest['previous']}
+  await assert.rejects(prepareVision(req,{dir:tmpdir()}),{code:'prompt_required'})
+})

@@ -65,8 +65,10 @@ function profile(req: VisionRequest): {provider: string, models: string[], modul
           'Choose rvm for zero-click preview or edgesam-matanyone-e with an interior seed.')
       if (flow!=='neuflow-v2' && flow!=='dis')
         throw new VisionError('vision_provider_unavailable','Choose neuflow-v2 or dis for flow',flow)
-      const models = provider==='rvm'?['rvm']:['edgesam_encoder','edgesam_decoder','matanyone_e','matanyone_e_source']
-      const modules = ['inference','edges','transport','matte']
+      if (req.previous && provider!=='edgesam-matanyone-e')
+        throw new VisionError('prompt_required','Temporal separation needs a prompted subject')
+      const models = req.previous?[]:provider==='rvm'?['rvm']:['edgesam_encoder','edgesam_decoder','matanyone_e','matanyone_e_source']
+      const modules = req.previous?['temporal','edges','transport']:['inference','edges','transport','matte']
       if (flow==='neuflow-v2') {models.push('neuflow'); modules.push('flow_neuflow')}
       return {provider,models,modules}
     }
@@ -163,7 +165,8 @@ export async function readVisionPlane(dir: string, plane: VisionPlane): Promise<
 
 async function executeWorker(executable: string, request: VisionRequest, temp: string, opt: VisionOptions,
   key: string, models: Record<string,Model>) {
-  const child = spawn(executable,['-B',path.join(home,'worker.py')],{
+  const entry=request.kind==='isolate_subject'&&request.previous?'temporal.py':'worker.py'
+  const child = spawn(executable,['-B',path.join(home,entry)],{
     stdio:['pipe','pipe','pipe'], windowsHide:true,
     env:workerEnvironment(),
   })
@@ -253,6 +256,22 @@ export async function prepareVision(req: VisionRequest, opt: VisionOptions): Pro
   if (req.provider && provider !== req.provider)
     throw new VisionError('vision_provider_unavailable','Requested method is unavailable for this evidence type',req.provider, 'Select a supported method explicitly.')
   const {path:sourcePath,...source} = req.source
+  if (req.kind==='isolate_subject' && req.previous) {
+    // Load the authenticated manifest, never trust caller-supplied planes,
+    // identity, or claimed timestamps from a prior run.
+    const prior=await readVisionArtifact(opt.dir,req.previous.key,req.previous.digest)
+    const {flow,seed,positive,negative,temporalEdges}=prior.provenance
+    if (prior.kind!==req.kind || prior.method!==provider || prior.ref!==req.ref || temporalEdges ||
+        canonical(prior.source)!==canonical(source) ||
+        (flow as {provider:string})?.provider!==(req.flow??'neuflow-v2') ||
+        canonical([seed,positive,negative])!==canonical([req.seed,req.positive??[],req.negative??[]]))
+      throw new VisionError('evidence_stale','The prior observation has a different source or subject selection')
+    const stamps=new Map(prior.samples.map(s=>[s.displayID,s.pts]))
+    if (req.samples.some(s=>stamps.get(s.displayID)!==s.pts))
+      throw new VisionError('presentation_mismatch','The prior observation does not cover the requested timestamps')
+    validateResult({...req,samples:prior.samples},prior)
+    req={...req,previous:prior}
+  }
   const actualSource = await shaFile(sourcePath,opt.signal).catch(()=>null)
   opt.signal?.throwIfAborted()
   if (!actualSource) throw new VisionError('source_missing','Original media is unavailable')
