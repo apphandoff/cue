@@ -41,7 +41,7 @@ function diagnostic(error:unknown):{code:StatusCode;d:Diagnostic}{
   }
   if(e?.code==="ENOENT")return {code:3,d:{code:"resource_missing",severity:"error",message:"A requested resource is not available.",repair:"Check file paths and installed runtime dependencies."}};
   if(e?.name==="SyntaxError")return {code:2,d:{code:"json_invalid",severity:"error",message:"Expected well-formed JSON."}};
-  return {code:4,d:{code:"execution_failed",severity:"error",message:e?.message??"The operation failed."}};
+  return {code:4,d:{code:"execution_failed",severity:"error",message:e?.message??"The operation failed.",observed:e?.stack}};
 }
 export function rejected(op:string,rev:number|null,error:unknown):Reply{
   const {code,d}=diagnostic(error);
@@ -70,7 +70,7 @@ const requests=z.discriminatedUnion("op",[
   z.strictObject({...fields,op:z.literal("prepare"),base:integer,targets:z.array(str).min(1),range:interval,
     edges:z.literal("temporal").optional(),language:str.optional(),allowRemote:z.array(z.literal("speech")).optional()}),
   z.strictObject({...query,op:z.literal("inspect")}),
-  z.strictObject({...query,op:z.literal("measure"),range:interval.optional(),what:z.enum(["context","box","words","pauses","transients","track","projection",
+  z.strictObject({...query,op:z.literal("measure"),range:interval.optional(),what:z.enum(["context","legibility","box","words","pauses","transients","track","projection",
     "plan","time","outline","coverage","source","value"]).optional(),point:z.tuple([scalar,scalar,scalar]).optional()}),
   z.discriminatedUnion("kind",[
     z.strictObject({...delivery,cache,kind:z.literal("mp4"),size:size.optional(),range:interval.optional(),transfer:z.literal("bt709").optional()}),
@@ -122,7 +122,11 @@ export async function execute(directory:string,input:Request,opt:ExecuteOptions=
     const progress:Progress=(stage,completed,total,unit="items")=>opt.onProgress?.({requestId,stage,completed,total,unit,cancellable:true});
     if(r.op==="create"){
       checkBase(dir,null);
-      const p=newProject(r.format,r.font),inputs:Record<string,Descriptor>={...r.assets};
+      const declaredFonts=Object.keys(r.fonts??{});
+      const defaultFont=r.font??declaredFonts[0]??"body";
+      const p=newProject(r.format,defaultFont),inputs:Record<string,Descriptor>={...r.assets};
+      if(!declaredFonts.length&&!r.font)
+        inputs.body={kind:"font",fontPackage:"@fontsource-variable/space-grotesk",weight:700};
       for(const [name,d] of Object.entries(r.fonts??{})){
         if(Object.hasOwn(inputs,name))fail("alias_exists","Asset and font aliases must be unique.",{node:name});
         inputs[name]={...d,kind:"font"};

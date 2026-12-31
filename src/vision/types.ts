@@ -75,12 +75,16 @@ export interface VisionMesh {
   confidence: number[]
   invalidCells: number[]
 }
+export interface Ownership {
+  core: [number,number,number,number] | null
+  runs: [number,number,number,number][]
+}
 export interface VisionSample extends Presentation {
   visible: boolean
   confidence?: number
   /** Source-linear premultiplied F = aI+R and B = (1-a)I-R.
    *  Validity 255 = observed/reconstructed, 128 = opaque (hidden B unknown), 0 = gap. */
-  separation?: {encoding:'linear-opposite-residual-v1', unsupported:number, opaque:number, gaps?:[number,number,number,number][]}
+  separation?: {encoding:'linear-opposite-residual-v1', unsupported:number, opaque:number, gaps?:[number,number,number,number][], ownership?:Ownership}
   reason?: string
   uv?: XY
   rawUV?: XY

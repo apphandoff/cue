@@ -1,4 +1,4 @@
-"""Revisit only unsupported mixed pixels of a verified prompted observation."""
+"""Recheck boundary color and reconstruct corroborated mixed gaps on a new pin."""
 import json
 import sys
 from dataclasses import dataclass
@@ -6,8 +6,9 @@ from dataclasses import dataclass
 import cv2 as cv
 import numpy as np
 
+from boundary import audit, correspond
 from common import Job, VisionFailure, emit
-from edges import nearest_guides, separate
+from edges import nearest_guides, separate, ownership
 from transport import FlowProvider, Transport
 
 
@@ -37,14 +38,11 @@ def norm(v):
     return np.linalg.norm(v, axis=1)
 
 
-def witness(source, flow, current, peer, x, y):
+def witness(source, peer, pair, x, y):
     """Register on the provider's original analysis grid. Sample colors only
     at actual native pixels of the adjacent presentation, never interpolating
     a color through a gap or treating another mixed pixel as clean."""
-    pair = Transport(current.rgb, peer.rgb, flow, pts=(current.sample["pts"], peer.sample["pts"]))
-    scale = pair.full / source.size
-    xy, ok = pair.prompts((np.column_stack([x, y])+.5)*scale)
-    u, v = np.clip(np.floor(xy/scale).astype(int), 0, np.array(source.size)-1).T
+    u, v, ok = correspond(source, pair, x, y)
     # A registered opaque peer is a direct foreground observation only.
     # Its background still needs an independent, visible interior nearby.
     matte = peer.rgba[:, :, 3].astype(np.float32)
@@ -99,38 +97,51 @@ def recover(image, prior, left, right):
 def refine(job, flow, current, before, after):
     sample = current.sample
     rgba, validity = current.rgba, current.validity
-    y, x = np.nonzero((validity == 0) & (current.confidence >= 16) &
-                      (rgba[:, :, 3] > 0) & (rgba[:, :, 3] < 1))
-    if not len(x):
-        return sample
     source = job.source
-    image = source.linear_at(current.frame, x, y)
     try:
-        left, right = (witness(source, flow, current, peer, x, y) for peer in (before, after))
+        peers = [(peer, Transport(current.rgb, peer.rgb, flow, pts=(sample["pts"], peer.sample["pts"])))
+                 for peer in (before, after)]
     except VisionFailure as error:
         if error.info["error"] != "flow_gap":
             raise
         return sample
-    ids, packet, errors = recover(image, rgba[y, x, 3].astype(np.float32), left, right)
-    if not len(ids):
-        return sample
-    # Old planes remain immutable even inside this worker. A recovery must
-    # never be used as evidence for a recovery in a subsequent presentation.
+    # Do not feed any inferred endpoint or recovery back into another solve.
     rgba, validity = rgba.copy(), validity.copy()
-    rgba[y[ids], x[ids]] = packet
-    validity[y[ids], x[ids]] = 255
-    rgb, alpha = packet[:, :3].astype(np.float32), packet[:, 3:].astype(np.float32)
-    fg = image[ids]*alpha + rgb
-    bg = image[ids]*(1-alpha) - rgb
-    error = np.max(np.abs(fg+bg-image[ids]))
+    # A connected frame with no unsupported pixels has no temporal edge to
+    # solve. Avoid rebuilding guides and auditing every such frame. Older
+    # packets without the count remain conservative and are audited once.
+    unsupported = current.sample.get("separation", {}).get("unsupported")
+    changes = audit(source, current, peers, rgba, validity) if unsupported is None or unsupported > 0 else {}
+    y, x = np.nonzero((current.validity == 0) & (current.confidence >= 16) &
+                      (rgba[:, :, 3] > 0) & (rgba[:, :, 3] < 1))
+    recovered, guide_error = 0, None
+    if len(x):
+        image = source.linear_at(current.frame, x, y)
+        left, right = (witness(source, peer, pair, x, y) for peer, pair in peers)
+        ids, packet, errors = recover(image, rgba[y, x, 3].astype(np.float32), left, right)
+        if len(ids):
+            rgba[y[ids], x[ids]] = packet
+            validity[y[ids], x[ids]] = 255
+            recovered, guide_error = len(ids), errors.max()
+    if not (recovered or changes.get("refit")):
+        return sample
+    y, x = np.nonzero((rgba.view(np.uint64) != current.rgba.view(np.uint64))[:, :, 0] |
+                      (validity != current.validity))
+    image = source.linear_at(current.frame, x, y)
+    packet = rgba[y, x].astype(np.float32)
+    rgb, alpha = packet[:, :3], packet[:, 3:]
+    fg = image*alpha + rgb
+    bg = image*(1-alpha) - rgb
+    error = np.max(np.abs(fg+bg-image))
     if not np.isfinite(error) or error>2e-6:
-        raise VisionFailure("edge_reconstruction", "Recovered colors failed to recombine", sample["pts"])
+        raise VisionFailure("edge_reconstruction", "Revised colors failed to recombine", sample["pts"])
     _, _, stats, _ = cv.connectedComponentsWithStats(np.uint8(validity == 0), 8)
-    separation = dict(sample["separation"], unsupported=int(np.count_nonzero(validity == 0)),
-                      gaps=stats[1:, :4].tolist())
+    separation = dict(sample["separation"], ownership=ownership(current.rgb, rgba),
+                      unsupported=int(np.count_nonzero(validity == 0)),
+                      opaque=int(np.count_nonzero(validity == 128)), gaps=stats[1:, :4].tolist())
     support = dict(sample["support"], temporalEdges=dict(
-        pts=[before.sample["pts"], after.sample["pts"]], recovered=len(ids),
-        maxGuideError=errors.max(), maxError=error))
+        pts=[before.sample["pts"], after.sample["pts"]], recovered=recovered,
+        maxGuideError=guide_error, maxError=error, **changes))
     support["uncertain"] = separation["unsupported"]
     support.pop("uncertainBounds", None)
     if separation["unsupported"]:
@@ -153,13 +164,16 @@ def prepare(job):
     job.provenance.update({k:provenance[k] for k in
                            ("grid", "referencePTS", "seed", "positive", "negative", "edgeFormat", "transfer")})
     targets = {i for i in job.wanted if connected(records.get(i-1), records[i])
-               and connected(records[i], records.get(i+1)) and records[i]["separation"]["unsupported"]}
+               and connected(records[i], records.get(i+1))}
     job.result = {i:records[i] for i in job.wanted}
     window = {}
     if targets:
-        for i, frame in source.walk(min(targets)-1, max(targets)+1):
+        # Old observations may lack ownership on the unpaired endpoints.
+        # Supply it while the same decoded image and native packet are live.
+        visible = {i for i in job.wanted if records[i]["visible"]}
+        for i, frame in source.walk(min(min(targets)-1, min(visible)), max(max(targets)+1, max(visible))):
             window.pop(i-3, None)
-            if not targets.intersection((i-1, i, i+1)):
+            if i not in visible and not targets.intersection((i-1, i+1)):
                 continue
             sample = records[i]
             if frame.pts != sample["pts"]:
@@ -171,9 +185,31 @@ def prepare(job):
             if i-1 in targets:
                 job.result[i-1] = refine(job, flow, window[i-1], window[i-2], window[i])
                 job.progress("temporal_edges", i-min(targets), max(targets)-min(targets)+1)
-    recovered = sum(sample.get("support", {}).get("temporalEdges", {}).get("recovered", 0)
-                    for sample in job.result.values())
-    job.provenance["temporalEdges"] = dict(version=1, parent=prior["digest"], key=prior["key"], recovered=recovered)
+            for index in (i-1, i):
+                if index not in visible or index == i and index in targets:
+                    continue
+                result = job.result[index]
+                if "ownership" not in result["separation"]:
+                    obs = window[index]
+                    split = dict(result["separation"], ownership=ownership(obs.rgb, obs.rgba))
+                    job.result[index] = dict(result, separation=split)
+    reports = [s["support"]["temporalEdges"] for s in job.result.values()
+               if "temporalEdges" in s.get("support", {})]
+    if not reports:
+        raise VisionFailure("edge_observation", "No boundary had independent temporal support.",
+                            dict(paired=len(targets), requested=len(job.wanted)),
+                            "Prepare a prompted observation with visible neighbors on both sides.")
+    unchanged = []
+    for i in sorted(job.wanted):
+        sample = job.result[i]
+        if sample["visible"] and "temporalEdges" not in sample["support"]:
+            if unchanged and unchanged[-1][1] == sample["pts"]:
+                unchanged[-1][1] = source.end_pts(i)
+            else:
+                unchanged.append([sample["pts"], source.end_pts(i)])
+    totals = {key:sum(d.get(key, 0) for d in reports) for key in ("recovered", "refit", "overRange", "strands")}
+    job.provenance["temporalEdges"] = dict(version=2, parent=prior["digest"], key=prior["key"],
+                                         paired=len(targets), changed=len(reports), spatialPTS=unchanged, **totals)
     job.finish(prior["method"], limitations=prior.get("limitations", []),
                confidence_source=provenance["confidenceSource"])
 

@@ -5,7 +5,70 @@ import numpy as np
 from common import VisionFailure
 
 
-def guided(rgb, initial, radius=8, floor=.00018):
+# Use the same image noise floor as the native guided matte. The variance
+# of a difference of two independent samples is twice the sample variance.
+COLOR_FLOOR = .00018
+
+
+def ownership(rgb, rgba):
+    """Find conflicting sides on one connected, unresolved image surface.
+
+    Use the very same RGB lattice as the provider. Only a fully interior
+    neighborhood votes. The two-cell band on each side is the support of
+    native()'s color regression, regardless of final output resolution.
+    """
+    grid = rgb.shape[1::-1]
+    # Nonnegative binary16 values have the same ordering as their bits.
+    a = cv.extractChannel(rgba.view("u2"), 3)
+    bits = lambda v: int(np.float16(v).view("u2"))
+    core = cv.boundingRect(cv.compare(a, bits(.5), cv.CMP_GE))
+    result = dict(core=core if core[2] else None, runs=[])
+
+    def endpoint(level, side):
+        mask = cv.compare(a, bits(level), side)
+        return cv.resize(mask, grid, interpolation=cv.INTER_AREA)
+
+    opaque = endpoint(.92, cv.CMP_GT)
+    clear = endpoint(.08, cv.CMP_LT)
+    front = cv.erode(opaque, None) == 255
+    back = cv.erode(clear, None) == 255
+    r, g, b = cv.split(cv.morphologyEx(rgb, cv.MORPH_GRADIENT, None))
+    coherent = cv.max(cv.max(r, g), b) <= round(255*np.sqrt(2*COLOR_FLOOR))
+    # A long route through the person's opaque interior does not witness
+    # the local transition. Nor can isolated edge pixels certify a side.
+    def interior(side):
+        return cv.erode(np.uint8(side), None, iterations=2) != 0
+    deep = interior(front)
+    n, labels = cv.connectedComponents(np.uint8(coherent & ~deep), connectivity=4)
+
+    def witnessed(side):
+        return np.bincount(labels[side], minlength=n) >= 3*3
+
+    conflict = witnessed(front & ~deep) & witnessed(back & ~interior(back))
+    conflict[0] = False
+    if not conflict.any():
+        return result
+    disputed = conflict[labels]
+    # A fully clear pocket has no color residual. Include the whole pocket
+    # connected to the disputed transition, never every hole in a matte or
+    # all of the exterior. The source contour already bounds open regions.
+    count, ids = cv.connectedComponents(np.uint8(clear > 127), connectivity=4)
+    pockets = np.zeros(count, bool)
+    pockets[ids[disputed & back]] = True
+    pockets[0] = False
+    pockets[ids[[0, -1], :]] = False
+    pockets[ids[:, [0, -1]]] = False
+    disputed |= pockets[ids]
+
+    # Exact disjoint native row runs in xywh. Opaque texels cannot leak.
+    mask = cv.resize(np.uint8(disputed), a.shape[::-1], interpolation=cv.INTER_NEAREST_EXACT)
+    mask[a == bits(1)] = 0
+    y, x = np.nonzero(np.diff(np.pad(mask, ((0, 0), (1, 1))), axis=1))
+    result["runs"] = np.column_stack((x[::2], y[::2], x[1::2]-x[::2], np.ones(len(x)//2, int))).tolist()
+    return result
+
+
+def guided(rgb, initial, radius=8, floor=COLOR_FLOOR):
     """Local RGB affine matte regression. Keep chroma even at equal luma."""
     x,y,z = cv.split(rgb.astype(np.float32)/255)
     def mean(a):
@@ -159,7 +222,7 @@ def local_plate(s,frame,x,y,matte):
     return valid,color
 
 
-def packet(job, frame, i, matte, confidence):
+def packet(job, frame, i, matte, confidence, rgb):
     s = job.source
     h,w = matte.shape
     if ((w,h)!=s.size or not np.isfinite(matte).all() or not np.isfinite(confidence).all()
@@ -235,6 +298,7 @@ def packet(job, frame, i, matte, confidence):
             raise VisionFailure("edge_reconstruction","Premultiplied edge colors failed to recombine",details)
     validity[rgba[:,:,3]==1.] = 128
     quality_info = dict(encoding="linear-opposite-residual-v1",
+                        ownership=ownership(rgb,rgba),
                         unsupported=int(np.count_nonzero(validity==0)),
                         opaque=int(np.count_nonzero(validity==128)))
     if quality_info["unsupported"]:

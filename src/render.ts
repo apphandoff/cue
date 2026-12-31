@@ -19,6 +19,7 @@ import {Session} from "./evaluation.js";
 import {checkBinaries} from "./media/ffprobe.js";
 import {packedPlane,readVisionArtifact} from "./vision/index.js";
 import {dataFor} from "./observations.js";
+import {validateFilterWork} from "./validate.js";
 import type {Instant} from "./graph.js";
 
 export interface RenderRequest {
@@ -189,6 +190,8 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
   progress?.("verification",0);
   const [v]=await Promise.all([version(),verifyAssets(p,signal)]);
   const env=new Session(dir,p),e=env,picture=new Picture(env);
+  // Reject evaluated work before Executor.start can allocate a GPU context.
+  validateFilterWork(env,size);
   const range=renderRange(e,req);
   const executor=new Executor(env,opt);
   const temporaryMix=req.cache==="off"?temporary(out+".wav"):undefined;
@@ -226,10 +229,13 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
     }
     const [start,end]=range.map(x=>tick(x,fps)),frames=end-start;
     const directory=path.join(dir,"cache","picture");
-    const chunks:{key:string;digest:string;start:number;end:number;cached:boolean;path:string}[]=[];
-    const misses:typeof chunks=[];
+    type ChunkEntry={key:string;digest:string;start:number;end:number;cached:boolean;path:string};
+    const chunks:ChunkEntry[]=[];
+    // Keep the evaluated bundle that established each cache miss. Rebuilding
+    // the same Picture in the encoder phase duplicated graph evaluation and
+    // source scheduling for every non-initial batch.
+    const misses:{entry:ChunkEntry;bundle:FrameBundle}[]=[];
     const through=new Map<string,number>();
-    const firstBatch:FrameBundle[]=[];
     const batchSize=24;
     const refs=new Map<string,SampleRef>(),counts=new Set<number>();
     if(req.kind==="mp4"){
@@ -246,8 +252,10 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
         chunks.push(entry);
         if(!hit){
           executor.start();
-          misses.push(entry);
-          if(firstBatch.length<batchSize)firstBatch.push(bundle);
+          // Keep the same entry object in `chunks`. Mux must see the staging
+          // path published below, while the bundle is retained separately so
+          // the evaluated frame is not rebuilt during encoding.
+          misses.push({entry,bundle});
           for(const ref of bundle.plan.samples)
             through.set(ref.asset,Math.max(ref.displayID,through.get(ref.asset)??0));
         }
@@ -273,13 +281,13 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
     try{
       async function* pictures(){
         for(let i=0;i<misses.length;i+=batchSize){
-          const batch=i===0?firstBatch.splice(0):misses.slice(i,i+batchSize).map(x=>picture.frame(frame(x.start,fps),size));
+          const batch=misses.slice(i,i+batchSize).map(x=>x.bundle);
           yield* executor.frames(batch,"bt709",through,j=>progress?.("video",reused+i+j+1,frames,"frames"));
         }
       }
       const encoder=misses.length?await encodePictures({out:staging,size,fps,frames:misses.length,pictures:pictures(),signal}):undefined;
       const closing=executor.close();
-      for(const [i,entry] of misses.entries()){
+      for(const [i,{entry}] of misses.entries()){
         entry.path=path.join(staging,String(i).padStart(8,"0")+".h264");
       }
       await closing;
@@ -291,7 +299,7 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
       // A cache entry is reusable only after the packets pass the actual
       // mux and decode. Publishing a verified export has already succeeded.
       if(req.cache!=="off")try{
-        for(const entry of misses){
+        for(const {entry} of misses){
           const file=path.join(directory,entry.key+".h264");
           fs.renameSync(entry.path,file);
           writeJSON(file+".json",{key:entry.key,digest:entry.digest});

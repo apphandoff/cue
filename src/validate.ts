@@ -1,4 +1,5 @@
 import {frame,intersect,tick} from "./clock.js";
+import type {Pair} from "./media/index.js";
 import {getNode,links,controls,address} from "./direct.js";
 import {endpoint} from "./anchors.js";
 import {evidence,mediaNode,visible,type Node} from "./graph.js";
@@ -8,6 +9,47 @@ import {identity} from "./observations.js";
 import {cameraID,fit,outline} from "./geometry.js";
 import {layout as mediaLayout} from "./media/decode.js";
 import {Picture} from "./picture.js";
+
+const FILTER_WORK_LIMIT=1_000_000_000;
+const FILTER_FIELDS=new Set(["blur","glow.spread","shadow.blur"]);
+type FilterWork={node:string;field:string;sigma:number;size:[number,number];radius:number;estimatedReads:number;limit:number};
+
+function filterValues(s:Session,n:Node,field:string):number[] {
+  const values:number[]=[];
+  const read=(value:unknown)=>{if(typeof value==="number"&&Number.isFinite(value)&&value>=0)values.push(value)};
+  const direct=(value:unknown)=>{
+    if(field==="blur")read(value);
+    else if(field==="glow.spread"&&value&&typeof value==="object")read((value as {spread?:unknown}).spread);
+    else if(field==="shadow.blur"&&value&&typeof value==="object")read((value as {blur?:unknown}).blur);
+  };
+  direct((n as Record<string,unknown>)[field.split(".")[0]]);
+  for(const part of s.parts.get(n.id)??[])direct((part.style as Record<string,unknown>)[field.split(".")[0]]);
+  for(const writers of s.writers.values())for(const channel of writers) {
+    const target=address(s.p,channel.target);
+    if(target.owner!==n.id||target.field!==field)continue;
+    for(const key of s.driver(channel).keys)read(key.value);
+  }
+  return values;
+}
+
+/** Bound the actual separable filter work before any renderer allocation.
+ * Radius follows the evaluated sigma at the requested output scale and the
+ * read estimate accounts for both horizontal and vertical passes. */
+export function validateFilterWork(s:Session,size:Pair):FilterWork[] {
+  const scale=size[0]/s.p.format.size[0],out:[number,number]=[size[0],size[1]],work:FilterWork[]=[];
+  for(const n of s.list) {
+    if(!visible(n))continue;
+    for(const field of FILTER_FIELDS)for(const sigma of filterValues(s,n,field)) {
+      const radius=Math.ceil(3*sigma*scale),pairs=Math.ceil(radius/2);
+      const estimatedReads=2*(2*pairs+1)*out[0]*out[1];
+      if(estimatedReads>FILTER_WORK_LIMIT)fail("filter_work_excessive","Evaluated filter work exceeds the renderer safety bound.",{
+        node:n.id,address:n.id+"."+field,observed:{field,sigma,size:out,radius,estimatedReads,limit:FILTER_WORK_LIMIT},
+        repair:"Reduce the evaluated blur, glow spread or shadow blur, or render a smaller output."},3);
+      work.push({node:n.id,field,sigma,size:out,radius,estimatedReads,limit:FILTER_WORK_LIMIT});
+    }
+  }
+  return work;
+}
 
 function structure(s:Session,n:Node) {
   const {p}=s;
@@ -124,6 +166,7 @@ const partialCodes=new Set(["track_gap","matte_gap","word_ambiguous","word_missi
 export function validate(s:Session,preparing=false):Diagnostic[] {
   const {p}=s,issues=new Map<string,Diagnostic>();
   cycles(s);
+  validateFilterWork(s,p.format.size);
   const attempt=(id:string,f:()=>unknown)=>{
     try{f()}catch(error) {
       if(!(error instanceof CueError))throw error;

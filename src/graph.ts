@@ -72,7 +72,7 @@ const track = z.strictObject({id, type:z.literal("track"), clip:id, part:z.strin
   corners:z.tuple([uv,uv,uv,uv]).optional()});
 const matte = z.strictObject({id, type:z.literal("matte"), clip:id, ref:literalTime.optional(), seed:uv.optional(),
   positive:z.array(uv).optional(), negative:z.array(uv).optional(),
-  provider:z.enum(["rvm","edgesam-matanyone-e"]).optional(), flow:z.enum(["neuflow-v2","dis"]).optional()});
+  provider:z.enum(["rvm","edgesam-matanyone-e","accelerated"]).optional(), flow:z.enum(["neuflow-v2","dis"]).optional()});
 const ease = z.union([z.enum(["linear","smooth","out","step"]),
   z.strictObject({bezier:z.tuple([unit,scalar,unit,scalar])}),
   z.strictObject({spring:z.tuple([positive,radius,scalar])})]);

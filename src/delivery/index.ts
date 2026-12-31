@@ -46,8 +46,10 @@ async function* packets(request: ChunkRequest) {
     { observed: count, required: request.frames }, 4);
 }
 
-/** One fixed-quantizer IDR per presentation, independent of neighbours and
- * batch boundaries. Only change the matrix, range and chroma sampling. */
+/** One lossless IDR per presentation, independent of neighbours and batch
+ * boundaries. Lossless reconstruction is required so a localized edit cannot
+ * perturb decoded pixels in unrelated macroblocks. Only the intentional
+ * yuv420p chroma footprint may expand a painted region by a texel or two. */
 export async function encodePictures(req: ChunkRequest) {
   const { rate } = dimensions(req);
   const graph = [
@@ -58,7 +60,7 @@ export async function encodePictures(req: ChunkRequest) {
     "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-y", ...qoiInput,
     "-framerate", rate.join("/"), "-i", "pipe:0",
     "-map", "0:v:0", "-an", "-vf", graph, "-fps_mode", "passthrough",
-    "-c:v", "libx264", "-preset", "veryfast", "-bf", "0", "-g", "1", "-qp", "16",
+    "-c:v", "libx264", "-preset", "veryfast", "-bf", "0", "-g", "1", "-qp", "0",
     "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:open-gop=0:scenecut=0",
     ...tag709, "-f", "image2", "-start_number", "0",
   ];

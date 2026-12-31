@@ -1,5 +1,5 @@
 import {contains, tick,type Rat} from "./clock.js";
-import {context} from "./context.js";
+import {context,legibility} from "./context.js";
 import {CueError,fail,type Diagnostic} from "./errors.js";
 import {address,getNode,pathOf,type Address} from "./direct.js";
 import {inputsFor,bindingEvidence} from "./inputs.js";
@@ -16,7 +16,7 @@ import {hash} from "./io.js";
 export interface Query {
   id?:string;path?:string;at?:Instant;point?:[number,number,number];
   range?:[string|Rat,string|Rat];
-  what?:"context"|"box"|"words"|"pauses"|"transients"|"track"|"projection"|"plan"|"time"|"outline"|"coverage"|"source"|"value";
+  what?:"context"|"legibility"|"box"|"words"|"pauses"|"transients"|"track"|"projection"|"plan"|"time"|"outline"|"coverage"|"source"|"value";
 }
 function selected(s:Session,r:Query) {
   if(r.id&&r.path)fail("query_invalid","Specify a single ID or path.");
@@ -50,7 +50,9 @@ function related(s:Session,id:string) {
 function sample(e:Evaluation,id:string) {
   const {artifact,sample,ref,clip}=observation(e,id);
   const position=sample.uv?{output:tracked(e,id).xy,unlocked:tracked(e,id,false).xy}:{};
-  return {clip,artifact:artifact.digest,provider:artifact.method,source:ref,...sample,...position};
+  const unresolved=sample.separation?.ownership?.runs;
+  return {clip,artifact:artifact.digest,provider:artifact.method,source:ref,...sample,...position,
+    ...(unresolved?.length&&{ownershipGaps:unresolved})};
 }
 function effective(e:Evaluation,a:Address) {
   const n=e.node(a.owner),s=e.session;
@@ -193,10 +195,10 @@ export function inspect(s:Session,r:Query) {
 }
 
 export async function measure(s:Session,r:Query,signal?:AbortSignal):Promise<Record<string,unknown>> {
-  if(r.what==="context"){
+  if(r.what==="context"||r.what==="legibility"){
     if(!r.id||!!r.range===(r.at!==undefined)||r.point||r.path)
       fail("query_invalid","Use a video ID with a project range or a single instant for context.");
-    return context(s,r.id,r.range,r.at,signal);
+    return r.what==="legibility"?legibility(s,r.id,r.range,signal):context(s,r.id,r.range,r.at,signal);
   }
   if(r.range)fail("query_invalid","Only context accepts a measurement range.");
   if(r.what==="plan"||r.what==="time") {

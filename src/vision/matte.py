@@ -117,7 +117,7 @@ def finish(job,state,neighbors):
     full = native(current,state.frame,job.source,widen=widen)
     if full.shape!=job.source.size[::-1]:
         raise VisionFailure("matte_gap","Native alpha has the wrong source dimensions",full.shape)
-    planes,details = packet(job,state.frame,i,full,confidence)
+    planes,details = packet(job,state.frame,i,full,confidence,state.rgb)
     confidence = details.pop("confidence")
     separation = details.pop("separation")
     state.support.update(details)

@@ -44,6 +44,9 @@ const prepare={op:"prepare" as const,targets:["speaker"],edges:"temporal" as con
 const recovered=await send("06-derive",{...prepare,base:prepared.rev!});
 const task=recovered.result.tasks[0];
 assert.equal(task.temporalEdges.parent,old);
+assert.equal(task.temporalEdges.version,2);
+assert.equal(task.temporalEdges.paired,5);
+assert.equal(task.temporalEdges.changed,5);
 assert.notEqual(task.digest,old);
 const again=await send("07-reopen",{...prepare,base:recovered.rev!},0,true);
 assert.equal(again.result.tasks[0].cached,true);
@@ -59,24 +62,40 @@ const read=(s:typeof before,slot:string)=>inflateSync(fs.readFileSync(path.join(
 const v0=read(before,"validity"),v1=read(after,"validity"),a=read(before,"matte"),b=read(after,"matte");
 assert.equal(before.planes.confidence.digest,after.planes.confidence.digest);
 const changed=[];
+let refit=0,strands=0,overRange=0;
 for(let i=0;i<v0.length;i++) {
-  if(v0[i]===v1[i]){
-    assert.equal(a.readUInt32LE(8*i),b.readUInt32LE(8*i));
-    assert.equal(a.readUInt32LE(8*i+4),b.readUInt32LE(8*i+4));
+  const moved=a.readUInt32LE(8*i)!==b.readUInt32LE(8*i)||a.readUInt32LE(8*i+4)!==b.readUInt32LE(8*i+4);
+  const alpha=b.readUInt16LE(8*i+6);
+  if(v0[i]){
+    assert.equal(v1[i],alpha===0x3c00?128:255);
+    if(moved){
+      refit++;
+      if(a.readUInt16LE(8*i+6)===0)strands++;
+      if(v0[i]===128){overRange++;assert.equal(alpha,0)}
+    }
     continue;
   }
-  assert.equal(v0[i],0);
+  if(!v1[i]){assert(!moved);continue}
   assert.equal(v1[i],255);
-  const alpha=b.readUInt16LE(8*i+6);
   assert.ok(alpha>0&&alpha<0x3c00);
   changed.push([i%1080,Math.floor(i/1080)]);
 }
 assert.equal(changed.length,after.support.temporalEdges.recovered);
+assert.deepEqual({refit,overRange,strands},{refit:after.support.temporalEdges.refit,
+  overRange:after.support.temporalEdges.overRange,strands:after.support.temporalEdges.strands});
+assert.ok(refit>0&&strands>0&&overRange>0);
+for(const [x,y] of [[458,538],[456,540],[389,604]]){
+  const p=8*(1080*y+x);
+  assert.ok(a.readUInt16LE(p+6)>=0x3b00);
+  assert.equal(b.readBigUInt64LE(p),0n);
+}
 for(const x of [442,443])assert.equal(v1[601*1080+x],255);
 assert.ok(after.support.temporalEdges.maxError<=2e-6);
 const dark=await send("11-identical-stripe",{op:"apply",base:recovered.rev!,add:[stripe]});
 const light=await send("12-contrast",{op:"apply",base:dark.rev!,set:[{path:"stripe.fill",value:"#F5F7E8"}]});
 save("witness.json",{parent:old,derived:task.digest,sourcePTS:after.pts,changed,...after.support.temporalEdges,
   dark:dark.rev,light:light.rev});
-for(const [label,pin] of [["clean",prepared],["dark",dark],["light",light]] as const)
-  await send("13-"+label,{op:"render",rev:pin.rev!,kind:"mp4",range:prepare.range,cache:"off",out:file(label+".mp4")});
+for(const [label,pin] of [["clean",prepared],["dark",dark],["light",light]] as const){
+  await send("13-"+label,{op:"render",rev:pin.rev!,kind:"mp4",range:prepare.range,cache:"off",out:file(label+".mp4")},0,true);
+  await send("14-"+label,{op:"render",rev:pin.rev!,kind:"png",at:"24f",out:file(label+".png")},0,true);
+}

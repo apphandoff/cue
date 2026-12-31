@@ -96,7 +96,7 @@ export function explainFailure(s:Session,error:unknown,signal?:AbortSignal) {
       }catch(err){
         if(!(err instanceof CueError)||err.status!==3)throw err;
         let footprint:Failure["footprint"]=hits.length?hits:null;
-        if(hits.length&&!refinement){
+        if(hits.some(h=>!h.reason)&&!refinement){
           const {artifact}=observation(e,d.requestId!);
           if(artifact.method==="edgesam-matanyone-e"&&!artifact.provenance.temporalEdges){
             const domain=intersect(s.p.artifacts[artifact.digest].domain,support.range.source)!;

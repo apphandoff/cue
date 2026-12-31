@@ -20,9 +20,18 @@ export function getNode(p:Project,key:string) {
 }
 export function layout(p:Project,n:NodeOf<"text">):Layout {
   const font=n.font??p.font;
-  if(!font||!Object.hasOwn(p.fonts,font))fail("font_missing","Choose a registered font.",{node:n.id,observed:font});
+  if(!font||!Object.hasOwn(p.fonts,font))fail("font_missing","Choose a registered font.",{
+    node:n.id,observed:{requested:font??null,available:Object.keys(p.fonts)},
+    repair:Object.keys(p.fonts).length
+      ? "Set font to one of the available registered fonts."
+      : "Create the project with a font or use the bundled default body font."
+  });
   const {text,tracking,leading,align,width,size}=n;
-  if(size!==undefined&&width!==undefined)fail("fit_conflict","Choose a width or size.",{node:n.id});
+  if(size!==undefined&&width!==undefined)fail("fit_conflict","Choose a text width or em size, not both.",{
+    node:n.id,
+    observed:{width,size},
+    repair:"Remove size to fit the authored width, or remove width to use em size."
+  });
   return shapeText({text,font,tracking,leading,align,width,size:width===undefined?size??64:undefined},p.fonts);
 }
 

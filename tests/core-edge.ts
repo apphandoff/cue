@@ -76,6 +76,9 @@ async function control(base:number){
   assert.equal(light.state,"ready");
   const revisions={clean:base,dark:dark.rev!,light:light.rev!};
   save("control.json",{first,end,boxes,revisions});
+  for(const [id,rev] of Object.entries(revisions)){
+    await send(id+"-film",{op:"render",kind:"mp4",range:[first+"f",end+"f"],rev,out:file(id+".mp4"),cache:"off"},0,true);
+  }
   for(let frame=first;frame<end;frame++){
     const at=frame+"f";
     const {result:obs}=await send("sample-"+frame,{op:"measure",rev:base,what:"track",id:"speaker",at});

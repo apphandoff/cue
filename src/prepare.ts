@@ -69,7 +69,11 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
   function report(key:string,a:Artifact,cached:boolean) {
     deps.push(a.digest);
     const {domain,valid,gaps,state}=a;
-    const temporalEdges=r.edges?dataFor(s,a).provenance.temporalEdges:undefined;
+    const temporalEdges=r.edges?dataFor(s,a).provenance.temporalEdges as {spatialPTS?:Range[]}:undefined;
+    const spatial=temporalEdges?.spatialPTS;
+    if(spatial?.length)diagnostics.push({code:"edge_partial",severity:"warning",node:key,
+      message:"Some presentations retain only the original spatial separation.",
+      observed:{ticks:spatial,timeBase:p.assets[a.source].video!.timeBase}});
     done.push({target:key,provider:a.method,source:a.source,domain,valid,gaps,state,digest:a.digest,cached,
       ...temporalEdges?{temporalEdges}:{}});
     if(state!=="ready")diagnostics.push({code:state==="silent"?"speech_silent":"evidence_partial",severity:"warning",
@@ -88,7 +92,9 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
       const slices=visionSlices(s,task.n,domain);
       const complete=slices.length>0&&slices.every(a=>compatible(s,task.n,p.artifacts[a.digest])&&
         (r.edges?!a.gaps.some(g=>g.code==="evidence_pending"):a.state==="ready"));
-      if(complete&&(!r.edges||slices.every(a=>dataFor(s,a).provenance.temporalEdges))) {
+      const edgeInfo=(a:Artifact)=>dataFor(s,a).provenance.temporalEdges as
+        {version:number;key:string;parent:string}|undefined;
+      if(complete&&(!r.edges||slices.every(a=>edgeInfo(a)?.version===2))) {
         for(const slice of slices) {
           const data=dataFor(s,slice);
           await readVisionArtifact(folder,data.key,data.digest);
@@ -107,7 +113,20 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
         if(event.stage==="cached")cached=true;
         progress?.(event.stage,event.completed,event.total,event.unit);
       }};
-      const previous=r.edges?(slices.length?dataFor(s,slices[0]):await prepareVision(target.request,options)):undefined;
+      // Always revisit the original evidence, including when upgrading
+      // an older edge pass. Never treat inferred colors as observations.
+      const oldEdge=r.edges&&slices.length?edgeInfo(slices[0]):undefined;
+      let previous:Awaited<ReturnType<typeof readVisionArtifact>>|undefined;
+      if(oldEdge) {
+        previous=await readVisionArtifact(folder,oldEdge.key,oldEdge.parent);
+      } else if(r.edges&&slices.length) {
+        // Never pass a blob-backed observation into Python without verifying
+        // its manifest and planes against the pinned digest first.
+        const prior=dataFor(s,slices[0]);
+        previous=await readVisionArtifact(folder,prior.key,prior.digest);
+      } else if(r.edges) {
+        previous=await prepareVision(target.request,options);
+      }
       cached=false;
       const data=await prepareVision(previous?{...target.request,ref:previous.ref,previous}:target.request,options);
       a=description(s,task.n,data,writeBlob(dir,data));

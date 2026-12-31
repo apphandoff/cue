@@ -16,7 +16,6 @@ import {dataFor,observation,visionSlices} from "./observations.js";
 import {verifyAssets} from "./project.js";
 import {project,type M4} from "./renderer/mat.js";
 import {gapFootprint,projected,type GapHit} from "./renderer/support.js";
-import {readVisionPlane,type VisionPlane} from "./vision/index.js";
 
 export function windowAt(o:Occurrence,output:Range){
   return {source:sourceDomain(o,output),output};
@@ -48,7 +47,12 @@ function support(o:Occurrence,domain:Range,valid:Range[],gaps:{range:Range;code:
   });
   const observed=clip(valid);
   const missing=gaps.flatMap(g=>clip([g.range]).map(span=>({...span,code:g.code})));
-  return {valid:observed,gaps:missing,state:!observed.length?"unknown":missing.length?"partial":"observed"};
+  const repair=missing.map(({output,code})=>({
+    code,range:output,
+    validBefore:observed.filter(span=>cmp(span.output[1],output[0])<=0).at(-1)?.output[1]??null,
+    validAfter:observed.find(span=>cmp(span.output[0],output[1])>=0)?.output[0]??null
+  }));
+  return {valid:observed,gaps:missing,repair,state:!observed.length?"unknown":missing.length?"partial":"observed"};
 }
 function speech(s:Session,o:Occurrence,domain:Range) {
   const id="speech:"+o.id;
@@ -137,26 +141,8 @@ function projection(s:Session,clip:string,at:Rat) {
   }
 }
 
-/** A bounding box of the measured half-opacity core, in upright pixels.
- * The bounding box is not an exclusion mask or a guarantee about flyaways. */
-async function extent(s:Session,p:VisionPlane,m:M4|null) {
-  if(p.dtype!=="f16"||p.channels!==4)fail("matte_gap","Expected a native RGBA matte.",{},3);
-  const a=await readVisionPlane(path.join(s.dir,"vision"),p);
-  const {width:w,height:h}=p;
-  let left=w,top=h,right=0,bottom=0;
-  for(let y=0;y<h;y++)for(let x=0;x<w;x++) {
-    // Nonnegative IEEE binary16 values are ordered like unsigned integers.
-    const bits=a[(y*w+x)*4+3];
-    if(bits<0x3800||bits>0x3c00)continue;
-    left=Math.min(left,x);right=Math.max(right,x+1);
-    top=Math.min(top,y);bottom=y+1;
-  }
-  if(left>=right)return null;
-  return {sourceBox:[left,top,right-left,bottom-top],
-    outputBox:m&&projected(m,left/w,top/h,right/w,bottom/h)};
-}
 type Pictures=Awaited<ReturnType<typeof pictures>>;
-async function observationWindow(s:Session,o:Occurrence,n:Evidence,source:Range,media:Pictures,detail:boolean,signal?:AbortSignal) {
+function observationWindow(s:Session,o:Occurrence,n:Evidence,source:Range,media:Pictures,detail:boolean,signal?:AbortSignal) {
   const slices=visionSlices(s,n,source);
   const gaps=slices.length?slices.flatMap(a=>a.gaps):[{code:"evidence_pending",range:source}];
   const coverage=support(o,source,slices.flatMap(a=>a.valid),gaps);
@@ -187,11 +173,12 @@ async function observationWindow(s:Session,o:Occurrence,n:Evidence,source:Range,
     }
     const {sample,artifact}=obs,{uv,H,confidence,separation,planes}=sample;
     const m=projection(s,o.id,at);
-    if(separation?.unsupported){
+    const uncertain=separation?.ownership?.runs??[];
+    if(separation?.unsupported||uncertain.length){
       const last=unsupportedSpans.at(-1),end=media.points[index+1]?.source??source[1];
       if(last&&!cmp(last[1],point.source))last[1]=end;
       else unsupportedSpans.push([point.source,end]);
-      if(m)for(const sourceBox of separation.gaps??[]){
+      if(m)for(const sourceBox of [...(separation?.gaps??[]),...uncertain]){
         extentOfGaps??=new Footprint();
         extentOfGaps.add({sourceBox,outputBox:gapFootprint(m,artifact.size,sourceBox)});
       }
@@ -205,10 +192,16 @@ async function observationWindow(s:Session,o:Occurrence,n:Evidence,source:Range,
         sourcePoint:detail?sourcePoint:undefined,output:detail?xy:xy?.map(x=>+x.toFixed(2))});
       continue;
     }
-    const unsupported=detail&&separation&&(!separation.unsupported||separation.gaps?.length)?
+    const unsupported:{sourceBox:GapHit["sourceBox"];outputBox:GapHit["outputBox"]|null;reason?:GapHit["reason"]}[]|null=detail&&separation&&(!separation.unsupported||separation.gaps?.length)?
       (separation.gaps??[]).map(sourceBox=>({sourceBox,outputBox:m&&gapFootprint(m,artifact.size,sourceBox)})):null;
-    const core=planes?.matte?await extent(s,planes.matte,m):undefined;
-    samples.push({...base,core,unsupportedPixels:separation?.unsupported??null,...(detail&&{unsupported})});
+    // The half-opacity core is a visual cue, not a guarantee of ownership.
+    const box=separation?.ownership?.core,[w,h]=artifact.size;
+    const core=box&&{sourceBox:box,outputBox:m&&projected(m,box[0]/w,box[1]/h,(box[0]+box[2])/w,(box[1]+box[3])/h)};
+    if(unsupported)for(const sourceBox of uncertain)
+      unsupported.push({sourceBox,outputBox:m&&gapFootprint(m,artifact.size,sourceBox),reason:"ownership_unresolved"});
+    samples.push({...base,core,unsupportedPixels:separation?.unsupported??null,
+      ...(uncertain.length&&{ownershipUnresolved:true}),
+      ...(separation&&!separation.ownership&&{ownershipMissing:true}),...(detail&&{unsupported})});
   }
   const artifacts=slices.map(a=>{
     const data=dataFor(s,a);
@@ -242,7 +235,7 @@ export async function context(s:Session,id:string,range:[string|Rat,string|Rat]|
   const tracks:EvidenceMap={},subjects:EvidenceMap={};
   for(const item of s.list)if(evidence(item)&&item.clip===id){
     const target=item.type==="track"?tracks:subjects;
-    target[item.id]=await observationWindow(s,o,item,source,media,detail,signal);
+    target[item.id]=observationWindow(s,o,item,source,media,detail,signal);
   }
   const gaps=[spoken,...Object.values(tracks),...Object.values(subjects)].flatMap(x=>
     x.gaps.map(g=>({id:x.id,...g})));
@@ -255,4 +248,55 @@ export async function context(s:Session,id:string,range:[string|Rat,string|Rat]|
     speech:spoken,tracks,subjects,next,detail:detailAt&&{op:"measure",what:"context",id,rev:s.p.rev,at:detailAt},
     state:gaps.length||interpolation.length?"partial":"ready",
     gaps:[...new Set([...gaps,...interpolation].map(g=>g.id+" "+g.code))]};
+}
+
+type ContextPage=Awaited<ReturnType<typeof context>>;
+function unionBox(boxes:unknown[]) {
+  const valid=boxes.filter((x):x is number[]=>Array.isArray(x)&&x.length===4&&x.every(v=>typeof v==="number"&&Number.isFinite(v)));
+  if(!valid.length)return undefined;
+  const left=Math.min(...valid.map(x=>x[0])),top=Math.min(...valid.map(x=>x[1]));
+  const right=Math.max(...valid.map(x=>x[0]+x[2])),bottom=Math.max(...valid.map(x=>x[1]+x[3]));
+  return [left,top,right-left,bottom-top];
+}
+function compactEvidence(value:any) {
+  const samples=(value.samples??[]).map((sample:any)=>({
+    at:sample.at,pts:sample.pts,confidence:sample.confidence,
+    ...(sample.uv?{uv:sample.uv}:{}),...(sample.output?{output:sample.output}:{}),
+    ...(sample.core?{core:sample.core}:{}),
+    ...(sample.unsupportedPixels!=null?{unsupportedPixels:sample.unsupportedPixels}:{}),
+    ...(sample.ownershipUnresolved?{ownershipUnresolved:true}:{}),
+    ...(sample.ownershipMissing?{ownershipMissing:true}:{}),
+    ...(sample.unsupported?.length?{unsupported:sample.unsupported}: {})
+  }));
+  const coreBounds=unionBox(samples.map((sample:any)=>sample.core?.sourceBox));
+  const coreOutputBounds=unionBox(samples.map((sample:any)=>sample.core?.outputBox));
+  return {
+    id:value.id,state:value.state,...(value.part?{part:value.part}:{}),
+    valid:value.valid,gaps:value.gaps,repair:value.repair,
+    artifacts:(value.artifacts??[]).map((a:any)=>({digest:a.digest,provider:a.provider,ref:a.ref,source:a.source,output:a.output})),
+    ...(coreBounds||coreOutputBounds||value.unsupportedBounds?{support:{
+      ...(coreBounds?{coreSourceBox:coreBounds}:{}),
+      ...(coreOutputBounds?{coreOutputBox:coreOutputBounds}:{}),
+      ...(value.unsupportedBounds?{gapFootprint:value.unsupportedBounds}: {})
+    }}:{}),
+    samples
+  };
+}
+/** Compact, read-only agent receipt. It preserves source-time identity while
+ * keeping repeated per-frame internals behind the existing `at` detail query. */
+export async function legibility(s:Session,id:string,range:[string|Rat,string|Rat]|undefined,signal?:AbortSignal) {
+  const page=await context(s,id,range,undefined,signal) as ContextPage;
+  return {
+    surface:"legibility-v1",id:page.id,asset:page.asset,digest:page.digest,
+    size:page.size,sourceSize:page.sourceSize,fps:page.fps,timeBase:page.timeBase,origin:page.origin,rate:page.rate,
+    source:page.source,output:page.output,cuts:page.cuts,
+    views:page.views.map((v:any)=>({pts:v.pts,displayID:v.displayID,source:v.source,output:v.at})),
+    sheet:page.sheet,
+    speech:{state:page.speech.state,valid:page.speech.valid,gaps:page.speech.gaps,repair:page.speech.repair,
+      words:page.speech.words.map((w:any)=>({word:w.word,source:w.source,output:w.output,anchor:w.anchor,peak:w.peak})),
+      pauses:page.speech.pauses.map((p:any)=>({source:p.source,output:p.output,anchor:p.anchor,peak:p.peak}))},
+    tracks:Object.fromEntries(Object.entries(page.tracks).map(([key,value])=>[key,compactEvidence(value)])),
+    subjects:Object.fromEntries(Object.entries(page.subjects).map(([key,value])=>[key,compactEvidence(value)])),
+    next:page.next,detail:page.detail,state:page.state,gaps:page.gaps
+  };
 }

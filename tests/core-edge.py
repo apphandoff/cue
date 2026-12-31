@@ -47,19 +47,31 @@ def recovered_pixels():
             assert old.get(key)==new.get(key)
         if not old['visible'] or old['planes']==new['planes']:
             continue
-        # A new witness can only change an unknown. Supported pixels, including
-        # transparent background, are already committed to previous edits.
+        # Preserve the immutable parent and every unknown that lacks the
+        # two independent reconstruction witnesses. Audit changes to the
+        # originally accepted boundary separately from genuine recoveries.
         m,n = [packet(v['planes']['matte']) for v in [old,new]]
         a,b = [packet(v['planes']['validity'])[:,:,0] for v in [old,new]]
-        changed = a!=b
-        assert (a[changed]==0).all() and (b[changed]==255).all()
-        assert np.array_equal(m[~changed],n[~changed])
+        changed = (a==0) & (b!=0)
+        assert (b[changed]==255).all() and not ((b==0)&(a!=0)).any()
+        assert np.array_equal(m[b==0],n[b==0])
+        revised = (m.view('u8')[:,:,0]!=n.view('u8')[:,:,0]) & (a!=0)
+        inner = cv.erode(np.uint8(a==128),None).astype(bool)
+        assert not revised[inner].any() and np.array_equal(m[inner],n[inner])
+        assert not n[b==128,:3].any() and (n[b==128,3]==1.).all()
+        assert (n[(a==128)&revised,3]==0).all()
+        assert new['separation']['opaque']==(b==128).sum()
+        assert new['planes']['confidence']==old['planes']['confidence']
         assert np.all((n[changed,3]>0)&(n[changed,3]<1))
         assert old['separation']['unsupported']-new['separation']['unsupported']==changed.sum()
         witness = new['support']['temporalEdges']
         assert witness['recovered']==changed.sum()
         assert witness['pts']==[new['pts']-1000,new['pts']+1000]
-        changes[new['pts']] = dict(witness=witness,xy=np.argwhere(changed)[:,::-1].tolist())
+        assert witness['refit']==revised.sum()
+        assert witness['strands']==(revised & (m[:,:,3]==0)).sum()
+        assert witness['overRange']==(revised & (a==128)).sum()
+        if changed.any():
+            changes[new['pts']] = dict(witness=witness,xy=np.argwhere(changed)[:,::-1].tolist())
     assert sum(len(c['xy']) for c in changes.values())==after['provenance']['temporalEdges']['recovered']
     # Distinct eroded guides support this hand sample. A nearby point at
     # (282,1070) only had duplicate coordinates and must stay unknown.
