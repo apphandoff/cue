@@ -228,8 +228,6 @@ function validateResult(req: VisionRequest, artifact: VisionArtifact) {
       if (!plane || plane.width!==w || plane.height!==h || plane.dtype!==dtype || plane.channels!==channels)
         throw new VisionError('evidence_invalid','Missing or invalid native human evidence',{pts:sample.pts,slot})
     }
-    if (sample.separation?.encoding!=='linear-opposite-residual-v1')
-      throw new VisionError('evidence_invalid','Missing native separation support',sample.pts)
   }
 }
 

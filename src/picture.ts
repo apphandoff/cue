@@ -65,8 +65,6 @@ export class Picture {
         repair:"Refine the prompted matte or choose a span with complete native support."},3);
     }
     if(behind){
-      if(sep?.encoding!=="linear-opposite-residual-v1"||sep.unsupported&&!sep.gaps?.length)
-        fail("background_unsupported","No measured background residual for this frame.",{node:id,requestId:id,project:[e.t,e.t],observed:ref.pts},3);
       const check=(gaps:GapHit["sourceBox"][],ownership=false)=>{
         if(!gaps.length)return;
         const collect=this.collect;
@@ -79,15 +77,11 @@ export class Picture {
           node:hit.node,requestId:id,project:[e.t,e.t],observed:describe(hit),
           repair:"Choose a supported region or refine the foreground prompts."},3);
       };
-      check(sep.gaps??[]);
-      // Ownership is source evidence produced with the matte packet. A
-      // behind-person request cannot infer it from the requested artwork or
-      // from a broad rectangle. Missing evidence is an honest refusal.
-      if(!sep?.ownership || !Array.isArray(sep.ownership.runs))
-        fail("background_unsupported","This matte has no source ownership evidence for behind-person composition.",{
-          node:id,requestId:id,project:[e.t,e.t],observed:ref.pts,
-          repair:"Prepare the matte again with source ownership evidence."},3);
-      check(sep.ownership.runs,true);
+      check(sep?.gaps??[]);
+      // Ordinary alpha occlusion needs a native matte, not a reconstructed
+      // background or ownership classifier. Ownership runs remain useful
+      // evidence when present, but their absence is not a global refusal.
+      if(sep?.ownership?.runs?.length)check(sep.ownership.runs,true);
     }
     this.subjects.set(key,{key,artifact:artifact.digest,pts:ref.pts,matte,validity,confidence});
     return {key,behind};
