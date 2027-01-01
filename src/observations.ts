@@ -1,4 +1,4 @@
-import {sub,div,cmp,literal,value,intersect,max,type Range} from "./clock.js";
+import {sub,div,cmp,value,intersect,max,type Range} from "./clock.js";
 import {getIndex,instant,sampleAt,requireColor} from "./media/index.js";
 import {pieceAt,sourceAt} from "./editorial.js";
 import {pending,coverage,uncovered} from "./anchors.js";
@@ -16,7 +16,7 @@ export function identity(s:Session,n:Evidence) {
     if(video.type!=="video")fail("video_required","Vision needs a video occurrence.",{node:n.id});
     const occ=s.occurrence(n.clip),asset=occ.asset,v=asset.video!;
     requireColor(v,asset.id);
-    const ref=n.ref===undefined?occ.at:literal(n.ref,s.p.format.fps);
+    const ref=n.ref===undefined?occ.at:s.time(n.ref);
     const reference=sampleAt(s.dir,asset,sourceAt(occ,ref).source);
     const source={path:asset.path,digest:asset.digest,stream:v.index,timeBase:v.timeBase,width:v.size[0],height:v.size[1],
       rotation:v.rotation,color:v.color};

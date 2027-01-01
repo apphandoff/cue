@@ -32,7 +32,7 @@ function filters(v:Style|Visual,seed:number):Filter[] {
   if(v.blur)out.push({op:"blur",sigma:v.blur});
   if(v.glow)out.push({op:"glow",strength:v.glow.strength,sigma:v.glow.spread});
   if("grade" in v&&v.grade)out.push({op:"grade",exposure:v.grade.exposure??0,contrast:v.grade.contrast??1,saturation:v.grade.saturation??1});
-  if("grain" in v&&v.grain)out.push({op:"grain",rms:v.grain,seed});
+  if("grain" in v&&v.grain)out.push({op:"grain",rms:v.grain,seed:v.grainSeed??seed});
   if("shadow" in v&&v.shadow)out.push({op:"shadow",sigma:v.shadow.blur,offset:v.shadow.offset,color:rgba(v.shadow.color)});
   return out;
 }

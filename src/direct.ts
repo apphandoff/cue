@@ -11,10 +11,14 @@ export interface GraphMutation {
   set?: {path:string;value:unknown}[];
   remove?: string[];
   unset?: string[];
+  aliases?:Record<string,string|null>;
+  maskedBase?:boolean;
 }
 export const mutationSchema=z.strictObject({
   add:z.array(z.record(z.string(),z.unknown())).optional(),
   set:z.array(z.strictObject({path:z.string(),value:z.json()})).optional(),
+  maskedBase:z.boolean().optional(),
+  aliases:z.record(id,z.string().nullable()).optional(),
   unset:z.array(z.string()).optional(),
   remove:z.array(z.string()).optional()
 });
@@ -30,13 +34,13 @@ export function layout(p:Project,n:NodeOf<"text">):Layout {
       ? "Set font to one of the available registered fonts."
       : "Create the project with a font or use the bundled default body font."
   });
-  const {text,tracking,leading,align,width,size,spans}=n;
+  const {text,tracking,leading,align,width,size,spans,features}=n;
   if(size!==undefined&&width!==undefined)fail("fit_conflict","Choose a text width or em size, not both.",{
     node:n.id,
     observed:{width,size},
     repair:"Remove size to fit the authored width, or remove width to use em size."
   });
-  return shapeText({text,font,tracking,leading,align,spans,width,size:width===undefined?size??64:undefined},p.fonts);
+  return shapeText({text,font,tracking,leading,align,spans,features,width,size:width===undefined?size??64:undefined},p.fonts);
 }
 
 export interface Address {owner:string;part?:Part;field:string}
@@ -72,7 +76,9 @@ export function address(p:Project,path:string,create=false,base=p):Address {
   return {owner,part,field};
 }
 export const controls=(n:Node)=>n.type==="event"?[n.at]:n.type==="transition"?[n.at,n.until]:
-  n.type==="motion"?n.event?[n.event+".start"]:n.at!==undefined?[n.at]:n.keys.map(k=>k.at):
+  n.type==="motion"?[...n.event?[n.event+".start"]:n.at!==undefined?[n.at]:[],
+    ...n.keys.flatMap(k=>k.from!==undefined?[k.at,k.from]:n.event||n.at!==undefined?[]:[k.at])]:
+  n.type==="track"||n.type==="reconstruct"||n.type==="matte"?n.ref===undefined?[]:[n.ref]:
   visible(n)||n.type==="audio"?[n.at,n.until,visible(n)?n.follow?.ref:undefined].filter(t=>t!=null):[];
 
 export function links(n:Node) {
@@ -88,6 +94,7 @@ export function links(n:Node) {
   if(n.type==="field")out.add(n.items);
   if(n.type==="field"||n.type==="property_relationship")
     for(const path of parseExpression(n.expression,n.id).reads)out.add(path.split(".")[0]);
+  if(n.type==="shape"&&n.geometry.endsWith(".outline"))out.add(n.geometry.split(".")[0]);
   if(n.type==="motion"||n.type==="property_relationship")out.add(n.target.split(".")[0]);
   if(n.type==="collection")for(const slot of n.slots)out.add(slot.ref);
   if(n.type==="distribute_collection")out.add(n.items.split(".")[0]);
@@ -130,7 +137,7 @@ function mutate(source:object,field:string,value:unknown,path:string) {
 }
 // Each constructor expands once. Its slots are ordered before canonical JSON
 // serialization, which sorts object keys. Generated members are ordinary IDs.
-function expand(object:Record<string,unknown>){
+export function expand(object:Record<string,unknown>){
   const {id:name,type,...defaults}=object;
   const each=new Map<string,Record<string,unknown>>();
   for(const [key,x] of Object.entries(defaults)){
@@ -286,6 +293,19 @@ export function applyDirect(old:Project,input:GraphMutation) {
     if([...refs].some(k=>removed.has(k)))owners.push(n.id);
   }
   if(owners.length)fail("unknown_id","Removed IDs still have owners.",{observed:{removed:[...removed],owners}});
+  for(const [key,path] of Object.entries(mutation.aliases??{})){
+    if(path===null)delete p.aliases?.[key];
+    else {
+      if(p.nodes[key]||p.aliases?.[key])fail("duplicate_id","Name already in use.",{node:key});
+      address(p,path);
+      (p.aliases??={})[key]=path;
+    }
+    changed.add(path?.split(".")[0]??key);
+  }
+  for(const [key,path] of Object.entries(p.aliases??{})){
+    if(p.nodes[key])fail("duplicate_id","Name already in use.",{node:key});
+    if(removed.has(path.split(".")[0]))delete p.aliases![key];
+  }
   if(!changed.size)fail("mutation_empty","Add, set or remove an object or property.");
   for(const name of touched)if(p.nodes[name].type==="collection")
     p.nodes[name]=checked(nodeSchema,p.nodes[name],"object_invalid",name);
@@ -293,22 +313,39 @@ export function applyDirect(old:Project,input:GraphMutation) {
   for(const name of touched) {
     const n=p.nodes[name]=checked(nodeSchema,p.nodes[name],"object_invalid",name);
     if(n.type==="transition"&&n.keep)n.keep=pathOf(address(p,n.keep,true,old));
+    if(n.type==="shape"&&n.geometry.endsWith(".outline"))n.geometry=pathOf(address(p,n.geometry,true,old));
+    if(n.type==="motion"&&n.targets){
+      const first=address(p,n.target,true,old),targets=n.targets.map(path=>address(p,path,true,old));
+      n.targets=targets.map(pathOf);
+      if(n.targets[0]!==pathOf(first)||targets.some(a=>!a.part||a.owner!==first.owner||a.field!==first.field))
+        fail("path_invalid","A motion selection must belong to one text object.",{node:n.id});
+    }
     if(n.type==="motion"||n.type==="property_relationship")n.target=pathOf(address(p,n.target,true,old));
     if(visible(n)&&n.mask)n.mask.source=pathOf(address(p,n.mask.source,true,old));
   }
   // Only replacement channels mask direct edits to the authored base.
   const referenced=new Set<string>();
+  const masked:{path:string;driver:string;edit:string}[]=[];
   for(const n of Object.values(p.nodes)) {
     const link=n.type==="motion"||n.type==="property_relationship"?n.target:n.type==="transition"?n.keep:visible(n)?n.mask?.source:undefined;
+    if(n.type==="motion")for(const target of n.targets??[])referenced.add(address(p,target).part!.id);
+    if(n.type==="shape"&&n.geometry.endsWith(".outline")){
+      const a=address(p,n.geometry);
+      if(!a.part)fail("text_required","Use a text selection outline.",{node:n.id});
+      referenced.add(a.part.id);
+    }
     if(!link)continue;
     const a=address(p,link);
     if(a.part)referenced.add(a.part.id);
     const owner=getNode(p,a.owner);
-    const targets=owner.type==="collection"?[owner.id+".defaults."+a.field,...owner.slots.map(slot=>slot.ref+"."+a.field)]:[link];
+    const targets=owner.type==="collection"?[owner.id+".defaults."+a.field,...owner.slots.map(slot=>slot.ref+"."+a.field)]:
+      n.type==="motion"&&n.targets?n.targets:[link];
     if(n.type==="motion"&&(n.mode??"replace")==="replace")for(const key of writes) {
-      if(targets.some(target=>key===target||key.startsWith(target+"[")||old.nodes[n.id]&&target.startsWith(key+".")))
+      if(targets.some(target=>key===target||key.startsWith(target+"[")||old.nodes[n.id]&&target.startsWith(key+"."))){
+        if(input.maskedBase){masked.push({path:key,driver:n.id,edit:n.id+".keys"});continue}
         fail("driven_field","The channel owns this property.",{node:n.id,address:key,
           repair:"Change "+n.id+".keys or remove that channel in the transaction."});
+      }
     }
   }
   for(const part of Object.values(p.parts)) {
@@ -320,5 +357,5 @@ export function applyDirect(old:Project,input:GraphMutation) {
       part.index=remapPart(layout(old,before),layout(p,after),part.kind,part.index);
     if(after.type==="text")select(layout(p,after),part.kind,part.index);
   }
-  return {project:p,changed:[...changed],patch:mutation};
+  return {project:p,masked,changed:[...changed],patch:mutation};
 }

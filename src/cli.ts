@@ -12,9 +12,12 @@ try{
   const raw=process.argv.slice(2);
   const args=raw.length===2&&!raw[0].startsWith("-")&&(!raw[1].startsWith("-")||raw[1]==="-")?
     ["--project",raw[0],"--request",raw[1]]:raw.length===1&&raw[0]==="-"?["--request","-"]:raw;
-  const {values}=parseArgs({args,options:{project:{type:"string"},request:{type:"string",default:"-"},quiet:{type:"boolean"}}});
+  const {values}=parseArgs({args,options:{base:{type:"string"},project:{type:"string"},request:{type:"string",default:"-"},quiet:{type:"boolean"}}});
   const text=values.request==="-"?fs.readFileSync(0,"utf8"):fs.readFileSync(values.request!,"utf8");
-  const request=JSON.parse(text.replace(/^\uFEFF/,"")) as Request;
+  const source=text.replace(/^\uFEFF/,"");
+  const request:Request=values.request?.toLowerCase().endsWith(".cue")
+    ?{op:"apply",source,base:values.base===undefined?undefined:Number(values.base)}
+    :JSON.parse(source);
   if(!values.project)fail("project_required","Pass --project with a Cue project directory.");
   let last=0,stage="";
   reply=await execute(values.project??".",request,{signal:controller.signal,onProgress:e=>{

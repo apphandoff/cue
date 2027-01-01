@@ -17,7 +17,12 @@ export const color = z.string().refine(s => {
 const limb = z.union([z.number().int(), z.string().regex(/^-?\d{1,128}$/)]);
 export const literalTime = z.union([z.string(), z.tuple([limb, limb])]);
 const phase = z.enum(["start", "end", "mid", "peak"]);
+const marker=z.strictObject({
+  clip:id.optional(),word:z.string().optional(),token:id.optional(),nth:z.int().positive().optional(),
+  phase:phase.optional(),offset:literalTime.optional()
+});
 const anchor = z.strictObject({
+  after:marker.optional(),min:literalTime.optional(),
   clip: id.optional(), word: z.string().min(1).optional(), token: z.string().min(1).optional(),
   pause: z.number().int().positive().optional(), transient: z.number().int().positive().optional(),
   nth: z.number().int().positive().optional(), phase: phase.optional(), offset: literalTime.optional()
@@ -44,7 +49,7 @@ const picture = {
   shadow: z.strictObject({offset: pair, blur: radius, color}).optional(),
   grade: z.strictObject({exposure: scalar.optional(), contrast: radius.optional(), saturation: radius.optional()})
     .refine(x => Object.keys(x).length > 0).optional(),
-  grain: radius.optional(),
+  grain: radius.optional(), grainSeed:z.int().optional(),
   mask: z.strictObject({source: z.string(), invert: z.boolean().optional()}).optional(),
   follow: z.strictObject({track:id, offset:z.union([pair,z.tuple([scalar,scalar,scalar])]).optional(),
     axes:z.enum(["translate","similarity"]).optional(),ref:instant.optional(),scene:id.optional(),view:id.optional()}).optional(),
@@ -70,6 +75,7 @@ const video = z.strictObject({ id, type: z.literal("video"), ...picture, ...soun
 const view=z.strictObject({id,type:z.literal("compose.video"),...picture,clip:id,...media});
 const image = z.strictObject({id, type:z.literal("image"), ...picture, asset:id, ...media});
 const text = z.strictObject({id, type:z.literal("text"), ...picture, ...paint, text:z.string().min(1),extrusion:radius.optional(),
+  features:z.record(id,z.union([z.boolean(),z.int()])).optional(),
   font:id.optional(), width:positive.optional(), size:positive.optional(), tracking:scalar.optional(), leading:positive.optional(),
   align:z.enum(["left","center","right"]).optional(),
   spans:z.array(z.strictObject({range:z.tuple([z.int().nonnegative(),z.int().positive()]),
@@ -80,14 +86,14 @@ const group = z.strictObject({id, type:z.literal("group"), ...picture,
   mode:z.enum(["canvas","plate","unbound"]).optional(), size:size.optional(), width:positive.optional()});
 const camera = z.strictObject({id, type:z.literal("camera"), focal:positive.optional(), position:z.tuple([scalar,scalar,scalar]).optional(),
   rotation:scalar.optional(), tilt:scalar.optional(), yaw:scalar.optional(), shutter:scalar.min(0).max(360).optional()});
-const audio = z.strictObject({id, type:z.literal("audio"), ...sound});
+const audio = z.strictObject({id, type:z.literal("audio"), ...sound, sync:z.union([literalTime,z.strictObject({clip:id,transient:z.int().positive()})]).optional()});
 const track = z.strictObject({id, type:z.literal("track"), clip:id, part:z.string().refine(p=>p==="point"||p==="plane"||!!landmark(p),partHint),
-  ref:literalTime.optional(), mirrored:z.boolean().optional(), seed:uv.optional(),
+  ref:instant.optional(), mirrored:z.boolean().optional(), seed:uv.optional(),
   corners:z.tuple([uv,uv,uv,uv]).optional()});
-const reconstruct = z.strictObject({id,type:z.literal("reconstruct"),clip:id,ref:literalTime.optional(),
+const reconstruct = z.strictObject({id,type:z.literal("reconstruct"),clip:id,ref:instant.optional(),
   mode:z.literal("relative").optional(),motion:z.literal("fixed").optional(),subject:id.optional(),focal:positive.optional(),
   region:z.tuple([unit,unit,positive,positive]).refine(([x,y,w,h])=>x+w<=1&&y+h<=1,"Keep the reference region within source UV.").optional()});
-const matte = z.strictObject({id, type:z.literal("matte"), clip:id, ref:literalTime.optional(), seed:uv.optional(),
+const matte = z.strictObject({id, type:z.literal("matte"), clip:id, ref:instant.optional(), seed:uv.optional(),
   provider:z.literal("rvm").optional()});
 const slope=z.union([scalar,z.array(scalar).min(2).max(4)]);
 export const mode=z.enum(["replace","add","multiply"]);
@@ -128,8 +134,8 @@ const transition=z.strictObject({id,type:z.literal("transition"),a:id,b:id,at:in
 const field=z.strictObject({id,type:z.literal("field"),items:id,expression:z.string().min(1).max(8192)});
 const relation=z.strictObject({id,type:z.literal("property_relationship"),target:z.string().min(3),
   mode:mode.optional(),expression:z.string().min(1).max(8192)});
-const key = z.strictObject({id:id.optional(), at:instant, value:z.union([scalar,z.array(scalar).min(2).max(3),color])});
-export const channel = z.strictObject({id, type:z.literal("motion"), target:z.string().min(3), mode:mode.optional(), keys:z.array(key).min(2),
+const key = z.strictObject({id:id.optional(), at:instant, from:instant.optional(), value:z.union([scalar,z.array(scalar).min(2).max(3),color])});
+export const channel = z.strictObject({id, type:z.literal("motion"), target:z.string().min(3), targets:z.array(z.string()).min(1).max(2048).optional(),mode:mode.optional(), keys:z.array(key).min(2),
   event:id.optional(), at:instant.optional(), offset:literalTime.optional(), stagger:literalTime.optional(), ease:ease.optional()})
   .refine(n=>!n.event||n.at===undefined,"Choose either an event or an explicit channel origin.");
 const use=z.strictObject({id,type:z.literal("use"),tool:z.string().regex(/^[A-Za-z_][\w-]*@[1-9]\d*$/),args:z.record(id,z.json())});

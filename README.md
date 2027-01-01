@@ -1,6 +1,6 @@
 # Cue
 
-Cue edits a revisioned graph through a headless TypeScript API or JSON CLI. It renders PNG, WAV and MP4 locally. Only explicitly authorized speech requests leave the machine.
+Cue edits a revisioned graph through a headless TypeScript API or CLI. Both accept Cue source and JSON graph mutations. It renders PNG, WAV and MP4 locally. Only explicitly authorized speech requests leave the machine.
 
 ## Install in a new checkout
 
@@ -33,13 +33,41 @@ The CLI writes one JSON reply to stdout and progress to stderr. With TypeScript,
 | Operation | Input and result |
 | --- | --- |
 | `create` | A format, named assets and fonts. Paths are relative to the working directory or the request's `root`. Returns revision 0. |
-| `apply` | Explicit `base` with `add`, `set` or `remove`. Validates the candidate and publishes atomically. A `null` value clears an authored optional field. |
+| `apply` | Explicit `base` with a Cue `source` string or a mutation using `add`, `set`, `unset` and `remove`. Validates the candidate and publishes atomically. A `null` value clears an authored optional field. |
 | `prepare` | Explicit `base`, named `targets` and a project `range`. Binds only the required source observations. Check both the reply state and each task's valid intervals. |
 | `inspect` | Optional `rev`, `id` or `path`, and `at`. With no target, returns the graph. A named query returns authored and effective values, drivers, evidence, gaps and paths. |
-| `measure` | Optional `rev`, a target and `what`. Request `box`, `outline`, `coverage`, `value`, `source`, `words`, `pauses`, `transients`, `track`, `at_depth` or `projection`. Use `time` or `plan` with `at` alone. |
+| `explain` | A property `path`, `at` and optional `rev`. Returns the base, motion and relationship contributions in evaluation order, transform, final value and pinned evidence. |
+| `measure` | Optional `rev`, a Cue `expression` or a target and `what`. Request `box`, `outline`, `coverage`, `value`, `source`, `words`, `pauses`, `transients`, `track`, `at_depth` or `projection`. Use `time` or `plan` with `at` alone. |
 | `render` | Required `rev`, `kind`, `out`. PNG needs `at`. MP4 and WAV accept a `range` and default to the project interval. Outputs are checked before publication. |
 
 Carry the returned `rev` forward as the next mutation's `base`. A stale base fails with `revision_conflict`. A rejected transaction keeps the previous HEAD. `pending` means more evidence is needed. `partial` means some intervals or dependent uses remain unsupported. Check `diagnostics` before proceeding. An inactive or unsupported sample cannot silently hold an earlier track position.
+
+### Author in Cue
+
+For a project at revision 0, save this block as `edit.cue` and run
+`node --import tsx src/cli.ts --project $p --request edit.cue --base 0`.
+The equivalent API request is `{op:"apply", base:0, source}` with the file contents as a string.
+
+```cue
+hit = event(3f, peak=6f, release=14f)
+title = compose.text("Test", size=52px, at=hit.start)
+couple(hit) {
+  pop = drive(title.scale, [(0f,.5),(on_peak,1.3),(on_release,1)])
+  sharp = drive(title.blur, [(0f,8px),(on_peak,2px),(on_release,0px)])
+}
+```
+
+Each line below is a separate JSON request. Read queries leave the revision unchanged.
+
+```jsonl
+{"op":"apply","base":1,"source":"change: hit.peak = 8f\nchange: title.char[0].fill = #D50A18"}
+{"op":"explain","path":"title.scale","at":"11f"}
+{"op":"measure","expression":"box(title.char[0],t).center","at":"11f"}
+```
+
+Use `box(x)` for authored parent-space ink and `box(x,t)` for projected ink at the requested instant. Other geometry queries include `length`, `point`, `tangent`, `project`, `unproject`, `distance` and `overlap`. Expression results are in `result.value`. In an explanation, `order` gives the relative position of each contribution across both arrays.
+
+Constructor IDs survive revisions. Value aliases are local to a block. Cue reports masked base edits in `result.masked` with the driver and key path. Use `change: pop = remove()` to release the channel or `change: tags.b.fill = inherit()` to restore an inherited value. Diagnostics include one-based lines and columns. See [the one-second Cue smoke test](tests/slice5.ts) for speech anchors, named attachments, typed tools, ordered slots and spatial effects. Run it with `node --env-file=.env --import tsx tests/slice5.ts` to submit one second of audio to Groq and check the delivered revisions.
 
 ### Inspect and revise a clip
 

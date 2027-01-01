@@ -1,3 +1,4 @@
+import {address} from "./direct.js";
 import {atDepth,depthView,type XYZ} from "./depth.js";
 import {distribution} from "./distribution.js";
 import {type Evaluation} from "./evaluation.js";
@@ -26,7 +27,7 @@ export function magnification(matrix:M4,b:Box){
   }
   return Math.max(1/64,...widths);
 }
-function projectedBounds(m:M4,outline:Outline,extrusion=0) {
+export function projectedBounds(m:M4,outline:Outline,extrusion=0) {
   if(!extrusion&&Math.abs(m[3])+Math.abs(m[7])<1e-12&&m[15]>0)
     return bounds(transform(outline,[m[0]/m[15],m[1]/m[15],m[4]/m[15],m[5]/m[15],m[12]/m[15],m[13]/m[15]]));
   const positions=mesh(outline,{scale:magnification(m,bounds(outline)),extrusion}).positions;
@@ -106,6 +107,12 @@ export function outline(e:Evaluation,n:Exclude<Visual,NodeOf<"text">>):Outline {
   const width=n.type==="shape"?n.width:undefined;
   const radius=n.type==="group"?undefined:n.radius;
   const type=n.type==="shape"?n.geometry:"rect";
+  if(type.endsWith(".outline")){
+    const {owner,part}=address(e.p,type);
+    if(!part)fail("text_required","Select a text outline.",{node:n.id});
+    const ink=select(e.session.layout(owner),part.kind,part.index).outline;
+    return shapeOutline(ink,{size,width,radius});
+  }
   return e.session.cached("outline/"+hash([type,size,width,radius]),()=>{
     const geometry=type==="rectangle"?"rect":type==="rect"||type==="ellipse"?type:parsePath(type);
     return shapeOutline(geometry,{size,width,radius});

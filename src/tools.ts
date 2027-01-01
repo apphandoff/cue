@@ -9,12 +9,13 @@ import type {Project} from "./project.js";
 type ObjectInput=Record<string,unknown>;
 type Instance=NodeOf<"use">;
 export interface Origin {author:"tool";instance:string;version:string;digest:string;localID:string;slot:string|null}
-const param=z.enum(["number","boolean","string","vec2","vec3","color","time","track","collection","video","matte","node","asset","font"]);
+const numeric=["number","px","deg","u","m"] as const;
+const param=z.enum([...numeric,"boolean","string","vec2","vec3","color","time","track","collection","video","matte","node","asset","font"]);
 const definition=z.strictObject({type:z.literal("add_tool"),id,version:z.int().positive(),
   params:z.record(id,param),body:z.array(z.record(id,z.json())).min(1).max(2048)});
 export type Tool=z.infer<typeof definition>&{digest:string;depth:number;count:number};
 const refs=new Set(["track","collection","video","matte","node"]);
-const literals={number:z.number(),boolean:z.boolean(),string:z.string(),color,time:literalTime,
+const literals:Record<string,z.ZodType>={...Object.fromEntries(numeric.map(k=>[k,z.number()])),boolean:z.boolean(),string:z.string(),color,time:literalTime,
   vec2:z.tuple([z.number(),z.number()]),vec3:z.tuple([z.number(),z.number(),z.number()])};
 const token=/(?<![\w])([$@])([a-zA-Z_]\w*)/g;
 const scope=(instance:string,local:string)=>instance+"__"+local;
@@ -47,12 +48,13 @@ function bind(x:unknown,d:Tool|z.infer<typeof definition>,names:Set<string>,inst
     const kind=d.params[name];
     if(match===x&&key!=="expression"){whole=structuredClone(instance?.args[name]);return match}
     const v=instance?.args[name];
+    const scalar=numeric.some(t=>t===kind);
     if(key==="expression"){
-      if(kind==="number")return "("+(v??0)+")";
+      if(scalar)return "("+(v??0)+")";
       if(kind==="vec2"||kind==="vec3")return JSON.stringify(v??[0,0]);
       if(typeof v==="string"&&!/^\w+$/.test(v))fail("tool_parameter","Use simple identifiers in expressions.",{node:d.id,observed:v});
     }
-    if(kind!=="number"&&!refs.has(kind))fail("tool_parameter","Only numeric values and node IDs can be embedded.",{node:d.id,observed:name});
+    if(!scalar&&!refs.has(kind))fail("tool_parameter","Only numeric values and node IDs can be embedded.",{node:d.id,observed:name});
     return v===undefined?name:String(v);
   });
   if(key==="expression"&&!instance)parseExpression(result,d.id);

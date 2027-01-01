@@ -44,6 +44,7 @@ export function inputsFor(s:Session,ids:string[],consumers?:Set<string>) {
     }
     const n=getNode(s.p,key);
     consumers?.add(key);
+    if(n.type==="audio"&&typeof n.sync==="object"&&!Array.isArray(n.sync))visit("transient:"+key);
     if(evidence(n)){
       visit(n.clip,"time");
       if(n.type==="reconstruct"){
@@ -114,7 +115,7 @@ export function inputsFor(s:Session,ids:string[],consumers?:Set<string>) {
     for(const field of s.relationships.targets.get(n.id)??[])
       for(const {relation} of s.relationships.bindings.get(n.id+"."+field)!)visit(relation.id);
     for(const channel of s.writers.get(n.id)??[]) {
-      if(scope==="basis"&&!/\.(?:position|scale|rotation|yaw|tilt|z|lock\.(?:anchor|zoom)|follow\.offset)$/.test(channel.target))continue;
+      if(scope==="basis"&&!/\.(?:position|scale|rotation|yaw|tilt|z|lock\.(?:anchor|zoom)|follow\.offset)(?:\.[xyz])?$/.test(channel.target))continue;
       visit(channel.id);
     }
     if(scope==="object")for(const part of s.parts.get(n.id)??[]){

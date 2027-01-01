@@ -1,21 +1,26 @@
 import {focus} from "./optical.js";
-import {Relationships} from "./relationships.js";
-import {add,ZERO,cmp,contains,decimal,intersect,literal,mul,sub,tick,value,type Range,type Rat} from "./clock.js";
+import {Relationships,overlaps,splitComponent} from "./relationships.js";
+import {add,rat,ZERO,cmp,contains,decimal,intersect,literal,mul,sub,tick,value,type Range,type Rat} from "./clock.js";
 import {getNode,layout,address,type Address} from "./direct.js";
-import {resolve} from "./anchors.js";
+import {resolve,audioArtifact,pending} from "./anchors.js";
 import {linear,mediaNode,visible,optical,type Optic,type Instant,type Channel,type Node,type Visual,type Style} from "./graph.js";
 import {fail} from "./errors.js";
 import {mapOccurrence,audioSpans,sourceAt,mapLinear,type Occurrence} from "./editorial.js";
 import {curve,scalarSegment,validateEase,type Numeric,type Ease} from "./kinematics/curve.js";
 import {sampleAt,streamRange,type Pair} from "./media/index.js";
 import {HZ,validateAudio,type AudioSpan} from "./sound/index.js";
-import type {Layout} from "./ink/index.js";
+import {outline} from "./geometry.js";
+import {bounds,type Layout} from "./ink/index.js";
 import type {Project,Part} from "./project.js";
 import {hash} from "./io.js";
 import {indexDistributions} from "./distribution.js";
 
 type ResolvedKey={at:Rat;value:Numeric};
-export interface Driver {id:string;keys:ResolvedKey[];ease:Ease;target:Address;color:boolean}
+export interface Driver {id:string;keys:ResolvedKey[];ease:Ease;target:Address;component?:number;color:boolean}
+export interface Contribution {
+  order:number; id:string; target:string; mode:NonNullable<Channel["mode"]>;
+  value:Numeric; result:Numeric; component?:number; slot?:string; event?:string;
+}
 const effects=["shadow.blur","shadow.offset","shadow.color","grade.exposure","grade.saturation","grade.contrast","glow.strength","glow.spread"];
 const angles=["yaw","tilt","rotation"];
 export const animatable=(n:Node,part=false)=>{
@@ -32,7 +37,10 @@ export const animatable=(n:Node,part=false)=>{
   if(!part&&(n.type==="text"||n.type==="shape"))keys.push("extrusion");
   if(!part)keys.push("z","grain","follow.offset");
   if(n.type==="text"||n.type==="shape")keys.push("fill","stroke","weight");
-  if(n.type==="shape")keys.push("trim");
+  if(n.type==="shape"){
+    keys.push("trim");
+    if(!n.size&&!["rect","rectangle","ellipse"].includes(n.geometry))keys.push("width");
+  }
   if(!part&&n.type==="video")keys.push("lock.strength","lock.zoom","lock.anchor",...sound);
   return keys;
 }
@@ -56,7 +64,7 @@ function checkKey(n:Node,key:string,x:Channel["keys"][number]["value"],delta=fal
   if(Array.isArray(x)&&key==="scale"&&x.some(v=>v<=0))bad();
   if(typeof x==="number") {
     if((n.type==="depth_blur"&&key==="gain"||["power","ambient","limit","softness"].includes(key))&&x<0||
-       ["focus","reach","scale","focal","glow.spread","lock.zoom"].includes(key)&&x<=0||
+       ["focus","reach","width","scale","focal","glow.spread","lock.zoom"].includes(key)&&x<=0||
        ["rx","ry","rz","extrusion","blur","shadow.blur","weight","grade.contrast","grade.saturation","grain","glow.strength"].includes(key)&&x<0||
        ["mix","lock.strength","opacity"].includes(key)&&(x<0||x>1)||key==="shutter"&&(x<0||x>360)||key==="pan"&&Math.abs(x)>1)bad();
   }
@@ -75,6 +83,13 @@ function blend(base:Numeric,x:Numeric,mode:Channel["mode"]):Numeric {
   if(typeof base==="number")return typeof x==="number"?apply(base,x):x.map(v=>apply(base,v));
   if(typeof x!=="number"&&base.length!==x.length)fail("value_shape","Driver and base dimensions disagree.");
   return base.map((a,i)=>apply(a,typeof x==="number"?x:x[i]));
+}
+function combine(base:()=>Numeric,x:Numeric,mode:Channel["mode"],component?:number):Numeric {
+  if(component==null)return !mode||mode==="replace"?x:blend(base(),x,mode);
+  const v=base();
+  if(typeof v==="number"||component>=v.length||typeof x!=="number")
+    fail("value_shape","Choose a scalar expression for a vector component.");
+  return v.map((a,i)=>i===component?blend(a,x,mode) as number:a);
 }
 type BoundChannel=Channel & {rank?:number};
 export class Session {
@@ -95,18 +110,20 @@ export class Session {
     for(const item of this.list) {
       if(visible(item))push(this.children,item.parent??"",item);
       if(item.type==="motion")for(const n of this.channels(item)) {
-        const a=address(p,n.target),target=getNode(p,a.owner);
+        const {path,component}=splitComponent(n.target),a=address(p,path),target=getNode(p,a.owner);
         if(!animatable(target,!!a.part).includes(a.field))
           fail("driver_target","Unknown or non-animatable target.",{node:n.id,address:n.target});
         const source=a.part?.style??target;
         if(a.field.includes(".")&&!Object.hasOwn(source,a.field.split(".")[0]))
           fail("driver_target","Author the effect or attachment before driving it.",{node:n.id,address:n.target});
         const key=a.part?"@"+a.part.id:a.owner;
-        if(replace(n)&&this.writers.get(key)?.some(w=>replace(w)&&w.target===n.target))fail("multiple_writers","Use at most one replacement per property.",{address:n.target});
+        if(replace(n)&&this.writers.get(key)?.some(w=>replace(w)&&overlaps(w.target,n.target)))fail("multiple_writers","Use at most one replacement per property.",{address:n.target});
         push(this.writers,key,n);
         const shape=(v:unknown)=>Array.isArray(v)?v.length:1;
         for(const k of n.keys) {
-          checkKey(target,a.field,k.value,!replace(n));
+          if(component!=null){
+            if(typeof k.value!=="number")fail("key_invalid","Use a scalar key for a component.",{node:n.id,address:n.target});
+          }else checkKey(target,a.field,k.value,!replace(n));
           if(shape(k.value)!==shape(n.keys[0].value))fail("value_shape","Channel key dimensions must agree.",{node:n.id});
         }
         validateEase(easeOf(n.ease),paint(a.field)?4:shape(n.keys[0].value));
@@ -136,6 +153,7 @@ export class Session {
     });
   }
   channels(n:Channel):BoundChannel[] {
+    if(n.targets)return n.targets.map((target,rank)=>({...n,target,rank}));
     const {owner,field}=address(this.p,n.target),target=getNode(this.p,owner);
     if(target.type==="collection")
       return target.slots.map(({ref},rank)=>({...n,target:ref+"."+field,rank}));
@@ -184,7 +202,20 @@ export class Session {
       if(n.audio&&!asset.audio)fail("stream_missing","Source has no audio.",{node:id});
       const parent=n.type==="video"&&n.parent?this.window(n.parent):this.p.format.range;
       const at=n.at===undefined?parent[0]:this.time(n.at),until=n.until===undefined?undefined:this.time(n.until);
-      return mapOccurrence({id,asset,source,limit,at,until,segments,rate:decimal(String(n.rate??1)),audio});
+      let sync:Rat|undefined;
+      if(n.type==="audio"&&n.sync!==undefined){
+        if(typeof n.sync==="string"||Array.isArray(n.sync))sync=literal(n.sync,fps);
+        else {
+          if(n.sync.clip!==n.asset||segments)fail("sync_range","Choose a source transient from this sound without a map.",{node:id});
+          const key="transient:"+id,digest=this.p.bindings[key]?.[0];
+          if(!digest)pending(key,id,source);
+          const markers=audioArtifact(this,this.p.artifacts[digest]).transients;
+          const m=markers[n.sync.transient-1];
+          if(!m)fail("transient_missing","No such source onset.",{node:id,requestId:key},3);
+          sync=rat(m.sample,HZ);
+        }
+      }
+      return mapOccurrence({id,asset,source,limit,at,until,sync,segments,rate:decimal(String(n.rate??1)),audio});
     });
   }
   layout(id:string):Layout {
@@ -196,14 +227,17 @@ export class Session {
   }
   driver(n:BoundChannel):Driver {
     return this.cached("motion/"+n.id+"/"+n.target,()=>{
-      const target=address(this.p,n.target),fps=this.p.format.fps;
+      const {path,component}=splitComponent(n.target),target=address(this.p,path),fps=this.p.format.fps;
       const event=n.event?this.event(n.event):undefined;
       const origin=event?.start??(n.at!==undefined?this.time(n.at):undefined);
       const delay=add(literal(n.offset??ZERO,fps),mul(literal(n.stagger??ZERO,fps),[n.rank??0,1]));
-      const keys=n.keys.map(({at,value:x})=>{
+      const keys=n.keys.map(({at,from,value:x})=>{
         const phase=typeof at==="string"&&/^on_(peak|release)([+-].+)?$/.exec(at);
         let time:Rat;
-        if(phase){
+        if(from!==undefined){
+          const delta=sub(this.time(at),this.time(from));
+          time=origin?add(origin,delta):delta;
+        }else if(phase){
           if(!event)fail("event_required","Set the channel event to use a linked phase.",{node:n.id,observed:at});
           time=add(phase[1]==="peak"?event.peak:event.release,literal(phase[2]??ZERO,fps));
         }else time=origin?add(origin,literal(at,fps)):this.time(at);
@@ -211,7 +245,7 @@ export class Session {
       });
       for(let i=1;i<keys.length;i++)if(cmp(keys[i-1].at,keys[i].at)>=0)
         fail("key_order","Key times must increase after resolving anchors.",{node:n.id,observed:keys.slice(i-1,i+1).map((key,j)=>({...key,id:n.keys[i+j-1].id??i+j-1}))});
-      return {id:n.id,keys,target,ease:easeOf(n.ease),color:paint(target.field)};
+      return {id:n.id,keys,target,ease:easeOf(n.ease),component,color:paint(target.field)};
     });
   }
   base(n:Node,field:string,part?:Part):Numeric {
@@ -240,6 +274,7 @@ export class Session {
     }
     if(field==="follow.offset")return visible(n)&&n.follow?.scene?[0,0,0]:[0,0];
     if(field==="trim")return [0,1];
+    if(field==="width"&&n.type==="shape")return this.cached("width/"+n.id,()=>bounds(outline(this.at(this.p.format.range[0]),n)).width);
     if(field==="sweep")return 360;
     if(field==="focal")return this.p.format.size[0];
     if(["opacity","scale","lock.zoom","lock.strength","grade.contrast","grade.saturation"].includes(field))return 1;
@@ -331,7 +366,7 @@ export class Evaluation {
     this.active.add(key);
     try {const v=fn();this.cache.set(key,v);return v}finally{this.active.delete(key)}
   }
-  property(n:Node,field:string,part?:Part):Numeric {
+  property(n:Node,field:string,part?:Part,trace?:Contribution[]):Numeric {
     const key=part?"@"+part.id:n.id,s=this.session;
     return this.memo("property/"+key+"."+field,()=>{
       let result:Numeric|undefined;
@@ -341,19 +376,16 @@ export class Evaluation {
       const motions=s.writers.get(key)?.filter(w=>s.driver(w).target.field===field)??[];
       for(const replacePhase of [true,false]){
         for(const w of motions)if(replace(w)===replacePhase){
-          const x=interpolate(s.driver(w),this.t);
-          result=replacePhase?x:blend(base(),x,w.mode);
+          const d=s.driver(w),x=interpolate(d,this.t);
+          result=combine(base,x,w.mode,d.component);
+          trace?.push({order:trace.length,id:w.id,target:w.target,event:w.event,component:d.component,mode:w.mode??"replace",value:x,result});
         }
         for(const {relation,slot,component} of stack){
           if(((relation.mode??"replace")==="replace")!==replacePhase)continue;
           const x=s.relationships.run(this,relation.id,slot);
-          if(component==null)result=replacePhase?x:blend(base(),x,relation.mode);
-          else{
-            const v=base();
-            if(typeof v==="number"||component>=v.length||typeof x!=="number")
-              fail("value_shape","Choose a scalar expression for a vector component.",{node:relation.id,address:relation.target});
-            result=v.map((a,i)=>i===component?blend(a,x,relation.mode) as number:a);
-          }
+          result=combine(base,x,relation.mode,component);
+          trace?.push({order:trace.length,id:relation.id,target:relation.target,component,slot:slot.key,
+            mode:relation.mode??"replace",value:x,result});
         }
       }
       const v=field==="opacity"?Math.min(1,Math.max(0,base() as number)):base();

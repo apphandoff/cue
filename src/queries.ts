@@ -1,8 +1,13 @@
+import {parseValue} from "./cue/syntax.js";
+import {evaluate,cuePath,plain,located,Ref,Moment} from "./cue/values.js";
+import {geometryCall} from "./measure-geometry.js";
+import {splitComponent} from "./relationships.js";
+export {explain} from "./explain.js";
 import {atDepth,sceneInfo} from "./depth.js";
 import {contains, tick,type Rat} from "./clock.js";
 import {context,legibility,speech} from "./context.js";
 import {CueError,fail,type Diagnostic} from "./errors.js";
-import {address,getNode,pathOf,type Address} from "./direct.js";
+import {address,getNode,links,pathOf,type Address} from "./direct.js";
 import {inputsFor,bindingEvidence} from "./inputs.js";
 import {dialogue,measuredAudio,sourceDomain} from "./anchors.js";
 import {visible,evidence,fields,mediaNode,type Instant,type Node} from "./graph.js";
@@ -15,7 +20,7 @@ import {select} from "./ink/index.js";
 import {hash} from "./io.js";
 
 export interface Query {
-  id?:string;path?:string;at?:Instant;point?:[number,number,number];
+  expression?:string;id?:string;path?:string;at?:Instant;point?:[number,number,number];
   range?:[string|Rat,string|Rat];
   scene?:string;
   what?:"at_depth"|"context"|"legibility"|"box"|"words"|"pauses"|"transients"|"track"|"projection"|"plan"|"time"|"outline"|"coverage"|"source"|"value";
@@ -23,11 +28,14 @@ export interface Query {
 function selected(s:Session,r:Query) {
   if(r.id&&r.path)fail("query_invalid","Specify a single ID or path.");
   if(!(r.id||r.path))fail("id_required","Name an object or text selection.");
-  return address(s.p,(r.id??r.path)!);
+  return address(s.p,cuePath(s.p,(r.id??r.path)!));
 }
-function read(x:unknown,field:string) {
+export function read(x:unknown,field:string,fallback?:()=>unknown) {
   for(const key of field.replace(/\[(\d+)\]/g,".$1").split(".")) {
-    if(!x||typeof x!=="object"||!Object.hasOwn(x,key))fail("path_invalid","No such effective property.",{address:field});
+    if(!x||typeof x!=="object"||!Object.hasOwn(x,key)){
+      if(fallback)return fallback();
+      fail("path_invalid","No such effective property.",{address:field});
+    }
     x=(x as Record<string,unknown>)[key];
   }
   return x;
@@ -95,7 +103,7 @@ function effective(e:Evaluation,a:Address) {
   return {...media,...n.map?{}:{rate:n.rate??1},audio:s.occurrence(n.id).audio,gain:n.gain??0,pan:n.pan??0,...n.duck?{reduction:n.reduction??8}:{},
     ...(n.lock?{lock:{strength:1,zoom:1,...n.lock}}:{})};
 }
-function valueAt(e:Evaluation,a:Address) {
+export function valueAt(e:Evaluation,a:Address) {
   const v=effective(e,a);
   return a.field?read(v,a.field):v;
 }
@@ -163,7 +171,7 @@ export function inspect(s:Session,r:Query) {
   if(!r.id&&!r.path) {
     if(r.at!=null)fail("id_required","Choose a node to inspect at a time.");
     const {schema,format,assets,fonts,font,nodes,order,parts,bindings,artifacts}=p;
-    return {diagnostics,result:{schema,format,assets,fonts,font,nodes,order,parts,bindings,tools:p.tools,origins:p.origins,overrides:p.overrides,
+    return {diagnostics,result:{schema,format,assets,fonts,font,nodes,order,parts,bindings,aliases:p.aliases,tools:p.tools,origins:p.origins,overrides:p.overrides,
       artifacts:Object.fromEntries([...new Set(Object.values(bindings).flat())].map(d=>[d,artifacts[d]]))}};
   }
   const a=selected(s,r),n=getNode(p,a.owner),part=a.part;
@@ -200,6 +208,7 @@ export function inspect(s:Session,r:Query) {
   const result={node:n,part,authored,at,range,active,effective,clip,origin:p.origins?.[n.id],
     outputs:n.type==="use"?Object.keys(p.origins??{}).filter(k=>p.origins![k].instance===n.id):undefined,
     source:attempt(()=>source(s,n)),evidence:requirements,
+    dependents:s.list.filter(item=>links(item).has(n.id)).map(item=>item.id),
     ...paths(s,a,base),
     relationships:[...s.relationships.targets.get(key)??[]].flatMap(field=>
       s.relationships.bindings.get(key+"."+field)!.map(({relation,slot})=>({relation,slot:slot.key}))),
@@ -211,7 +220,41 @@ export function inspect(s:Session,r:Query) {
   return {diagnostics,result};
 }
 
+function expressionValue(s:Session,source:string,at:Rat){
+  const e=s.at(at),expr=parseValue(source);
+  function property(path:string){
+    const {path:base,component}=splitComponent(cuePath(s.p,path));
+    const a=address(s.p,base);
+    const x=a.field==="xy"&&s.p.nodes[a.owner].type==="track"?tracked(e,a.owner).xy:
+      a.field==="outline"||a.field==="coverage"?geometry(e,a,a.field):valueAt(e,a);
+    if(component===undefined)return x;
+    if(!Array.isArray(x)||component>=x.length)fail("value_shape","Missing vector component.",{address:path});
+    return x[component];
+  }
+  return located(expr.span,()=>{
+    const v=evaluate(expr,{
+      fps:s.p.format.fps,resolve:t=>s.time(t),read:property,lift:(track,scene)=>atDepth(e,track,scene),
+      lookup:name=>{
+        if(name==="t"&&!Object.hasOwn(s.p.nodes,name))return at;
+        if(!Object.hasOwn(s.p.nodes,name)&&!Object.hasOwn(s.p.aliases??{},name))
+          fail("unknown_name","Unknown Cue name.",{observed:name});
+        return new Ref(s.p.aliases?.[name]??name);
+      },
+      geometry:(name,args)=>geometryCall(e,name,args.map(arg=>
+        typeof arg==="string"&&/\.(pos|position)(\.[xyz])?$/.test(arg)?property(arg):arg))
+    });
+    if(v instanceof Ref)return property(v.path);
+    if(v instanceof Moment)return s.time(v.instant());
+    return plain(v);
+  });
+}
+
 export async function measure(s:Session,r:Query,signal?:AbortSignal):Promise<Record<string,unknown>> {
+  if(r.expression!==undefined){
+    if(r.id||r.path||r.what||r.scene||r.range||r.point)fail("query_invalid","Supply an expression and optional at only.");
+    const at=r.at===undefined?s.p.format.range[0]:s.time(r.at);
+    return {at,value:expressionValue(s,r.expression,at)};
+  }
   if(r.what==="at_depth"){
     if(!r.id||!r.scene||r.at===undefined||r.range||r.path||r.point)
       fail("query_invalid","Supply a track id, scene and at for at_depth.");

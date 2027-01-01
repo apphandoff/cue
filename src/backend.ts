@@ -7,18 +7,20 @@ import {type Rat,type Range,intersect,cmp,max} from "./clock.js";
 import {checked,id,instant,literalTime,scalar,mediaNode,visible} from "./graph.js";
 import {applyDirect,mutationSchema,links,controls,type GraphMutation} from "./direct.js";
 import {inputsFor} from "./inputs.js";
-import {selector,dialogue} from "./anchors.js";
+import {selector,dialogue,pinAnchors} from "./anchors.js";
 import {Session} from "./evaluation.js";
 import {validate} from "./validate.js";
 import {explainFailure} from "./diagnostic-support.js";
-import {inspect,measure,type Query} from "./queries.js";
+import {Compiler} from "./cue/compiler.js";
+import {cuePath} from "./cue/values.js";
+import {inspect,measure,explain,type Query} from "./queries.js";
 import {render,type RenderRequest} from "./render.js";
 import {prepare,invalidate,type PrepareRequest} from "./prepare.js";
 
 export type {Project,Descriptor,FormatInput,GraphMutation,Diagnostic,Range,Rat};
-export type Operation="create"|"apply"|"prepare"|"inspect"|"measure"|"render";
+export type Operation="create"|"apply"|"prepare"|"inspect"|"explain"|"measure"|"render";
 export interface Request extends Query,Partial<PrepareRequest>,Partial<RenderRequest>,GraphMutation {
-  op:Operation;root?:string;requestId?:string;base?:number;rev?:number;
+  op:Operation;source?:string;root?:string;requestId?:string;base?:number;rev?:number;
   assets?:Record<string,Descriptor>;fonts?:Record<string,Descriptor>;format?:FormatInput;font?:string;
 }
 export type ExecuteRequest=Request;
@@ -66,11 +68,12 @@ const cache=z.enum(["off","use","refresh"]).optional();
 const requests=z.discriminatedUnion("op",[
   z.strictObject({...fields,op:z.literal("create"),root:str.optional(),format:format.optional(),font:id.optional(),
     assets:z.record(id,z.union([file,font])).optional(),fonts:z.record(id,font).optional()}),
-  z.strictObject({...fields,op:z.literal("apply"),base:integer,...mutationSchema.shape}),
+  z.strictObject({...fields,op:z.literal("apply"),base:integer,source:z.string().optional(),...mutationSchema.shape}),
   z.strictObject({...fields,op:z.literal("prepare"),base:integer,targets:z.array(str).min(1),range:interval,
     language:str.optional(),allowRemote:z.array(z.literal("speech")).optional()}),
   z.strictObject({...query,op:z.literal("inspect")}),
-  z.strictObject({...query,op:z.literal("measure"),range:interval.optional(),scene:id.optional(),what:z.enum(["at_depth","context","legibility","box","words","pauses","transients","track","projection",
+  z.strictObject({...fields,op:z.literal("explain"),rev:integer.optional(),path:str,at:instant}),
+  z.strictObject({...query,op:z.literal("measure"),expression:str.optional(),range:interval.optional(),scene:id.optional(),what:z.enum(["at_depth","context","legibility","box","words","pauses","transients","track","projection",
     "plan","time","outline","coverage","source","value"]).optional(),point:z.tuple([scalar,scalar,scalar]).optional()}),
   z.discriminatedUnion("kind",[
     z.strictObject({...delivery,cache,kind:z.literal("mp4"),size:size.optional(),range:interval.optional(),transfer:z.literal("bt709").optional()}),
@@ -122,7 +125,7 @@ export async function execute(directory:string,input:Request,opt:ExecuteOptions=
   try{
     checkAbort(opt.signal);
     rev=head(dir)?.rev??null;
-    if(!["create","apply","prepare","inspect","measure","render"].includes(op))fail("operation_unsupported","Use create, apply, prepare, inspect, measure or render.",{observed:op});
+    if(!["create","apply","prepare","inspect","explain","measure","render"].includes(op))fail("operation_unsupported","Use create, apply, prepare, inspect, explain, measure or render.",{observed:op});
     if((op==="prepare"||op==="apply")&&input.base===undefined)fail("base_required","Supply an explicit base revision.");
     if(op==="render"&&input.rev===undefined)fail("revision_required","Render a pinned revision.");
     const r=checked(requests,input,"request_invalid");
@@ -152,22 +155,30 @@ export async function execute(directory:string,input:Request,opt:ExecuteOptions=
     }
     await verifyAssets(old,signal,new Set(Object.keys(old.fonts)));
     if(r.op==="apply") {
-      const {project:p,patch,changed}=applyDirect(old,{add:r.add as GraphMutation["add"],set:r.set,remove:r.remove,unset:r.unset});
-      const s=new Session(dir,p);
-      invalidate(s);
-      let diagnostics:Diagnostic[];
-      try{diagnostics=validate(s)}
-      catch(err){
-        try{explainFailure(s,err,signal)}
-        catch{checkAbort(signal)} // A second invalid dependency cannot replace the first failure.
-        throw err;
-      }
-      const impact=affected(dir,old,p,changed);
-      const dependencies=Object.fromEntries(inputsFor(s,impact.nodes.filter(id=>p.nodes[id])).map(({key})=>[key,p.bindings[key]??[]]));
-      rev=await publish(dir,p,{op,base:r.base,changed,patch:{...patch,dependencies},affected:impact},signal);
-      return ready(op,rev,{changed,affected:impact,patch:{op,base:r.base,...patch},dependencies},diagnostics,diagnostics.length?"pending":"ready");
+      if(r.source!==undefined&&Object.keys(mutationSchema.shape).some(k=>Object.hasOwn(r,k)))
+        fail("mutation_conflict","Supply Cue source or a direct mutation in one request.");
+      const compiler=r.source===undefined?undefined:new Compiler(dir,old);
+      const mutation=compiler?compiler.compile(r.source!):{add:r.add as GraphMutation["add"],set:r.set,remove:r.remove,unset:r.unset,aliases:r.aliases,maskedBase:r.maskedBase};
+      try{
+        const {project:p,patch,changed,masked}=applyDirect(old,mutation);
+        const s=new Session(dir,p);
+        invalidate(s);
+        let diagnostics:Diagnostic[];
+        try{diagnostics=validate(s)}
+        catch(err){
+          try{explainFailure(s,err,signal)}
+          catch{checkAbort(signal)} // A second invalid dependency cannot replace the first failure.
+          throw err;
+        }
+        if(compiler)pinAnchors(s,p.order);
+        const impact=affected(dir,old,p,changed);
+        const dependencies=Object.fromEntries(inputsFor(s,impact.nodes.filter(id=>p.nodes[id])).map(({key})=>[key,p.bindings[key]??[]]));
+        rev=await publish(dir,p,{op,base:r.base,changed,patch:{...patch,dependencies},affected:impact},signal);
+        return ready(op,rev,{changed,affected:impact,patch:{op,base:r.base,...patch},dependencies,...masked.length?{masked}:{}},diagnostics,diagnostics.length?"pending":"ready");
+      }catch(error){compiler?.annotate(error);throw error}
     }
     const s=new Session(dir,old);
+    if(r.op==="explain")return ready(op,rev,explain(s,cuePath(s.p,r.path),r.at));
     if(r.op==="prepare") {
       const next=await prepare(s,r,{signal,progress});
       return ready(op,next.rev,next.result,next.diagnostics,next.diagnostics.length?"partial":"ready");

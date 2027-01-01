@@ -1,3 +1,4 @@
+import {splitComponent} from "./relationships.js";
 import {checkOptic} from "./optical.js";
 import {cmp,min,max,frame,intersect,tick} from "./clock.js";
 import type {Pair} from "./media/index.js";
@@ -28,7 +29,7 @@ function filterValues(s:Session,n:Node,field:string):number[] {
   for(const writers of s.writers.values())for(const channel of writers) {
     const target=address(s.p,channel.target);
     if(target.owner!==n.id||target.field!==field)continue;
-    for(const key of s.driver(channel).keys)read(key.value);
+    for(const key of channel.keys)read(key.value);
   }
   return values;
 }
@@ -89,7 +90,7 @@ function structure(s:Session,n:Node) {
   if(n.camera&&parent&&parent.type==="group"&&(parent.mode==="plate"||cameraID(e,parent)))
     fail("camera_conflict","Place this camera at the root of its camera space.",{node:n.id});
   const camera=cameraID(e,n);
-  const driven=(k:string)=>s.relationships.targets.get(n.id)?.has(k)||s.writers.get(n.id)?.some(w=>w.target===n.id+"."+k);
+  const driven=(k:string)=>s.relationships.targets.get(n.id)?.has(k)||s.writers.get(n.id)?.some(w=>splitComponent(w.target).path===n.id+"."+k);
   if(!camera&&[n,...(s.parts.get(n.id)??[]).map(p=>p.style)].some(x=>("z" in x&&x.z!=null)||x.yaw!=null||x.tilt!=null)||
     !camera&&(("extrusion" in n&&n.extrusion)||["yaw","tilt","z","extrusion"].some(driven)||
       s.parts.get(n.id)?.some(part=>s.writers.get("@"+part.id)?.some(w=>/\.(yaw|tilt)$/.test(w.target)))))

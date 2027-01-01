@@ -51,6 +51,8 @@ export function time(q:Rat,unit:string,fps:Rat):Rat {
 }
 export function literal(t:unknown,fps:Rat):Rat{
   if(Array.isArray(t)&&t.length===2)return rat(t[0],t[1]);
+  const fraction=typeof t==="string"&&/^([+-]?\d+)\/(\d+)s$/.exec(t);
+  if(fraction)return rat(fraction[1].replace(/^\+/,""),fraction[2]);
   const m=typeof t==="string"&&/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(s|ms|f|samples?)$/.exec(t.trim());
   if(!m)fail("invalid_time","Use a time with units or an exact pair of integers.",{observed:t});
   return time(decimal(m[1]),m[2],fps);

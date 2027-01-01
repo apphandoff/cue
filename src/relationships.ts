@@ -11,10 +11,14 @@ import {animatable,type Session,type Evaluation} from "./evaluation.js";
 type Relation=NodeOf<"property_relationship">;
 type Slot={key:string;ref:string;rank:number;count:number};
 type Binding={relation:Relation;slot:Slot;component?:number};
-const axis=(path:string)=>/\.(?:position|offset|scale|anchor|xy|trim)\.([xyz])$/.exec(path)?.[1];
-function split(path:string){
-  const suffix=axis(path);
+export function splitComponent(path:string){
+  const suffix=/\.(?:position|offset|scale|anchor|xy|trim|pos|direction)\.([xyz])$/.exec(path)?.[1];
   return {path:suffix?path.slice(0,-2):path,component:suffix?"xyz".indexOf(suffix):undefined};
+}
+// Whole-vector replacements own every axis. Separate component writers can coexist.
+export function overlaps(a:string,b:string){
+  const x=splitComponent(a),y=splitComponent(b);
+  return x.path===y.path&&(x.component==null||y.component==null||x.component===y.component);
 }
 export class Relationships{
   readonly programs=new Map<string,Program>();
@@ -33,7 +37,7 @@ export class Relationships{
       const program=parseExpression(n.expression,n.id);
       this.programs.set(n.id,program);
       for(const path of program.reads){
-        const a=address(s.p,split(path).path),source=getNode(s.p,a.owner);
+        const a=address(s.p,splitComponent(path).path),source=getNode(s.p,a.owner);
         if(source.type==="field"&&!a.field)edge(n.id,source.id);
         else if(source.type==="track"&&a.field==="xy")edge(n.id,source.clip+".position");
         else{
@@ -50,7 +54,7 @@ export class Relationships{
         }
         continue;
       }
-      const target=split(n.target),a=address(s.p,target.path);
+      const target=splitComponent(n.target),a=address(s.p,target.path);
       const slots=this.slots.get(a.owner)?.values()??[{key:a.owner,ref:a.owner,rank:0,count:1}];
       for(const slot of slots){
         const source=getNode(s.p,slot.ref),key=a.part?"@"+a.part.id:slot.ref;
@@ -58,17 +62,18 @@ export class Relationships{
           fail("driver_target","Choose a numeric picture or layout property.",{node:n.id,address:n.target});
         if(a.field.includes(".")&&!Object.hasOwn(a.part?.style??source,a.field.split(".")[0]))
           fail("driver_target","Author the effect or attachment before driving it.",{node:n.id,address:n.target});
-        const id=key+"."+a.field;
+        const id=key+"."+a.field,actual=pathOf({...a,owner:slot.ref});
+        const lane=actual+n.target.slice(target.path.length);
         const stack=this.bindings.get(id)??[];
         if((n.mode??"replace")==="replace"&&(
           stack.some(x=>(x.relation.mode??"replace")==="replace"&&(x.component==null||target.component==null||x.component===target.component))||
-          s.writers.get(key)?.some(w=>(w.mode??"replace")==="replace"&&address(s.p,w.target).field===a.field)))
+          s.writers.get(key)?.some(w=>(w.mode??"replace")==="replace"&&overlaps(w.target,lane))))
           fail("multiple_writers","Use at most one replacement per property.",{address:n.target});
         stack.push({slot,component:target.component,relation:n});
         this.bindings.set(id,stack);
         if(!this.targets.has(key))this.targets.set(key,new Set());
         this.targets.get(key)!.add(a.field);
-        edge(pathOf({...a,owner:slot.ref}),n.id);
+        edge(actual,n.id);
       }
     }
     const done=new Set<string>(),active:string[]=[];
@@ -100,7 +105,7 @@ export class Relationships{
         return d?[p[0]+d[0],p[1]+d[1]]:p;
       };
       const read=(path:string,time?:number,velocity=false):Numeric=>{
-        const {path:base,component}=split(path),a=address(s.p,base),n=getNode(s.p,a.owner);
+        const {path:base,component}=splitComponent(path),a=address(s.p,base),n=getNode(s.p,a.owner);
         const sample=(at?:number):Numeric=>{
           if(at!=null&&(at<value(e.format.range[0])||at>value(e.format.range[1])))
             fail("outside_project","Property sample lies outside the project.",{node:id,project:at});

@@ -1,7 +1,7 @@
 import {add,cmp,intersect,literal,max,tick,type Rat,type Range} from "./clock.js";
-import {getNode} from "./direct.js";
+import {controls,getNode} from "./direct.js";
 import {inverseCandidates, invert, sourceRanges, type Occurrence} from "./editorial.js";
-import {fail} from "./errors.js";
+import {fail,CueError} from "./errors.js";
 import {checked,instant,mediaNode,type AnchorSelector,type Instant} from "./graph.js";
 import {readBlob,type Project,type Artifact} from "./project.js";
 import {normalizeWord,type AudioEvidence} from "./sound/index.js";
@@ -118,7 +118,7 @@ export function endpoint(t:Instant) {
   const m=/^([A-Za-z_][\w-]*)\.(start|end|peak|release)([+-].+)?$/.exec(t);
   if(m)return {id:m[1],phase:m[2],offset:m[3]};
 }
-export function resolve(ctx:Timing,raw:Instant):Rat {
+export function resolve(ctx:Timing,raw:Instant,pin?:(clip:string,token:string)=>void):Rat {
   const t=checked(instant,raw,"time_invalid"), fps=ctx.p.format.fps;
   const ref=endpoint(t);
   if(ref){
@@ -133,7 +133,11 @@ export function resolve(ctx:Timing,raw:Instant):Rat {
   const measured=measuredAudio(ctx,clip,kind);
   if(measured.state==="silent")fail("speech_silent","The requested audio interval is silent.",{node:clip,requestId},3);
   const pauseToken=a.token?.startsWith("pause-");
-  const matches=a.transient?measured.transients:a.pause?measured.pauses:pauseToken?measured.pauses.filter(t=>t.token===a.token):
+  if((a.min||a.after)&&!a.pause)fail("anchor_invalid","Only pause accepts after and min.");
+  const after=a.after&&resolve(ctx,{...a.after,clip:a.after.clip??clip,phase:a.after.phase??"end"});
+  const minimum=a.min&&tick(literal(a.min,fps));
+  const pauses=measured.pauses.filter(p=>(!after||cmp(p.start,after)>=0)&&(!minimum||p.source[1]-p.source[0]>=minimum));
+  const matches=a.transient?measured.transients:a.pause?pauses:pauseToken?measured.pauses.filter(t=>t.token===a.token):
     measured.words.filter(t=>a.token?t.token===a.token:t.normalized===normalizeWord(a.word!));
   const nth=a.transient??a.pause??a.nth;
   const m=nth?matches[nth-1]:matches.length===1?matches[0]:undefined;
@@ -155,5 +159,26 @@ export function resolve(ctx:Timing,raw:Instant):Rat {
   }
   const target=m[a.phase??"start"];
   if(!target)fail("phase_unsupported","No such measured phase.",{node:clip,observed:a},3);
+  if(pin&&"token" in m&&typeof m.token==="string")pin(clip,m.token);
   return add(target,offset);
+}
+
+// Resolve named selectors once, only while building a candidate revision.
+// A later cut must retain that same token or fail explicitly.
+export function pinAnchors(ctx:Timing,ids:string[]){
+  for(const id of ids){
+    const n=ctx.p.nodes[id];
+    if(!n)continue;
+    for(const t of controls(n)){
+      if(typeof t!=="object"||Array.isArray(t)||!t.word&&!t.pause)continue;
+      try{
+        resolve(ctx,t,(clip,token)=>{
+          delete t.word;delete t.nth;delete t.pause;delete t.after;delete t.min;
+          t.clip=clip;t.token=token;
+        });
+      }catch(err){
+        if(!(err instanceof CueError&&err.status===3))throw err;
+      }
+    }
+  }
 }

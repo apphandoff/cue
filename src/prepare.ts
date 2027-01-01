@@ -5,8 +5,9 @@ import {type Artifact,writeBlob,checkBase,publish,verifyAssets} from "./project.
 import {add,frame,cmp,contains,intersect,literal,rat,tick,type Rat,type Range} from "./clock.js";
 import {Session} from "./evaluation.js";
 import {audioKey,inputsFor,type Input} from "./inputs.js";
+import {streamRange} from "./media/index.js";
 import {sourceRanges} from "./editorial.js";
-import {audioArtifact,coverage} from "./anchors.js";
+import {audioArtifact,coverage,pinAnchors} from "./anchors.js";
 import {identity,visionTask,dataFor,description,compatible,visionSlices} from "./observations.js";
 import {evidence,mediaNode} from "./graph.js";
 import {HZ,prepareAudio,mergeAudioEvidence} from "./sound/index.js";
@@ -17,7 +18,9 @@ export interface PrepareRequest {
   targets:string[];range:[string|Rat,string|Rat];allowRemote?:"speech"[];language?:string;
 }
 function audioID(s:Session,clip:string,kind:string,language?:string){
-  const asset=s.occurrence(clip).asset;
+  const n=s.p.nodes[clip];
+  if(!mediaNode(n))fail("occurrence_required","Choose a media occurrence.",{node:clip});
+  const asset=s.p.assets[n.asset];
   return hash({source:asset.digest,stream:asset.audio?.index,kind,language,origin:asset.audio?.origin});
 }
 export function invalidate(s:Session) {
@@ -63,7 +66,7 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
   const plan:{task:Input;window:Range}[]=[];
   for(const task of inputs){
     if(task.kind==="vision"&&task.n.type==="reconstruct"&&task.n.subject){
-      const n=task.n,ref=n.ref===undefined?s.occurrence(n.clip).at:literal(n.ref,p.format.fps);
+      const n=task.n,ref=n.ref===undefined?s.occurrence(n.clip).at:s.time(n.ref);
       // Only the reference presentation is needed outside the requested window.
       if(!contains(range,ref)){
         const matte=inputs.find(t=>t.key===n.subject)!;
@@ -86,9 +89,15 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
   async function* requests(){
     for(const [i,{task,window}] of plan.entries()) {
       checkAbort(signal);
-      const key=task.key,clip=task.kind==="vision"?task.n.clip:task.clip,occ=s.occurrence(clip),asset=occ.asset;
+      const key=task.key,clip=task.kind==="vision"?task.n.clip:task.clip,n=p.nodes[clip];
+      if(!mediaNode(n))fail("occurrence_required","Choose a media occurrence.",{node:clip});
+      const asset=p.assets[n.asset];
       await verifyAssets(p,signal,new Set([asset.id]));
-      const ranges=sourceRanges(occ,window,task.kind!=="vision");
+      // A source sync marker determines placement. Measure it before asking
+      // for the occurrence clock or mapping project time into the recording.
+      const sync=task.kind==="transient"&&n.type==="audio"&&typeof n.sync==="object"&&!Array.isArray(n.sync);
+      const ranges=sync?[n.src?n.src.map(t=>literal(t,p.format.fps)) as Range:streamRange(asset,asset.audio!)]:
+        sourceRanges(s.occurrence(clip),window,task.kind!=="vision");
       domains.set(key,[...domains.get(key)??[],...ranges]);
       for(const domain of ranges)yield {task,domain,key,clip,asset};
       progress?.("verified",i+1,plan.length,"tasks");
@@ -169,6 +178,7 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
     if(Array.isArray(d.project)&&!contains(range,d.project[0]))continue;
     diagnostics.push(d);
   }
+  pinAnchors(fresh,p.order);
   const rev=await publish(dir,p,{op:"prepare",base:p.rev,changed,patch:{artifacts:deps}},signal);
   return {rev,diagnostics,result:{revision:rev,artifacts:deps,tasks:done}};
 }
