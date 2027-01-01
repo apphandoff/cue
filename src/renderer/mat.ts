@@ -40,6 +40,10 @@ export function point4(m:M4,x:number,y:number,z=0,w=1):[number,number,number,num
   return [m[0]*x+m[4]*y+m[8]*z+m[12]*w,m[1]*x+m[5]*y+m[9]*z+m[13]*w,
     m[2]*x+m[6]*y+m[10]*z+m[14]*w,m[3]*x+m[7]*y+m[11]*z+m[15]*w];
 }
+// W is optical Z, affine over a local box. Its extrema are at corners.
+export function nearestZ(m:M4,[x,y,w,h]:number[],depth=0){
+  return m[15]+m[3]*x+m[7]*y+Math.min(0,m[3]*w)+Math.min(0,m[7]*h)+Math.min(0,m[11]*depth);
+}
 export function project(m:M4,x:number,y:number,z=0):[number,number]{
   const [u,v,,w]=point4(m,x,y,z);
   if(w<=0)throw Error("Projection behind the eye.");

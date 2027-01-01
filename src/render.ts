@@ -8,7 +8,7 @@ import {hash,fileDigest,temporary,writeJSON,readJSON} from "./io.js";
 import {checkAbort,fail,type Diagnostic,type Progress} from "./errors.js";
 import {cmp,frame,sub,tick,contains,type Rat,type Range} from "./clock.js";
 import {requireColor,type Pair,type SampleRef} from "./media/index.js";
-import {Decoder} from "./media/decode.js";
+import {Decoder,layout,planeBytes,type Picture as Decoded} from "./media/decode.js";
 import {mixAudio} from "./sound/index.js";
 import {Gpu} from "./renderer/browser.js";
 import {type DeviceInfo} from "./renderer/plan.js";
@@ -120,6 +120,8 @@ class Executor {
     const [w,h]=batch[0].plan.size;
     const depth=Math.max(1,Math.min(4,Math.floor(96*1024*1024/(w*h*4))));
     const pending:Promise<Buffer>[]=[];
+    const reverse=new Map<string,Decoded>();
+    let budget=64*1024*1024;
     let completed=0;
     const retire=new Map<string,number>(),lastMesh=new Map<string,number>();
     for(const [i,b] of batch.entries()){
@@ -133,7 +135,29 @@ class Executor {
       for(const ref of plan.samples)if(!this.sources.has(ref.key)){
         const a=this.env.p.assets[ref.asset];
         if(a.video)requireColor(a.video,a.id);
-        const source=await this.decoder.get(ref,through.get(ref.asset)??ref.displayID);
+        let source=reverse.get(ref.key);
+        if(source){
+          budget+=source.data.length;
+          reverse.delete(ref.key);
+        }else{
+          // Decode descending runs in source order. Retain only requested
+          // presentations and bound total raw YUV storage across all clips.
+          let last=ref.displayID;
+          const earlier:SampleRef[]=[];
+          for(let j=i+1;a.video&&j<batch.length;j++){
+            const next=batch[j].plan.samples.find(x=>x.asset===ref.asset);
+            if(!next||next.displayID>last||last-next.displayID>40)break;
+            if(next.displayID===last)continue;
+            if(reverse.has(next.key)||this.sources.has(next.key))break;
+            const bytes=planeBytes(layout(a,next.key));
+            if(bytes>budget)break;
+            budget-=bytes;
+            earlier.push(next);
+            last=next.displayID;
+          }
+          for(const next of earlier.reverse())reverse.set(next.key,await this.decoder.get(next,ref.displayID));
+          source=await this.decoder.get(ref,earlier.length?ref.displayID:through.get(ref.asset)??ref.displayID);
+        }
         (await opening).source(source);this.sources.add(ref.key);
       }
       const g=await opening;

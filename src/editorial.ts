@@ -1,10 +1,10 @@
-import {ZERO,ONE,rat,add,sub,mul,div,cmp,min,max,tick,contains,type Rat,type Range} from "./clock.js";
+import {ZERO,ONE,rat,add,sub,mul,div,cmp,min,max,tick,contains,intersect,type Rat,type Range} from "./clock.js";
 import {fail} from "./errors.js";
 import type {MediaAsset} from "./media/index.js";
 import type {AudioSpan} from "./sound/index.js";
 export interface Knot {local:Rat;source:Rat}
-export interface Segment {id:string;knots:Knot[]}
-export interface Piece {key:string;out:Range;source:Range;rate:Rat}
+export interface Segment {id:string;knots:Knot[];muted?:boolean}
+export interface Piece {key:string;muted?:boolean;out:Range;source:Range;rate:Rat}
 export interface Occurrence {
   id:string;asset:MediaAsset;at:Rat;end:Rat;audio:boolean;pieces:Piece[];
 }
@@ -38,24 +38,74 @@ export function mapOccurrence(input:Timing):Occurrence{
       if(!contains(limit,a.source)||cmp(b.source,limit[0])<0||cmp(b.source,limit[1])>0)
         bad("A source knot lies outside the stream.",{segment:seg.id,range:[a.source,b.source]},"source_range");
       const speed=div(sub(b.source,a.source),sub(b.local,a.local));
-      if(cmp(speed,ZERO)<=0&&audio)bad("Reverse or frozen production audio needs an explicit mute.",seg.id,"audio_reverse");
+      if(cmp(speed,ZERO)<=0&&audio&&!seg.muted)
+        bad("Set audio:false on the occurrence or this map segment for reverse or freeze.",seg.id,"audio_reverse");
       const left=add(at,a.local),right=add(at,b.local);
       if(!until||cmp(left,until)<0){
         const end=until?min(until,right):right;
-        pieces.push({key:seg.id,out:[left,end],source:[a.source,add(a.source,mul(speed,sub(end,left)))],rate:speed});
+        pieces.push({key:seg.id,...seg.muted?{muted:true}:{},out:[left,end],source:[a.source,add(a.source,mul(speed,sub(end,left)))],rate:speed});
       }
       last=b.local;
     }
   }
   const available=add(at,last);
   if(until&&(cmp(until,available)>0||cmp(until,at)<=0))bad("The occurrence end must lie within the available map.",{at,until,available},"media_window");
-  return {id,asset,at,end:until??available,audio,pieces};
+  return {id,asset,at,end:until??available,audio:audio&&!!asset.audio&&pieces.some(p=>!p.muted),pieces};
+}
+export function pieceAt(occ:Occurrence,t:Rat){
+  let lo=0,hi=occ.pieces.length;
+  while(lo<hi){
+    const mid=(lo+hi)>>>1;
+    if(cmp(occ.pieces[mid].out[1],t)<=0)lo=mid+1;
+    else hi=mid;
+  }
+  const p=occ.pieces[lo];
+  if(!p||!contains(p.out,t))fail("occurrence_inactive","This occurrence has no image at the requested time.",{
+    node:occ.id,project:[t,t],required:[occ.at,occ.end],repair:"Use a project instant inside this occurrence or extend the authored source range."});
+  return p;
 }
 export function sourceAt(occ:Occurrence,t:Rat){
-  const p=occ.pieces.find(x=>contains(x.out,t));
-  if(!p)fail("occurrence_inactive","This occurrence has no image at the requested time.",{
-    node:occ.id,project:[t,t],required:[occ.at,occ.end],repair:"Use a project instant inside this occurrence or extend the authored source range."});
+  const p=pieceAt(occ,t);
   return {source:add(p.source[0],mul(p.rate,sub(t,p.out[0]))),segment:p.key};
+}
+/** Project intervals are half open. On a reverse segment the upper source
+ * endpoint belongs to the edit. Include its exact PTS (or held sample)
+ * without extending the request across the next presentation. */
+export function sourceRanges(occ:Occurrence,range:Range,audio=false){
+  const spans:Range[]=[];
+  const unit:Rat=audio?[1,48000]:occ.asset.video?.timeBase??[1,48000];
+  const origin=audio?ZERO:occ.asset.origin;
+  const after=(x:Rat)=>sub(mul(unit,rat(1-tick(sub(ZERO,add(x,origin)),[unit[1],unit[0]]))),origin);
+  for(const piece of occ.pieces){
+    const active=intersect(piece.out,range);
+    if(!active)continue;
+    const [a,b]=active.map(t=>mapLinear(t,piece.out,piece.source));
+    const span:Range=cmp(a,b)<0?[a,b]:[b,after(a)];
+    if(audio)for(let i=0;i<2;i++)span[i]=rat(tick(span[i]),48000);
+    if(cmp(...span)<0)spans.push(span);
+  }
+  if(!spans.length)fail("evidence_range","No source samples in this interval.",{node:occ.id,project:range});
+  // Coalesce only touching or overlapping support. Never submit a cut
+  // sentence to speech recognition or run vision over a deleted interval.
+  const merged:Range[]=[];
+  for(const span of spans.sort((a,b)=>cmp(a[0],b[0]))){
+    const last=merged.at(-1);
+    if(last&&cmp(span[0],last[1])<=0)last[1]=max(last[1],span[1]);
+    else merged.push(span);
+  }
+  return merged;
+}
+/** A measured source interval may reappear more than once in the edit. */
+export function projectRanges(occ:Occurrence,range:Range) {
+  return occ.pieces.flatMap(p=>{
+    const [a,b]=p.source;
+    if(!cmp(a,b))return contains(range,a)?[{source:p.source,output:p.out}]:[];
+    const source=intersect(range,[min(a,b),max(a,b)]);
+    if(!source)return [];
+    const output=source.map(t=>mapLinear(t,p.source,p.out)) as Range;
+    if(cmp(a,b)>0)output.reverse();
+    return [{source,output}];
+  });
 }
 export function sourceBounds(occ:Occurrence):Range{
   const xs=occ.pieces.flatMap(p=>p.source);
@@ -124,8 +174,9 @@ export function audioSpans(occ:Occurrence,controls:Pick<AudioSpan,"gain"|"pan"|"
   if(!occ.audio)return [];
   const {asset,id}=occ,stream=asset.audio;
   if(!stream)fail("stream_missing","No production audio stream is available.",{node:id,observed:asset.id});
-  return occ.pieces.map((p,i)=>({
-    sourceJump:i>0&&cmp(occ.pieces[i-1].source[1],p.source[0])!==0,
+  const audible=occ.pieces.filter(p=>!p.muted);
+  return audible.map((p,i)=>({
+    sourceJump:i>0&&cmp(audible[i-1].source[1],p.source[0])!==0,
     id,path:asset.path,digest:asset.digest,channels:stream.channels,stream:stream.index,origin:stream.origin,rate:p.rate,
     outStart:tick(p.out[0]),outEnd:tick(p.out[1]),sourceStart:tick(p.source[0]),sourceEnd:tick(p.source[1]),...controls
   })).filter(s=>s.outEnd>s.outStart);

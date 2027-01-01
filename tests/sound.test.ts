@@ -10,6 +10,7 @@ import { encodeSpeechWindow, reconcileWindows, sourceWords, speechWindows } from
 import { survivingTokenIds } from "../src/sound/words.js";
 import { newProject, register } from "../src/project.js";
 import { applyDirect } from "../src/direct.js";
+import { sourceAt, sourceRanges, invert } from "../src/editorial.js";
 import { Session } from "../src/evaluation.js";
 import { AudioSession, fileHash } from "../src/sound/io.js";
 
@@ -140,6 +141,46 @@ test("positive retime holds pitch and closes on the target sample", () => tempor
     const crossings = measure(out, "asetnsamples=n=" + end + ":p=0", "1.Zero_crossings");
     assert(Math.abs(crossings[0].level * HZ / (2 * end) - 440) < 1.5, "pitch changed at " + rate);
   }
+}));
+
+test("mapped knots align pitch, source attacks, branch edits and absolute sample boundaries", () => temporary(async dir => {
+  const path=fixture(dir,"source","if(eq(n\\,12000)\\,0.8\\,0.1*sin(2*PI*440*t))");
+  const base=newProject({range:["0s","1s"]});
+  await register(dir,base,{take:{path}},dir);
+  const initial=applyDirect(base,{add:[{id:"cut",type:"audio",asset:"take",src:["0s","1s"],rate:1}]}).project;
+  const replace=(map:unknown,audio=true)=>new Session(dir,applyDirect(initial,{set:[
+    {path:"cut.map",value:map},{path:"cut.audio",value:audio}
+  ]}).project);
+  const s=replace([["0s","0s"],["15f","250ms"],["1s","1s"]]);
+  assert.deepEqual(s.spans().map(p=>[p.outStart,p.outEnd,p.sourceStart,p.sourceEnd,p.rate]),
+    [[0,24000,0,12000,[1,2]],[24000,48000,12000,48000,[3,2]]]);
+  const word=invert(s.occurrence("cut"),{start:9600,end:14400});
+  assert.deepEqual([word.start,word.mid,word.end],[[2,5],[1,2],[8,15]]);
+  const out=join(dir,"mapped.wav");
+  assert.equal((await mixAudio(s.spans(),{start:0,end:48000,out})).samples,48000);
+  assert.equal(peakSample(out,24000),24000);
+  for(const {level} of measure(out,"asetnsamples=n=24000:p=0","1.Zero_crossings"))
+    assert(Math.abs(level-440)<4,"pitch changed across a map knot");
+
+  const segments={answer:[[".5s","1s"],["1s","1.5s"]],intro:[["0s","0s"],[".5s",".5s"]]};
+  const edit=replace(segments),o=edit.occurrence("cut");
+  assert.deepEqual(sourceAt(o,[1,2]),{source:[1,1],segment:"answer"});
+  assert.deepEqual(sourceRanges(o,base.format.range),[[[0,1],[1,2]],[[1,1],[3,2]]]);
+  assert(edit.spans()[1].sourceJump);
+  assert.throws(()=>invert(o,{start:22500,end:26000}),{code:"anchor_cut"});
+  assert.deepEqual(edit.time("cut.end"),[1,1]);
+  assert.throws(()=>replace({...segments,answer:[[".6s","1s"],["1s","1.5s"]]}).spans(),{code:"map_invalid"});
+  assert.throws(()=>replace([["0s","0s"],["0s","1s"]]).spans(),{code:"map_invalid"});
+  const reverse=[["0s","1s"],[".25s","1s"],["1s",".25s"]];
+  for(const map of [reverse,[["0s","1s"],["1s","0s"]]])
+    assert.throws(()=>replace(map).spans(),{code:"audio_reverse"});
+  const silent=replace(reverse,false);
+  assert.deepEqual(silent.spans(),[]);
+  assert.deepEqual(sourceAt(silent.occurrence("cut"),[1,2]).source,[3,4]);
+  const hold=replace({...segments,answer:{audio:false,knots:[[".5s","1s"],["1s","1s"]]}});
+  assert.deepEqual(hold.spans().map(x=>x.outEnd),[24000]);
+  const sub=replace([["0s","0s"],[[1,7],"0.5s"],["1s","1s"]]);
+  assert.deepEqual(sub.spans().map(x=>[x.outStart,x.outEnd]),[[0,6858],[6858,48000]]);
 }));
 
 test("lagging stream origin, aligned impulse and AAC priming", () => temporary(async dir => {

@@ -69,9 +69,9 @@ function effective(e:Evaluation,a:Address) {
     const {spec}=identity(s,n);
     return {...n,provider:spec.provider};
   }
-  if(n.type==="track")return n;
+  if(n.type==="track"||n.type==="world_light"||n.type==="depth_blur")return n;
   const [at,until]=s.window(n.id);
-  if(n.type==="audio")return {gain:0,pan:0,rate:1,...n.duck?{reduction:8}:{},...n,at,until};
+  if(n.type==="audio")return {gain:0,pan:0,...n.map?{}:{rate:1},...n.duck?{reduction:8}:{},...n,at,until};
   const defaults={...angles,scale:1,opacity:1,blur:0};
   if(a.part&&n.type==="text"){
     // A selected glyph inherits word and character paint. A word queried
@@ -92,7 +92,7 @@ function effective(e:Evaluation,a:Address) {
   if(n.type==="group")return {...common,mode:n.mode??"canvas"};
   const media={...common,fit:n.fit??"cover",size:fit(e,n).size};
   if(n.type==="image"||n.type==="compose.video")return media;
-  return {...media,rate:n.rate??1,audio:s.occurrence(n.id).audio,gain:n.gain??0,pan:n.pan??0,...n.duck?{reduction:n.reduction??8}:{},
+  return {...media,...n.map?{}:{rate:n.rate??1},audio:s.occurrence(n.id).audio,gain:n.gain??0,pan:n.pan??0,...n.duck?{reduction:n.reduction??8}:{},
     ...(n.lock?{lock:{strength:1,zoom:1,...n.lock}}:{})};
 }
 function valueAt(e:Evaluation,a:Address) {
@@ -110,9 +110,10 @@ function paths(s:Session,a:Address,base:string) {
       if(field==="mirrored")return n.part!=="plane"&&n.part!=="point";
     }
     if(!visible(n))return true;
-    if(!space&&["z","tilt","yaw"].includes(field))return false;
+    if(!space&&["z","tilt","yaw","extrusion"].includes(field))return false;
     if(part)return true;
     if(n.type==="video"){
+      if(n.map&&(field==="src"||field==="rate"))return false;
       if(!(n.audio??s.p.assets[n.asset]?.audio)&&["gain","pan","fade","duck","reduction"].includes(field))return false;
       if(n.lock&&["position","pivot","parent","camera","radius","follow"].includes(field))return false;
     }
@@ -194,7 +195,7 @@ export function inspect(s:Session,r:Query) {
     return {start:n.id+".start",end:n.id+".end",output:range,source:domain,
       anchors:s.list.filter(item=>evidence(item)&&item.clip===n.id).map(item=>({
         id:item.id,type:item.type,...item.type==="track"?{part:item.part}:{},evidence:bindingEvidence(s,item.id)})),
-      speech:speech(s,occurrence,domain)};
+      speech:speech(s,occurrence,domain,range)};
   }):undefined;
   const result={node:n,part,authored,at,range,active,effective,clip,origin:p.origins?.[n.id],
     outputs:n.type==="use"?Object.keys(p.origins??{}).filter(k=>p.origins![k].instance===n.id):undefined,

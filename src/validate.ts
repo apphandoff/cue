@@ -1,8 +1,9 @@
+import {checkOptic} from "./optical.js";
 import {cmp,min,max,frame,intersect,tick} from "./clock.js";
 import type {Pair} from "./media/index.js";
 import {getNode,links,controls,address} from "./direct.js";
 import {endpoint} from "./anchors.js";
-import {evidence,mediaNode,visible,type Node} from "./graph.js";
+import {evidence,mediaNode,visible,optical,type Node} from "./graph.js";
 import {CueError,fail,type Diagnostic} from "./errors.js";
 import {type Session} from "./evaluation.js";
 import {identity} from "./observations.js";
@@ -60,6 +61,7 @@ function structure(s:Session,n:Node) {
       fail("matte_required","Depth occlusion requires a subject matte.",{node:n.id});
   }
   for(const id of links(n))getNode(p,id);
+  if(optical(n))checkOptic(s.at(p.format.range[0]),n);
   if(mediaNode(n)||n.type==="image") {
     const a=p.assets[n.asset];
     if(!a)fail("asset_missing","Unknown asset.",{node:n.id,observed:n.asset});
@@ -68,7 +70,7 @@ function structure(s:Session,n:Node) {
     if(n.type!=="audio")mediaLayout(a,a.digest);
     if(mediaNode(n)&&n.reduction!==undefined&&!n.duck)
       fail("duck_missing","Set duck to the audio source that controls reduction.",{node:n.id});
-    if(n.type==="video"&&!(n.audio??a.audio)&&(n.fade||n.duck||n.gain!==undefined||n.pan!==undefined||
+    if(mediaNode(n)&&!(n.audio??a.audio)&&(n.fade||n.duck||n.gain!==undefined||n.pan!==undefined||
       s.writers.get(n.id)?.some(w=>/\.(gain|pan)$/.test(w.target))))
       fail("audio_disabled","Enable production audio to use audio controls.",{node:n.id});
   }
@@ -89,9 +91,9 @@ function structure(s:Session,n:Node) {
   const camera=cameraID(e,n);
   const driven=(k:string)=>s.relationships.targets.get(n.id)?.has(k)||s.writers.get(n.id)?.some(w=>w.target===n.id+"."+k);
   if(!camera&&[n,...(s.parts.get(n.id)??[]).map(p=>p.style)].some(x=>("z" in x&&x.z!=null)||x.yaw!=null||x.tilt!=null)||
-    !camera&&(["yaw","tilt","z"].some(driven)||
+    !camera&&(("extrusion" in n&&n.extrusion)||["yaw","tilt","z","extrusion"].some(driven)||
       s.parts.get(n.id)?.some(part=>s.writers.get("@"+part.id)?.some(w=>/\.(yaw|tilt)$/.test(w.target)))))
-    fail("camera_required","Author a camera to use z, yaw or tilt.",{node:n.id});
+    fail("camera_required","Author a camera to use z, yaw, tilt or extrusion.",{node:n.id});
   if(n.type==="group") {
     if(!s.children.get(n.id)?.length)fail("empty_group","Include a live child in this group.",{node:n.id});
     if(n.mode==="unbound"&&!camera)fail("camera_required","An unbound group needs a perspective camera.",{node:n.id});

@@ -1,7 +1,7 @@
 import {cmp,contains,frame,intersect,max,sub,tick,value,type Range,type Rat} from "./clock.js";
 import {windowAt} from "./context.js";
 import {applyDirect} from "./direct.js";
-import {mapLinear,sourceAt} from "./editorial.js";
+import {projectRanges,sourceAt} from "./editorial.js";
 import {checkAbort,CueError,type Diagnostic} from "./errors.js";
 import {Session,type Evaluation} from "./evaluation.js";
 import {fit,sourceMatrix,tracked} from "./geometry.js";
@@ -118,10 +118,7 @@ export function explainFailure(s:Session,error:unknown,signal?:AbortSignal) {
   const candidates=support.valid.slice();
   if(!candidates.length&&!cropLock&&request&&evidence(request)){
     for(const a of visionSlices(s,request,windowAt(o,clipSpan).source))
-      for(const source of a.valid){
-        const p=o.pieces[0];
-        candidates.push({source,output:source.map(t=>mapLinear(t,p.source,p.out)) as Range});
-      }
+      for(const source of a.valid)candidates.push(...projectRanges(o,source));
   }
   support.nearest=candidates.sort((a,b)=>distance(a)-distance(b))[0]??null;
   d.support=support;

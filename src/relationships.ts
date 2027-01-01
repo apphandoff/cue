@@ -54,7 +54,7 @@ export class Relationships{
       const slots=this.slots.get(a.owner)?.values()??[{key:a.owner,ref:a.owner,rank:0,count:1}];
       for(const slot of slots){
         const source=getNode(s.p,slot.ref),key=a.part?"@"+a.part.id:slot.ref;
-        if(!animatable(source,!!a.part).includes(a.field)||["gain","pan","stroke","fill","tint","shadow.color"].includes(a.field))
+        if(!animatable(source,!!a.part).includes(a.field)||(a.field==="gain"&&source.type!=="depth_blur"||["pan","stroke","fill","tint","color","shadow.color"].includes(a.field)))
           fail("driver_target","Choose a numeric picture or layout property.",{node:n.id,address:n.target});
         if(a.field.includes(".")&&!Object.hasOwn(a.part?.style??source,a.field.split(".")[0]))
           fail("driver_target","Author the effect or attachment before driving it.",{node:n.id,address:n.target});

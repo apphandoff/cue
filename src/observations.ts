@@ -1,7 +1,7 @@
-import {sub,div,cmp,literal,value,intersect,type Range} from "./clock.js";
+import {sub,div,cmp,literal,value,intersect,max,type Range} from "./clock.js";
 import {getIndex,instant,sampleAt,requireColor} from "./media/index.js";
-import {sourceAt} from "./editorial.js";
-import {sourceDomain,pending,coverage,uncovered} from "./anchors.js";
+import {pieceAt,sourceAt} from "./editorial.js";
+import {pending,coverage,uncovered} from "./anchors.js";
 import {readBlob,type Artifact} from "./project.js";
 import {fail} from "./errors.js";
 import {hash} from "./io.js";
@@ -55,9 +55,8 @@ export function identity(s:Session,n:Evidence) {
     return {occ,asset,v,spec,referenceMode,fingerprint,fingerprintAt};
   });
 }
-export function visionTask(s:Session,n:Evidence,range:Range) {
-  const {occ,asset,v,spec,fingerprint}=identity(s,n);
-  const domain=sourceDomain(occ,range);
+export function visionTask(s:Session,n:Evidence,domain:Range) {
+  const {asset,v,spec,fingerprint}=identity(s,n);
   const {frames}=getIndex(s.dir,v);
   const first=sampleAt(s.dir,asset,domain[0]).displayID;
   const samples:VisionRequest["samples"]=[];
@@ -155,7 +154,14 @@ export function observation(e:Evaluation,id:string) {
     const following=samples.get(ref.displayID+1),next=following?.sample;
     // Interpolate only contiguous source presentations. Neither an occlusion
     // nor a missing next sample may be silently bridged by an old position.
-    if(sample.uv&&cmp(actual,range[0])>0&&cmp(range[1],occ.pieces.at(-1)!.source[1])<0&&ref.displayID+1<frames.length) {
+    const piece=pieceAt(occ,e.t);
+    let end=max(...piece.source);
+    // A continuous speed change may fall between two source PTS.
+    if(cmp(range[1],end)>=0){
+      const next=occ.pieces[occ.pieces.indexOf(piece)+1];
+      if(next&&!cmp(piece.source[1],next.source[0]))end=max(end,next.source[1]);
+    }
+    if(sample.uv&&cmp(actual,range[0])>0&&cmp(range[1],end)<0&&ref.displayID+1<frames.length) {
       if(!next)pending(id,id,[range[1],sub(instant(v,frames[ref.displayID+1].endPTS),asset.origin)]);
       if(following!.artifact.ref!==artifact.ref)err("independent track intervals");
       if(!next.visible||!next.uv||next.pts!==stop)err(next.reason??"unsupported interpolation");

@@ -57,16 +57,36 @@ export const meshVertex=header+`
 layout(location=0) in vec3 vertex;
 layout(location=1) in vec3 normal;
 uniform mat4 matrix;
+uniform mat3 normalMatrix;
+uniform float depthNear;
+uniform mat3 toView;
+uniform vec3 lens;
+uniform bool aperture;
+out vec3 viewPosition;
+flat out vec2 tile;
 uniform vec4 bounds;
 uniform vec2 design;
 out vec2 local;
 out vec3 n;
+flat out float wall;
 void main(){
   vec4 p=matrix*vec4(vertex,1.);
   // Homogeneous pixels. +Y is down in the design and the first row of the readback.
-  gl_Position=vec4(p.xy*2./design-p.w,0.,p.w);
+  // Infinite far plane. Window depth is 1 - near / Z; clip W stays optical Z.
+  gl_Position=vec4(p.xy*2./design-p.w,depthNear>0.?p.w-2.*depthNear:0.,p.w);
+  viewPosition=toView*p.xyw;
+  tile=vec2(0.);
+  if(aperture){
+    int i=gl_InstanceID;
+    tile=vec2(i%6,i/6);
+    float r=clamp(lens.y*(1.-lens.x/p.w),-lens.z,lens.z);
+    float a=2.39996323*float(i);
+    vec2 v=vec2(cos(a),sin(a))*sqrt((float(i)+.5)/24.);
+    gl_Position.xy=2.*((p.xy+r*v*p.w)/design+tile*p.w)/vec2(6.,4.)-p.w;
+  }
   local=(vertex.xy-bounds.xy)/bounds.zw;
-  n=normal;
+  n=normalMatrix*normal;
+  wall=abs(normal.z)<.5&&dot(normal,normal)>.5?1.:0.;
 }`;
 // Mixed pixels use color slightly inside the silhouette. This same direction
 // samples foreground Z, avoiding interpolation with a wall at wispy edges.
@@ -95,9 +115,9 @@ float personZ(vec2 pos){
   return mix(mix(texelFetch(sceneZ,a,0).r,texelFetch(sceneZ,ivec2(b.x,a.y),0).r,t.x),
              mix(texelFetch(sceneZ,ivec2(a.x,b.y),0).r,texelFetch(sceneZ,b,0).r,t.x),t.y);
 }
-vec4 occlude(vec4 art,float inverseDepth){
+vec4 occlude(vec4 art,float inverseDepth,vec2 pixel){
   if(art.a==0.)return art;
-  vec3 p=toSource*vec3(gl_FragCoord.xy,1.);
+  vec3 p=toSource*vec3(pixel,1.);
   vec2 pos=p.xy/p.z;
   float a=texture(subjectAlpha,pos).r;
   if(a==0.)return art;
@@ -118,11 +138,20 @@ uniform sampler2D a;
 uniform vec3 inverseZ;
 uniform float opacity;
 out vec4 result;
-void main(){result=occlude(texture(a,uv)*opacity,dot(inverseZ,vec3(uv,1.)));}
+void main(){result=occlude(texture(a,uv)*opacity,dot(inverseZ,vec3(uv,1.)),gl_FragCoord.xy);}
 `;
-export const ink=header+subject+crossing+`
+export const ink=(count:number,irradiance:string)=>header+subject+crossing+irradiance+`
+in vec3 viewPosition;
+flat in vec2 tile;
+uniform bool aperture,sharpPass;
+uniform vec3 lens;
+${count?`
+uniform vec4 lamp[${count}],energy[${count}];
+uniform vec2 falloff[${count}];
+`:""}
 in vec2 local;
 in vec3 n;
+flat in float wall;
 uniform vec4 top,bottom,crop;
 uniform float opacity;
 uniform bool screen,textured,gated,hasOverlay;
@@ -143,8 +172,10 @@ vec4 composeSubject(vec2 pos){
   return vec4((1.-art.a)*original.rgb+art.a*alpha*fg+(1.-alpha)*art.rgb,1.);
 }
 void main(){
+  vec2 pixel=gl_FragCoord.xy-tile*extent;
+  if(aperture&&(any(lessThan(pixel,vec2(0.)))||any(greaterThanEqual(pixel,extent))))discard;
   vec4 ink=mix(vec4(top.rgb*top.a,top.a),vec4(bottom.rgb*bottom.a,bottom.a),clamp(local.y,0.,1.));
-  vec2 p=screen?gl_FragCoord.xy/extent:local;
+  vec2 p=screen?pixel/extent:local;
   if(textured){
     vec2 pos=crop.xy+crop.zw*p;
     vec4 plate=splitMode==0?texture(src,pos):composeSubject(pos);
@@ -154,8 +185,36 @@ void main(){
     }
     ink*=plate;
   }
+  if(wall>0.)ink.rgb*=.32+.36*max(0.,dot(normalize(n),normalize(vec3(-.4,-.7,-1.))));
+  ${count?`
+  vec3 E=vec3(0.);
+  for(int i=0;i<${count};i++){
+    E+=irradianceAt(viewPosition,normalize(n),lamp[i],energy[i].rgb,falloff[i].x,falloff[i].y);
+    E+=energy[i].rgb*energy[i].a;
+  }
+  ink.rgb+=ink.rgb*E*.318309886;
+  `:""}
   // clip w is optical Z. Rasterization interpolates its reciprocal.
-  result=(gated?occlude(ink,gl_FragCoord.w):ink)*opacity;
+  result=(gated?occlude(ink,gl_FragCoord.w,pixel):ink)*opacity;
+  // Keep subpixel defocus on the native MSAA grid. The two contributions
+  // have complementary weights and share the same depth test.
+  if(aperture||sharpPass){
+    float r=min(lens.z,abs(lens.y*(1.-lens.x*gl_FragCoord.w)));
+    float amount=smoothstep(.25,1.25,r);
+    result*=sharpPass?1.-amount:amount;
+  }
+}`;
+export const integrateMesh=header+`
+uniform sampler2D views;
+in vec2 uv;
+out vec4 result;
+void main(){
+  // Read exact texel centers. Bilinear sampling here would join adjacent tiles.
+  ivec2 grid=textureSize(views,0)/ivec2(6,4);
+  ivec2 p=ivec2(gl_FragCoord.xy);
+  vec4 sum=vec4(0.);
+  for(int i=0;i<24;i++)sum+=texelFetch(views,p+ivec2(i%6,i/6)*grid,0);
+  result=sum/24.;
 }`;
 export const post=header+`
 in vec2 uv;
@@ -201,6 +260,11 @@ void main(){
     vec4 next=texture(b,uv);
     if(args.z==0.)result=mix(c,next,args.x);
     else result=mix(next,mix(c,vec4(tint.rgb*tint.a,tint.a),args.y),texture(coverage,uv).a);
+    return;
+  }
+  if(op==10){
+    result=c+texture(b,uv);
+    result.a=min(result.a,1.);
     return;
   }
   if(op==7){

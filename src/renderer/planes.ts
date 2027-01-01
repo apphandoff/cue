@@ -1,8 +1,8 @@
 import {fail} from "../errors.js";
 import type {Rat} from "../clock.js";
 import type {Pair} from "../media/index.js";
-import {inv3,plane,project} from "./mat.js";
-import type {Layer} from "./plan.js";
+import {inv3,nearestZ,plane,project} from "./mat.js";
+import {opaqueDraw,type Draw,type Layer,type Stack} from "./plan.js";
 
 // For normalized output (u,v) the third row of the inverse homography
 // gives 1/Z = a*u + b*v + c. The difference between two planes is linear,
@@ -46,16 +46,43 @@ function split(polygon:Pair[],delta:Depth) {
   return {far,near};
 }
 
+// A solid has no single inverse homography. Opaque fragments share one
+// depth buffer. One translucent layer can resolve directly against it.
+// Interleaved translucent pictures still need the ordered compositor.
+function depthRun(layers:Layer[]):Stack|undefined{
+  let nearest=Infinity,solid=false,transparent:Draw|undefined;
+  const draws:Draw[]=[];
+  function collect(l:Layer):boolean{
+    if(l.op==="stack")return !l.filters.length&&l.opacity===1&&l.layers.every(collect);
+    if(l.op!=="draw")return false;
+    if(opaqueDraw(l))draws.push(l);
+    else if(transparent)return false;
+    else transparent=l;
+    nearest=Math.min(nearest,nearestZ(l.matrix,l.bounds,l.extrusion));
+    if(l.extrusion)solid=true;
+    return true;
+  }
+  if(!layers.every(collect))return;
+  if(transparent)draws.push(transparent);
+  if(!solid&&(draws.length<2||!draws.some(d=>d.optics?.lens&&!d.optics.capture)))return;
+  return {op:"stack",id:layers[0].id,layers:draws,opacity:1,filters:[],depthNear:nearest*.5};
+}
+
 /** Order one contiguous camera space. Pass-through stacks can interleave.
  * Effects and group opacity require a single composited input. */
 export function orderPlanes(layers:Layer[],[w,h]:Pair,time:Rat,crossing=false):Layer[] {
+  const solids=depthRun(layers);
+  if(solids)return [solids];
   if(layers.length===1&&layers[0].op==="draw")return layers;
   let cuts=0;
   function collect(layer:Layer):Surface[] {
     if(layer.op==="draw"){
       let q:number[];
       try{q=inv3(plane(layer.matrix))}
-      catch{fail("projection_singular","The camera sees this plane edge-on.",{node:layer.id,project:[time,time]})}
+      catch{
+        if(!layer.extrusion)fail("projection_singular","The camera sees this plane edge-on.",{node:layer.id,project:[time,time]});
+        return [{layer,depths:[[0,0,1/layer.matrix[15]]],polygon:viewport}];
+      }
       const [x,y,dx,dy]=layer.bounds;
       // Only compare depths where the artwork can contribute. The margin
       // keeps the coverage mask clear of the original antialiased edges.
@@ -63,6 +90,10 @@ export function orderPlanes(layers:Layer[],[w,h]:Pair,time:Rat,crossing=false):L
         const [a,b]=project(layer.matrix,x+u*dx,y+v*dy);
         return [a/w,b/h];
       });
+      if(layer.extrusion)for(const [u,v] of viewport){
+        const [a,b]=project(layer.matrix,x+u*dx,y+v*dy,layer.extrusion);
+        corners.push([a/w,b/h]);
+      }
       return [{layer,depths:[[w*q[6],h*q[7],q[8]]],polygon:envelope(corners,1/w,1/h)}];
     }
     if(layer.op==="clip")throw Error("Camera layers already ordered");

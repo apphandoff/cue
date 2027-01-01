@@ -5,7 +5,7 @@ import type {Visual,NodeOf,Style} from "./graph.js";
 import type {Part} from "./project.js";
 import type {Pair} from "./media/index.js";
 import {box,bounds,parsePath,shapeOutline,select,unionBoxes,mesh,transform,type Outline,type Box} from "./ink/index.js";
-import {chain,ident,inverse,inv3,mul,plane,point4,project,projective,perspective,rotX,rotY,rotZ,scale,translate,type M4} from "./renderer/mat.js";
+import {chain,ident,inverse,inv3,mul,mul3,plane,point4,project,projective,perspective,rotX,rotY,rotZ,scale,translate,type M4} from "./renderer/mat.js";
 import {observation} from "./observations.js";
 import {fail} from "./errors.js";
 import {hash} from "./io.js";
@@ -26,13 +26,13 @@ export function magnification(matrix:M4,b:Box){
   }
   return Math.max(1/64,...widths);
 }
-function projectedBounds(m:M4,outline:Outline) {
-  if(Math.abs(m[3])+Math.abs(m[7])<1e-12&&m[15]>0)
+function projectedBounds(m:M4,outline:Outline,extrusion=0) {
+  if(!extrusion&&Math.abs(m[3])+Math.abs(m[7])<1e-12&&m[15]>0)
     return bounds(transform(outline,[m[0]/m[15],m[1]/m[15],m[4]/m[15],m[5]/m[15],m[12]/m[15],m[13]/m[15]]));
-  const positions=mesh(outline,{scale:magnification(m,bounds(outline))}).positions;
+  const positions=mesh(outline,{scale:magnification(m,bounds(outline)),extrusion}).positions;
   let l=Infinity,t=Infinity,r=-Infinity,b=-Infinity;
   for(let i=0;i<positions.length;i+=3) {
-    const [x,y]=project(m,positions[i],positions[i+1]);
+    const [x,y]=project(m,positions[i],positions[i+1],positions[i+2]);
     l=Math.min(l,x);t=Math.min(t,y);r=Math.max(r,x);b=Math.max(b,y);
   }
   return l<Infinity?box(l,t,r,b):box(0,0,0,0);
@@ -52,6 +52,13 @@ export function camera(e:Evaluation,id:string) {
     const pose=chain(translate(...(c.position??[0,0,0] as [number,number,number])),rotZ(c.rotation??0),rotY(c.yaw??0),rotX(c.tilt??0));
     return {id,focal:f,pose,matrix:mul(perspective(f,f,w/2,h/2),inverse(pose)),shutter:c.shutter??0};
   });
+}
+// M = K * modelView in homogeneous pixels (x, y, w). WebGL's column-major
+// upload transposes this row-major inverse, including nonuniform scales.
+export function normalMatrix(e:Evaluation,id:string,m:M4){
+  const c=camera(e,id);
+  const basis=(a:M4)=>[a[0],a[4],a[8],a[1],a[5],a[9],a[3],a[7],a[11]];
+  return mul3(inv3(basis(m)),basis(mul(c.matrix,c.pose)));
 }
 export function cameraPoint(e:Evaluation,id:string,point:[number,number,number]) {
   const [x,y,,Z]=point4(camera(e,id).matrix,...point);
@@ -324,5 +331,5 @@ export function boundsAt(e:Evaluation,n:Visual,part?:Part):Box {
   if(n.type==="group"&&n.mode!=="plate")
     return unionBoxes((e.session.children.get(n.id)??[]).filter(x=>e.activeAt(x.id)).map(x=>boundsAt(e,e.visual(x.id))));
   const m=plateToOutput(e,n);
-  return unionBoxes(pieces(e,n,part).map(p=>projectedBounds(mul(m,p.matrix),p.outline)));
+  return unionBoxes(pieces(e,n,part).map(p=>projectedBounds(mul(m,p.matrix),p.outline,"extrusion" in n?n.extrusion:0)));
 }

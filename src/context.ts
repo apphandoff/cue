@@ -4,7 +4,7 @@ import sharp from "sharp";
 import {add,cmp,contains,div,intersect,literal,max,min,sub,value,type Range,type Rat} from "./clock.js";
 import {measuredAudio,sourceDomain} from "./anchors.js";
 import {getNode} from "./direct.js";
-import {mapLinear,type Occurrence} from "./editorial.js";
+import {mapLinear,pieceAt,projectRanges,sourceAt,type Occurrence} from "./editorial.js";
 import {checkAbort,CueError,fail} from "./errors.js";
 import type {Session} from "./evaluation.js";
 import {sourceMatrix} from "./geometry.js";
@@ -22,15 +22,15 @@ export function windowAt(o:Occurrence,output:Range){
 }
 function toOutput(o:Occurrence,time:Rat) {
   const p=o.pieces[0];
-  return mapLinear(time,p.source,p.out);
+  return !cmp(...p.source)?p.out[0]:max(p.out[0],min(p.out[1],mapLinear(time,p.source,p.out)));
 }
 function mapped(o:Occurrence,source:Range) {
-  return {source,output:source.map(t=>toOutput(o,t)) as Range};
+  return {source,output:projectRanges(o,source)[0]?.output??o.pieces[0].out};
 }
 function support(o:Occurrence,domain:Range,valid:Range[],gaps:{range:Range;code:string}[]) {
   const clip=(ranges:Range[])=>ranges.flatMap(r=>{
     const span=intersect(r,domain);
-    return span?[mapped(o,span)]:[];
+    return span?projectRanges(o,span):[];
   });
   const observed=clip(valid);
   const missing=gaps.flatMap(g=>clip([g.range]).map(span=>({...span,code:g.code})));
@@ -41,14 +41,14 @@ function support(o:Occurrence,domain:Range,valid:Range[],gaps:{range:Range;code:
   }));
   return {valid:observed,gaps:missing,repair,state:!observed.length?"unknown":missing.length?"partial":"observed"};
 }
-export function speech(s:Session,o:Occurrence,domain:Range) {
+export function speech(s:Session,o:Occurrence,domain:Range,window:Range) {
   const id="speech:"+o.id;
   if(!o.asset.audio||!s.p.bindings[id]?.length){
     const code=o.asset.audio?"evidence_pending":"stream_missing";
     return {id,...support(o,domain,[],[{range:domain,code}]),words:[],pauses:[]};
   }
   const data=measuredAudio(s,o.id);
-  const scoped=support(o,domain,data.valid,data.gaps),window=mapped(o,domain).output;
+  const scoped=support(o,domain,data.valid,data.gaps);
   function item(t:typeof data.pauses[number]) {
     const output=intersect([t.start,t.end],window);
     if(!output)return;
@@ -74,7 +74,10 @@ async function pictures(s:Session,o:Occurrence,source:Range,detail:boolean,signa
   for(let i=start;i<frames.length;i++){
     const {pts}=frames[i],t=sub(instant(v,pts),a.origin);
     if(cmp(t,source[1])>=0)break;
-    const time=max(t,source[0]),at=toOutput(o,time);
+    const piece=o.pieces[0];
+    const upper=min(piece.source[0],sub(instant(v,frames[i].endPTS),a.origin));
+    const time=cmp(...piece.source)<=0?max(t,source[0]):detail?piece.source[0]:div(add(max(t,source[0]),upper),[2,1]);
+    const at=toOutput(o,time);
     points.push({pts,at,source:time,displayID:i});
   }
   const count=detail?1:Math.min(6,points.length);
@@ -103,9 +106,15 @@ async function pictures(s:Session,o:Occurrence,source:Range,detail:boolean,signa
   const strongest=measured.slice(1).map((m,i)=>({...points[i+1],score:+m[2]}))
     .sort((a,b)=>b.score-a.score).slice(0,3);
   const columns=Math.min(count,width>height?2:3),rows=Math.ceil(count/columns);
+  // Decoder output is always in source order. Keep the sheet and its
+  // metadata in project order when this page runs backwards.
+  const reverse=cmp(...o.pieces[0].source)>0;
+  if(reverse)picks.reverse();
   const image=await sharp({create:{width:width*columns,height:height*rows,channels:3,background:"#000"}})
-    .composite(picks.map((_,i)=>({input:stdout.subarray(i*stride,(i+1)*stride),
-      raw:{width,height,channels:3 as const},left:(i%columns)*width,top:Math.floor(i/columns)*height})))
+    .composite(picks.map((_,i)=>{
+      const offset=(reverse?count-1-i:i)*stride;
+      return {input:stdout.subarray(offset,offset+stride),
+      raw:{width,height,channels:3 as const},left:(i%columns)*width,top:Math.floor(i/columns)*height}}))
     .jpeg({quality:90}).toBuffer();
   checkAbort(signal);
   const file=path.join(s.dir,"cache","context",sha(image)+".jpg");
@@ -187,23 +196,27 @@ function observationWindow(s:Session,o:Occurrence,n:Evidence,source:Range,media:
 export async function context(s:Session,id:string,range:[string|Rat,string|Rat]|undefined,at:Instant|undefined,signal?:AbortSignal) {
   const n=getNode(s.p,id),{size,fps}=s.p.format;
   if(n.type!=="video")fail("video_required","Choose a video occurrence.",{node:id});
-  const live=s.live(n),o=s.occurrence(id),a=o.asset,v=a.video!,detail=at!==undefined;
+  const live=s.live(n),occ=s.occurrence(id),a=occ.asset,v=a.video!,detail=at!==undefined;
   const start=detail?s.time(at):literal(range![0],fps);
-  const requested:Range=[start,detail?o.end:literal(range![1],fps)];
+  const requested:Range=[start,detail?occ.end:literal(range![1],fps)];
   const output=live&&intersect(live,requested);
   if(!output||detail&&!contains(output,start))fail("evidence_range","Choose a range overlapping this video.",{node:id,project:requested});
-  const domain=sourceDomain(o,output),index=getIndex(s.dir,v);
-  const first=sampleAt(s.dir,a,domain[0]).displayID;
-  const stop=index.frames[first+(detail?0:179)]?.endPTS;
-  const end=stop==null?output[1]:min(output[1],toOutput(o,sub(instant(v,stop),a.origin)));
+  // Continue on the next slope so each page has one source clock.
+  const p=pieceAt(occ,output[0]),sourceStart=sourceAt(occ,output[0]).source;
+  const o={...occ,pieces:[{...p,source:[sourceStart,p.source[1]] as Range,out:[output[0],p.out[1]] as Range}]};
+  const index=getIndex(s.dir,v),first=sampleAt(s.dir,a,sourceStart).displayID;
+  const forward=cmp(...p.source)<0;
+  const stop=forward?index.frames[first+(detail?0:179)]?.endPTS:index.frames[first-179]?.pts;
+  const end=min(output[1],stop==null?p.out[1]:toOutput(o,sub(instant(v,stop),a.origin)));
   const next=!detail&&cmp(end,output[1])<0?{op:"measure",what:"context",id,rev:s.p.rev,range:[end,output[1]]}:undefined;
   output[1]=end;
   const source=sourceDomain(o,output);
+  if(detail&&!forward)source[0]=sourceStart;
   await verifyAssets(s.p,signal,new Set([a.id]));
   const media=await pictures(s,o,source,detail,signal);
   const cuts=[o.at,o.end].flatMap((at,i)=>cmp(at,output[0])>=0&&cmp(at,output[1])<=0?
     [{at,source:source[i],anchor:id+(i?".end":".start")}]:[]);
-  const spoken=speech(s,o,source);
+  const spoken=speech(s,o,source,output);
   type EvidenceMap=Record<string,Awaited<ReturnType<typeof observationWindow>>>;
   const tracks:EvidenceMap={},subjects:EvidenceMap={},scenes:EvidenceMap={};
   for(const item of s.list)if(evidence(item)&&item.clip===id){

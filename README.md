@@ -53,7 +53,7 @@ This request authorizes sending one second of the example's audio to Groq. Set `
 
 The JSON equivalent of `change: title.fill = "#00ff00"` on an existing title is `{"op":"apply","base":2,"set":[{"path":"title.fill","value":"#00ff00"}]}`. Supply the current revision. An unchanged frame reuses its cached pixels.
 
-Run `node --env-file=.env --import tsx tests/slice1.ts` for a one-second mechanical test using the supplied portrait clip. This explicitly submits that second of audio to Groq. The regular test suite runs offline. Run `node --import tsx tests/slice3.ts` for the local portrait and roof checks. Each clip lasts one second.
+Run `node --env-file=.env --import tsx tests/slice1.ts` for a one-second mechanical test using the supplied portrait clip. This explicitly submits that second of audio to Groq. The regular test suite runs offline. Run `node --import tsx tests/slice3.ts` for the local portrait and roof checks. Each clip lasts one second. Run `node --import tsx tests/slice4.ts` for one-second optics, extrusion and retiming checks.
 
 ## Authoring conventions
 
@@ -114,3 +114,29 @@ Send these objects in an `apply` request's `add` array. The example takes an exi
 - A local vertical fill uses `{"gradient":["#ff0000","#0000ff"]}`. A live screen-registered fill uses `{"picture":"host"}`. Stroke `trim:[start,end]` uses arc-length fractions. Text `spans:[{range:[0,2],font:"body",fill:"#ff0000"}]` address logical graphemes, with an exclusive end. Distribute `title.words` or `title.chars` in the text's local coordinates.
 - Keep a video occurrence available with `show:false`. Place its picture with `{type:"compose.video",id:"screen",clip:"host",parent:"panel"}`. Audio stays on the original occurrence. A plate's `size` is its live local canvas in pixels. Set `width` in stage units inside an unbound group.
 - Transition nodes take sibling IDs `a` and `b`, `at` and `until`. Only A paints before the interval, only B afterwards. The default dissolve interpolates linear premultiplied color. For a mask use `keep:"title.word[0].coverage"`, optional pixel `expand` (negative erodes), `tint` and `mix`. Expansion requires vector coverage. Both pictures must cover the interval. Audio remains independent of the cut.
+
+## Lenses, lighting and solid geometry
+
+Add these nodes to a shot with a prepared reconstruction `room` of `talk` and a face track `head`.
+
+```json
+[
+  {"id":"lens","type":"depth_blur","target":"talk","scene":"room","focus":{"track":"head"},"gain":24,"limit":16},
+  {"id":"key","type":"world_light","target":"talk","scene":"room","space":"view","pos":[-0.3,-0.15,0.5],"color":"#ffffff","power":0.4,"reach":0.5,"softness":0.02,"shadows":"visible"}
+]
+```
+
+- A source lens covers the source and graphics registered to that scene. For a stage, set `target` to a spatial group or object and supply `camera` instead of `scene`. Focus accepts positive optical Z, a lifted track, or `{"object":"card"}` for a center in the same view. Animate `lens.focus` with numeric keys. Gain and radius limit use design pixels.
+- Specify one `pos` or a nonzero `direction` toward a distant source. Point `reach` and `softness` use scene units. Directional softness is in radians. Use `space:"subject"` and `anchor:"head"` for a point relative to a lifted track. World coordinates use the stage camera pose. On captured video they require an explicit `motion:"fixed"` declaration on the reconstruction.
+- Captured illumination adds in linear light. `shadows:"visible"` uses observed depth crossings. Offscreen and unknown paths remain unblocked. Contact occlusion affects the optional `ambient` fraction only. Default `shadows:"none"` skips visibility. A zero-power light and a zero-gain lens bypass their passes.
+- On spatial text and shapes, positive `extrusion` extends the contour along local +Z. Walls and faces participate in focus, direct lighting and depth tests. A flat canvas requires a camera for extrusion.
+
+## Retiming
+
+A video or audio `map` pairs occurrence-local time with absolute source time. It replaces `src` and `rate`. Set it in one edit.
+
+```json
+{"op":"apply","base":2,"set":[{"path":"talk.map","value":{"ramp":[["0s","0s"],["0.5s","0.25s"],["0.75s","0.75s"]],"hold":{"knots":[["0.75s","0.75s"],["1s","0.75s"]],"audio":false}}}]}
+```
+
+A continuous map can use just the knot array. Named segments must meet at local endpoints and can jump in source time. The incoming segment owns the seam. Positive speeds preserve pitch at the mapped 48 kHz sample boundaries. Reverse or held sections require `audio:false` on that segment or on the whole occurrence.

@@ -1,10 +1,13 @@
-import {inv3,mul3,plane} from "./mat.js";
+import {inv3,mul3,nearestZ,plane} from "./mat.js";
 import type {Pair} from "../media/index.js";
 import type {DeviceInfo,Draw,FramePlan,GpuCommand,Layer,PlaneInfo,Scene,Stack} from "./plan.js";
-import {clipVertex,depthOnly,filteredCrossing,full,ink,meshVertex,post,unpack} from "./shaders.js";
+import {irradiance} from "./lighting.js";
+import {captured,working} from "./lens.js";
+import {opaqueDraw} from "./plan.js";
+import {clipVertex,depthOnly,filteredCrossing,full,ink,integrateMesh,meshVertex,post,unpack} from "./shaders.js";
 
 type GL=WebGL2RenderingContext;
-interface Target {
+export interface Target {
   clipped?:boolean;
   fb:WebGLFramebuffer; texture?:WebGLTexture; rb?:WebGLRenderbuffer; depth?:WebGLRenderbuffer; size:Pair; mode:"float"|"ms"|"out"|"alpha"|"depth"; bytes:number;
 }
@@ -19,6 +22,15 @@ function screenToUV(d:Draw,scale:number){
   const h3=mul3(uv,mul3(inv3(plane(d.matrix)),[scale,0,0,0,scale,0,0,0,1]));
   return [h3[0],h3[3],h3[6],h3[1],h3[4],h3[7],h3[2],h3[5],h3[8]];
 }
+function radiusRange(d:Draw){
+  const lens=d.optics?.lens;
+  if(!lens||d.optics?.capture)return [0,0];
+  const [,,w,h]=d.bounds,m=d.matrix,z=nearestZ(m,d.bounds,d.extrusion);
+  const far=z+Math.abs(m[3]*w)+Math.abs(m[7]*h)+Math.abs(m[11]*(d.extrusion??0));
+  const r=(z:number)=>Math.min(lens.limit,Math.abs(1-lens.focus/z)*lens.gain);
+  return [z<=lens.focus&&lens.focus<=far?0:Math.min(r(z),r(far)),Math.max(r(z),r(far))];
+}
+const defocused=(d:Draw)=>radiusRange(d)[1]>.25;
 function firstPlane(layer:Layer):Draw|undefined {
   if(layer.op==="draw")return layer;
   if(layer.op==="clip")return firstPlane(layer.layer);
@@ -32,8 +44,8 @@ const transparent=[0,0,0,0];
 const requireValue=<T>(x:T|null,label:string):T=>{if(x==null)throw Error("Unable to allocate "+label);return x};
 
 /** The offscreen GPU owns no project. Every retained resource has a content handle or a pool owner. */
-class Device {
-  private readonly gl:GL;
+export class Device {
+  readonly gl:GL;
   private readonly programs=new Map<string,Program>();
   private readonly images=new Map<string,Target>();
   private readonly meshes=new Map<string,MeshBuffer>();
@@ -69,7 +81,7 @@ class Device {
     if(g.isContextLost())throw Error("WebGL context lost during "+label);
     if(error!==g.NO_ERROR)throw Error("GPU error 0x"+error.toString(16)+" during "+label);
   }
-  private use(key:string,vs:string,fs:string){
+  use(key:string,vs:string,fs:string){
     const g=this.gl;let p=this.programs.get(key);
     if(!p){
       const shader=(kind:number,source:string)=>{
@@ -87,7 +99,7 @@ class Device {
     }
     this.current=p;g.useProgram(p.handle);
   }
-  private u(name:string){
+  u(name:string){
     const p=this.current;
     if(!p.locations.has(name)){
       const loc=this.gl.getUniformLocation(p.handle,name);
@@ -95,7 +107,7 @@ class Device {
     }
     return p.locations.get(name)??null;
   }
-  private bind(name:string,unit:number,tex?:WebGLTexture){
+  bind(name:string,unit:number,tex?:WebGLTexture){
     const g=this.gl;g.activeTexture(g.TEXTURE0+unit);g.bindTexture(g.TEXTURE_2D,tex??this.dummy);g.uniform1i(this.u(name),unit);
   }
   private texture([w,h]:Pair,format:number,levels=1){
@@ -109,7 +121,7 @@ class Device {
     g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MAG_FILTER,filter);
     return tex;
   }
-  private target(size:Pair,mode:Target["mode"]="float"):Target{
+  target(size:Pair,mode:Target["mode"]="float"):Target{
     const g=this.gl,[w,h]=size;
     if(w<1||h<1||Math.max(w,h)>this.info.maxTexture)throw Error("Unsupported target size "+size);
     const i=this.pool.findIndex(t=>t.mode===mode&&t.size[0]===w&&t.size[1]===h);
@@ -129,7 +141,7 @@ class Device {
     if(g.checkFramebufferStatus(g.FRAMEBUFFER)!==g.FRAMEBUFFER_COMPLETE)throw Error("Incomplete "+mode+" framebuffer");
     return target;
   }
-  private release(t:Target){
+  release(t:Target){
     this.pool.push(t);this.poolBytes+=t.bytes;
     const g=this.gl;
     while(this.poolBytes>256*1024*1024){
@@ -138,7 +150,7 @@ class Device {
       g.deleteFramebuffer(p.fb);if(p.rb)g.deleteRenderbuffer(p.rb);if(p.depth)g.deleteRenderbuffer(p.depth);if(p.texture)g.deleteTexture(p.texture);
     }
   }
-  private begin(t:Target,clear?:number[],blend:"over"|"sum"|"off"="off"){
+  begin(t:Target,clear?:number[],blend:"over"|"sum"|"off"="off"){
     const g=this.gl;
     g.bindFramebuffer(g.FRAMEBUFFER,t.fb);
     g.viewport(0,0,...t.size);
@@ -155,7 +167,7 @@ class Device {
     g.blitFramebuffer(0,0,...ms.size,0,0,...ms.size,g.COLOR_BUFFER_BIT,g.NEAREST);
     this.release(ms);return t;
   }
-  private screen(){
+  screen(){
     this.gl.bindVertexArray(null);
     this.gl.drawArrays(this.gl.TRIANGLES,0,3);
   }
@@ -225,12 +237,31 @@ class Device {
     this.gl.uniform1f(this.u("band"),band!);
     this.gl.uniformMatrix3fv(this.u("toSource"),false,gate.toSource);
   }
-  private draw(dst:Target,design:Pair,d:Draw,gate?:Gate){
+  private depthBuffer(dst:Target,clear:number){
+    const g=this.gl;
+    if(!dst.depth){
+      dst.depth=requireValue(g.createRenderbuffer(),"depth buffer");
+      g.bindRenderbuffer(g.RENDERBUFFER,dst.depth);
+      const samples=dst.mode==="ms"?this.info.samples:0;
+      g.renderbufferStorageMultisample(g.RENDERBUFFER,samples,g.DEPTH_COMPONENT24,...dst.size);
+      g.framebufferRenderbuffer(g.FRAMEBUFFER,g.DEPTH_ATTACHMENT,g.RENDERBUFFER,dst.depth);
+      if(g.checkFramebufferStatus(g.FRAMEBUFFER)!==g.FRAMEBUFFER_COMPLETE)throw Error("Incomplete depth buffer");
+      dst.bytes+=dst.size[0]*dst.size[1]*4*Math.max(1,samples);
+    }
+    g.depthMask(true);g.clearDepth(clear);g.clear(g.DEPTH_BUFFER_BIT);
+  }
+  private draw(dst:Target,design:Pair,d:Draw,gate?:Gate,depthNear=0,tile?:Pair,sharpPass=false){
     const g=this.gl,mesh=this.meshes.get(d.mesh);
     if(!mesh)throw Error("Mesh not resident for "+d.id);
     const plate=d.plate&&this.scene(d.plate,d.plate.size,transparent);
-    const tex=plate??(d.paint.image?this.images.get(d.paint.image):undefined);
+    let tex=plate??(d.paint.image?this.images.get(d.paint.image):undefined);
     if(!tex&&d.paint.image)throw Error("Sample not resident for "+d.id);
+    const capture=d.optics?.capture;
+    if(capture){
+      const z=this.images.get(capture.z),matte=capture.matte?this.images.get(capture.matte):undefined;
+      if(!z||!tex||capture.matte&&!matte)throw Error("Missing optical surface for "+d.id);
+      tex=captured(this,tex,z,matte,d.optics!);
+    }
     const split=d.split&&this.images.get(d.split.key);
     if(d.split&&(!split||!tex))throw Error("Missing subject or source for "+d.id);
     const art=d.split?.behind&&this.scene({layers:d.split.behind,size:design},dst.size,transparent);
@@ -242,12 +273,26 @@ class Device {
       overlay=this.scene({layers:crossing.layers,size:design},dst.size,transparent,{
         source:tex,matte:split,z,band:crossing.band,toSource:screenToUV(d,design[0]/dst.size[0])});
     }
-    this.begin(dst,undefined,"over");
-    this.use("ink",meshVertex,ink);
+    this.begin(dst,undefined,(tile||sharpPass)&&opaqueDraw(d)?"off":"over");
+    const lights=d.optics?.toView?d.optics.lights:[];
+    this.use("ink/"+lights.length,meshVertex,ink(lights.length,irradiance));
+    if(lights.length){
+      g.uniformMatrix3fv(this.u("toView"),false,d.optics!.toView!);
+      g.uniform4fv(this.u("lamp[0]"),lights.flatMap(l=>[...(l.pos??l.direction!),+!!l.pos]));
+      g.uniform4fv(this.u("energy[0]"),lights.flatMap(l=>[...l.color.map(x=>x*l.power),l.ambient??0]));
+      g.uniform2fv(this.u("falloff[0]"),lights.flatMap(l=>[l.reach,l.softness]));
+    }
+    const lens=d.optics?.lens;
+    g.uniform1i(this.u("aperture"),+!!tile);
+    g.uniform1i(this.u("sharpPass"),+sharpPass);
+    if(tile||sharpPass)g.uniform3f(this.u("lens"),lens?.focus??1,lens?.gain??0,lens?.limit??0);
+    const near=depthNear||(d.extrusion?nearestZ(d.matrix,d.bounds,d.extrusion)*.5:0);
+    g.uniform1f(this.u("depthNear"),near);
+    g.uniformMatrix3fv(this.u("normalMatrix"),false,d.normalMatrix??identity);
     g.uniformMatrix4fv(this.u("matrix"),false,d.matrix);
     g.uniform4fv(this.u("bounds"),d.paint.local??d.bounds);
     g.uniform2fv(this.u("design"),design);
-    g.uniform2fv(this.u("extent"),dst.size);
+    g.uniform2fv(this.u("extent"),tile??dst.size);
     g.uniform4fv(this.u("top"),d.paint.top);
     g.uniform4fv(this.u("bottom"),d.paint.bottom);
     g.uniform1f(this.u("opacity"),d.opacity);
@@ -262,7 +307,20 @@ class Device {
     g.uniform1i(this.u("hasOverlay"),overlay?1:0);
     g.uniform1i(this.u("gated"),gate?1:0);
     this.bindGate(gate,d.band);
-    g.bindVertexArray(mesh.vao);g.drawArrays(g.TRIANGLES,0,mesh.vertices);
+    const rasterize=()=>g.drawArraysInstanced(g.TRIANGLES,0,mesh.vertices,tile?24:1);
+    g.bindVertexArray(mesh.vao);
+    if(near){
+      g.enable(g.DEPTH_TEST);g.depthFunc(g.LEQUAL);g.depthMask(true);
+      if(!depthNear&&!dst.clipped)this.depthBuffer(dst,1);
+      if(d.extrusion&&!opaqueDraw(d)){
+        // Resolve the nearest surface first so hidden walls never
+        // contribute a second layer of opacity.
+        g.colorMask(false,false,false,false);rasterize();
+        g.colorMask(true,true,true,true);g.depthFunc(g.EQUAL);g.depthMask(false);
+      }
+    }
+    rasterize();
+    if(capture)this.release(tex!);
     if(plate)this.release(plate);
     if(art)this.release(art);
     if(overlay)this.release(overlay);
@@ -318,27 +376,52 @@ class Device {
     }
     return a;
   }
-  private paint(dst:Target,design:Pair,layer:Layer,gate?:Gate){
-    if(layer.op==="draw"){this.draw(dst,design,layer,gate);return}
+  // Render actual displaced meshes into independent lens views, including
+  // the depth test and the subject crossing at each shifted pixel.
+  private aperture(dst:Target,design:Pair,draws:Draw[],gate?:Gate,near=0){
+    let sharp:Target|undefined;
+    if(draws.some(d=>radiusRange(d)[0]<1.25)){
+      const ms=this.target(dst.size,"ms");
+      this.begin(ms,transparent);
+      if(near)this.depthBuffer(ms,1);
+      for(const d of draws)this.draw(ms,design,d,gate,near,undefined,true);
+      sharp=this.resolve(ms);
+    }
+    const tile=working(dst.size),[w,h]=tile,atlas=this.target([w*6,h*4]);
+    this.begin(atlas,transparent);
+    if(near)this.depthBuffer(atlas,1);
+    if(gate){
+      const toSource=gate.toSource.map((v,i)=>i<3?v*dst.size[0]/w:i<6?v*dst.size[1]/h:v);
+      gate={...gate,toSource};
+    }
+    for(const d of draws)this.draw(atlas,design,d,gate,near,tile);
+    const integrated=this.target(tile);
+    this.begin(integrated);this.use("meshDisk",full,integrateMesh);
+    this.bind("views",0,atlas.texture);this.screen();this.release(atlas);
+    this.pass(dst,sharp?10:0,integrated,[1,0,0,0],sharp,white,"over");
+    if(sharp)this.release(sharp);
+    this.release(integrated);
+  }
+  private paint(dst:Target,design:Pair,layer:Layer,gate?:Gate,depthNear=0){
+    if(!depthNear){
+      if(layer.op==="draw"&&defocused(layer))return this.aperture(dst,design,[layer],gate);
+      if(layer.op==="stack"&&layer.depthNear){
+        const draws=layer.layers as Draw[];
+        if(draws.some(defocused))return this.aperture(dst,design,draws,gate,layer.depthNear);
+      }
+    }
+    if(layer.op==="draw"){this.draw(dst,design,layer,gate,depthNear);return}
     if(layer.op==="clip"){
       // Rasterize the split at MSAA sample positions. Depth is 1 inside and
       // 0 outside. Meshes and filtered composites both draw at depth 0.5.
       const g=this.gl;
       this.begin(dst);this.use("clip",clipVertex,depthOnly);
-      if(!dst.depth){
-        dst.depth=requireValue(g.createRenderbuffer(),"clip mask");
-        g.bindRenderbuffer(g.RENDERBUFFER,dst.depth);
-        g.renderbufferStorageMultisample(g.RENDERBUFFER,this.info.samples,g.DEPTH_COMPONENT24,...dst.size);
-        g.framebufferRenderbuffer(g.FRAMEBUFFER,g.DEPTH_ATTACHMENT,g.RENDERBUFFER,dst.depth);
-        if(g.checkFramebufferStatus(g.FRAMEBUFFER)!==g.FRAMEBUFFER_COMPLETE)throw Error("Incomplete clip buffer");
-        dst.bytes+=dst.size[0]*dst.size[1]*4*this.info.samples;
-      }
+      this.depthBuffer(dst,0);
       this.clipBuffer??=requireValue(g.createBuffer(),"clip vertices");
       g.bindVertexArray(null);g.bindBuffer(g.ARRAY_BUFFER,this.clipBuffer);
       g.bufferData(g.ARRAY_BUFFER,new Float32Array(layer.polygon.flat()),g.STREAM_DRAW);
       g.enableVertexAttribArray(0);g.vertexAttribPointer(0,2,g.FLOAT,false,0,0);
       g.depthMask(true);g.enable(g.DEPTH_TEST);g.depthFunc(g.ALWAYS);
-      g.clearDepth(0);g.clear(g.DEPTH_BUFFER_BIT);
       g.colorMask(false,false,false,false);
       g.drawArrays(g.TRIANGLE_FAN,0,layer.polygon.length);
       g.colorMask(true,true,true,true);g.disableVertexAttribArray(0);
@@ -348,12 +431,14 @@ class Device {
       return;
     }
     if(!layer.filters.length&&layer.opacity===1){
-      for(const child of layer.layers)this.paint(dst,design,child,gate);
+      if(layer.depthNear){this.begin(dst);this.depthBuffer(dst,1)}
+      for(const child of layer.layers)this.paint(dst,design,child,gate,layer.depthNear??depthNear);
       return;
     }
     // Opacity applies after sorting. Filtered, coplanar surfaces must instead
     // be filtered before occlusion so grade and blur do not change the person.
-    const filtered=gate&&layer.filters.length?firstPlane(layer):undefined;
+    const first=gate&&layer.filters.length?firstPlane(layer):undefined;
+    const filtered=first?.extrusion?undefined:first;
     const isolated=this.scene({size:design,layers:layer.layers},dst.size,transparent,filtered?undefined:gate);
     const t=this.filter(isolated,layer,design);
     if(filtered&&gate){

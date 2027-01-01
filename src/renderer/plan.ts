@@ -14,12 +14,22 @@ export type Filter =
   | {op:"shadow";offset:Pair;sigma:number;color:RGBA}
   | {op:"grade";exposure:number;contrast:number;saturation:number}
   | {op:"grain";rms:number;seed:number};
+export type Lens={focus:number;gain:number;limit:number};
+export interface Optics {
+  lens?:Lens;lights:import("./lighting.js").Light[];
+  capture?:{z:string;matte?:string;rays:Pair;extent:Pair};
+  toView?:number[];
+}
 export interface Draw {
+  optics?:Optics;extrusion?:number;normalMatrix?:number[];
   op:"draw";id:string;part?:string;matrix:M4;mesh:string;bounds:[number,number,number,number];
   paint:Paint; opacity:number; band?:number; plate?:Scene;
   split?:{key:string;behind?:Layer[];crossing?:{layers:Layer[];depth:string;band:number}};
 }
-export interface Stack {op:"stack";id:string;layers:Layer[];opacity:number;filters:Filter[]}
+export function opaqueDraw(d:Draw){
+  return d.opacity===1&&!d.paint.image&&!d.plate&&d.paint.top[3]===1&&d.paint.bottom[3]===1;
+}
+export interface Stack {op:"stack";depthNear?:number;id:string;layers:Layer[];opacity:number;filters:Filter[]}
 /** Convex polygon in normalized output coordinates, applied after all layer effects. */
 export interface Clip {op:"clip";id:string;polygon:Pair[];layer:Layer}
 export type Layer=Draw|Stack|Clip;

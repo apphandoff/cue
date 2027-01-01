@@ -89,7 +89,7 @@ function affected(dir:string,old:Project,p:Project,paths:string[]) {
     }
     for(const key of ids) {
       const n=project.nodes[key];
-      if(n?.type==="motion"||n?.type==="property_relationship")ids.add(n.target.split(".")[0]);
+      if(n?.type==="motion"||n?.type==="property_relationship"||n?.type==="depth_blur"||n?.type==="world_light")ids.add(n.target.split(".")[0]);
       if(n?.type==="distribute_collection")ids.add(n.items.split(".")[0]);
       if(n?.type==="use")for(const [id,o] of Object.entries(project.origins??{}))if(o.instance===n.id)ids.add(id);
       if(n?.type==="collection")for(const {ref} of n.slots)ids.add(ref);

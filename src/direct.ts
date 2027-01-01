@@ -1,7 +1,7 @@
 import {parseExpression} from "./expression.js";
 import {checkArgs,define,outputs} from "./tools.js";
 import {z} from "zod";
-import {checked, fields, id, nodeSchema, selection, visible, type Node, type NodeOf} from "./graph.js";
+import {checked, fields, id, nodeSchema, selection, visible, optical, focusID, type Node, type NodeOf} from "./graph.js";
 import {shapeText, select, remapPart, type PartKind, type Layout} from "./ink/index.js";
 import {fail} from "./errors.js";
 import type {Project,Part} from "./project.js";
@@ -77,6 +77,10 @@ export const controls=(n:Node)=>n.type==="event"?[n.at]:n.type==="transition"?[n
 
 export function links(n:Node) {
   const out=new Set<string>();
+  if(optical(n)){
+    const anchor=n.type==="world_light"?n.anchor:focusID(n.focus);
+    for(const id of [n.target,n.scene,n.camera,anchor])if(id)out.add(id);
+  }
   if(n.type==="transition"){
     out.add(n.a);out.add(n.b);
     if(n.keep)out.add(n.keep.split(".")[0]);
@@ -221,6 +225,13 @@ export function applyDirect(old:Project,input:GraphMutation) {
     if([...writes].some(k=>k===full||k.startsWith(full+".")||full.startsWith(k+".")||k.startsWith(full+"[")||full.startsWith(k+"[")))
       fail("write_conflict","Two changes write the same property.",{address:path});
     writes.add(full);
+    if((n.type==="video"||n.type==="audio")&&a.field==="map"&&value!=null){
+      // A map patch replaces a trim in one operation. A simultaneous trim is ambiguous.
+      for(const k of ["src","rate"] as const)if(!writes.has(n.id+"."+k)&&n[k]!=null){
+        delete n[k];
+        changed.add(n.id+"."+k);
+      }
+    }
     mutate(a.part?.style??n,a.field,value,path);
     if(!a.part&&p.origins?.[n.id]){
       for(const path of Object.keys(p.overrides??{}))if(path.startsWith(full+".")||path.startsWith(full+"["))delete p.overrides![path];

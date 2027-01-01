@@ -1,6 +1,8 @@
+import {cuts} from "./editorial.js";
+import {optics} from "./optical.js";
 import {depthView} from "./depth.js";
 import {Session,type Evaluation} from "./evaluation.js";
-import {cameraID,camera,pieces,pigment,fit,magnification,type Piece} from "./geometry.js";
+import {cameraID,camera,pieces,pigment,fit,magnification,normalMatrix,type Piece} from "./geometry.js";
 import {address} from "./direct.js";
 import {linear,visible,type Visual,type Style,type NodeOf} from "./graph.js";
 import {expandedCoverage,mesh,select} from "./ink/index.js";
@@ -10,7 +12,7 @@ import {fail} from "./errors.js";
 import {cmp,add,sub,mul,div,max,min,rat,tick,frame,value,decimal,type Rat} from "./clock.js";
 import {type RGBA} from "./color.js";
 import {hash,sha} from "./io.js";
-import {ident,point4,project} from "./renderer/mat.js";
+import {ident,nearestZ,project} from "./renderer/mat.js";
 import {orderPlanes} from "./renderer/planes.js";
 import {observation} from "./observations.js";
 import type {Part} from "./project.js";
@@ -112,20 +114,20 @@ export class Picture {
     }
     return layer;
   }
-  private draw(e:Evaluation,n:Visual,p:Piece,paint:Paint,weight=0):Draw|undefined {
+  private draw(e:Evaluation,n:Visual,p:Piece,paint:Paint,weight=0,mask=false):Draw|undefined {
     const m=p.matrix,b=p.box,r=weight/2;
     const left=b.left-r,right=b.right+r,top=b.top-r,bottom=b.bottom+r;
-    const spatial=cameraID(e,n);
-    if(spatial) {
-      if([left,right].some(x=>[top,bottom].some(y=>point4(m,x,y)[3]<=.0001)))
-        fail("behind_camera","The surface crosses the eye plane.",{node:n.id,project:[e.t,e.t]});
-    }
-    const data=mesh(p.outline,{scale:magnification(m,p.box)*this.renderSize[0]/e.format.size[0],weight:weight||undefined,
+    const spatial=cameraID(e,n),extrusion="extrusion" in n?n.extrusion??0:0;
+    const bounds:Draw["bounds"]=[left,top,right-left||1,bottom-top||1];
+    if(spatial&&nearestZ(m,bounds,extrusion)<=.0001)
+      fail("behind_camera","The surface crosses the eye plane.",{node:n.id,project:[e.t,e.t]});
+    const data=mesh(p.outline,{scale:magnification(m,p.box)*this.renderSize[0]/e.format.size[0],extrusion,weight:weight||undefined,
       trim:weight&&n.type==="shape"?n.trim:undefined});
     if(!data.vertexCount)return;
     const key=identity(data);this.meshes.set(key,data);
-    return {op:"draw",id:n.id,part:p.parts.at(-1)?.id,mesh:key,matrix:m,paint,opacity:1,
-      bounds:[left,top,right-left||1,bottom-top||1]};
+    const lens=mask?undefined:optics(e,n,this.subjects);
+    return {op:"draw",...lens?{optics:lens}:{},id:n.id,part:p.parts.at(-1)?.id,mesh:key,matrix:m,paint,opacity:1,
+      ...(spatial&&(extrusion||lens?.lights.length)?{extrusion,normalMatrix:normalMatrix(e,spatial,m)}:{}),bounds};
   }
   private ink(e:Evaluation,n:NodeOf<"text"|"shape">,items:Piece[],mask:boolean,depth=0):Layer[] {
     const out:Layer[]=[];
@@ -158,7 +160,7 @@ export class Picture {
           ink={...solid(WHITE),image:ref.key,screen:true};
         }
         if(ink.top[3]===0&&ink.bottom[3]===0)return;
-        const draw=this.draw(e,n,p,mask?solid(WHITE):ink,weight);
+        const draw=this.draw(e,n,p,mask?solid(WHITE):ink,weight,mask);
         if(draw)out.push(draw);
       };
       if(weight)paint(stroke!,weight);
@@ -175,7 +177,7 @@ export class Picture {
     if(n.type==="group"&&n.mode!=="plate")layers=this.children(e,n.id,!!cameraID(e,n));
     else if(n.type==="text"||n.type==="shape")layers=this.ink(e,n,pieces(e,n,part),mask);
     else {
-      const p=pieces(e,n)[0],draw=this.draw(e,n,p,solid(WHITE));
+      const p=pieces(e,n)[0],draw=this.draw(e,n,p,solid(WHITE),0,mask);
       if(!draw)fail("ink_empty","The picture has no visible surface.",{node:n.id});
       if(n.type==="group")draw.plate={size:n.size!,layers:this.children(e,n.id)};
       else {
@@ -253,19 +255,20 @@ export class Picture {
   schedule(t:Rat):{time:Rat;weight:number}[] {
     const e=this.session.at(t);
     const angles=new Set<number>();
-    for(const n of this.session.list)if("camera" in n&&n.camera&&e.activeAt(n.id))angles.add(camera(e,n.camera).shutter);
+    for(const n of this.session.list)if(visible(n)&&n.camera&&e.activeAt(n.id))angles.add(camera(e,n.camera).shutter);
     if(angles.size>1)fail("shutter_mismatch","Active cameras require the same shutter.");
     const angle=[...angles][0];
     if(!angle)return [{time:t,weight:1}];
     const half=div(mul(frame(1,e.format.fps),decimal(String(angle))),[720,1]);
     let left=max(e.format.range[0],sub(t,half)),right=min(e.format.range[1],add(t,half));
     for(const n of this.session.list)if(n.type==="video")
-      for(const c of this.session.window(n.id))if(cmp(c,t)<=0)left=max(left,c);else right=min(right,c);
+      for(const c of cuts(this.session.occurrence(n.id)))if(cmp(c,t)<=0)left=max(left,c);else right=min(right,c);
     const duration=sub(right,left),edges=[left,right];
     const split=(x:Rat)=>{if(cmp(x,left)>0&&cmp(x,right)<0)edges.push(x)};
     for(const n of this.session.list) {
       if(n.type==="motion"&&n.ease==="step")
         for(const channel of this.session.channels(n))this.session.driver(channel).keys.forEach(k=>split(k.at));
+      if(n.type==="video"&&n.map)for(const p of this.session.occurrence(n.id).pieces)split(p.out[0]);
       if(n.type==="transition"){split(this.session.time(n.at));split(this.session.time(n.until))}
       if(visible(n)||n.type==="audio")this.session.window(n.id).forEach(split);
     }

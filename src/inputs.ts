@@ -1,7 +1,8 @@
-import {controls,getNode} from "./direct.js";
-import {audioDomain,coverage,dialogue,endpoint,selector,sourceDomain} from "./anchors.js";
+import {controls,getNode,links} from "./direct.js";
+import {coverage,dialogue,endpoint,selector} from "./anchors.js";
+import {sourceRanges} from "./editorial.js";
 import {visionSlices} from "./observations.js";
-import {visible,evidence,type Evidence} from "./graph.js";
+import {visible,evidence,optical,type Evidence} from "./graph.js";
 import type {Session} from "./evaluation.js";
 
 export const audioKey=/^(speech|transient):([a-zA-Z_][\w-]*)$/;
@@ -13,19 +14,17 @@ export type Input={kind:"vision";key:string;n:Evidence}|AudioTask;
 export function bindingEvidence(s:Session,key:string) {
   const refs=s.p.bindings[key]??[];
   const match=audioKey.exec(key),n=s.p.nodes[key];
-  if(!refs.length){
-    const clip=match?match[2]:evidence(n)?n.clip:undefined;
-    if(!clip)return [];
-    const occ=s.occurrence(clip);
-    const domain=(match?audioDomain:sourceDomain)(occ,s.p.format.range);
-    return [{source:occ.asset.id,assetDigest:occ.asset.digest,domain,state:"pending" as const,
-      valid:[],gaps:[{range:domain,code:"evidence_pending"}]}];
-  }
+  const clip=match?match[2]:evidence(n)?n.clip:undefined;
+  if(!clip)return [];
+  const occ=s.occurrence(clip);
+  const ranges=sourceRanges(occ,s.p.format.range,!!match);
+  if(!refs.length)return ranges.map(domain=>({source:occ.asset.id,assetDigest:occ.asset.digest,domain,state:"pending" as const,
+    valid:[],gaps:[{range:domain,code:"evidence_pending"}]}));
   if(match) {
-    const a=s.p.artifacts[refs[0]],domain=audioDomain(s.occurrence(match[2]),s.p.format.range);
-    return [{...a,...coverage(a,domain)}];
+    const a=s.p.artifacts[refs[0]];
+    return ranges.map(domain=>({...a,...coverage(a,domain)}));
   }
-  return evidence(n)?visionSlices(s,n,sourceDomain(s.occurrence(n.clip),s.p.format.range)):[];
+  return evidence(n)?ranges.flatMap(domain=>visionSlices(s,n,domain)):[];
 }
 
 /** A reference to talk.end depends on its timing, never on talk's crop.
@@ -61,6 +60,7 @@ export function inputsFor(s:Session,ids:string[],consumers?:Set<string>) {
       if(n.type==="field")visit(n.items,"basis");
       for(const path of s.relationships.programs.get(n.id)!.reads)visit(path.split(".")[0]);
     }
+    if(optical(n))for(const ref of links(n))visit(ref,ref===n.target?"basis":"object");
     if(n.type==="transition"){
       visit(n.a);visit(n.b);
       if(n.keep)visit(n.keep.split(".")[0]);
@@ -76,6 +76,7 @@ export function inputsFor(s:Session,ids:string[],consumers?:Set<string>) {
     if(scope==="time")return;
     if(visible(n)) {
       if(n.camera)visit(n.camera);
+      if(scope==="object")for(const effect of s.optics)if(effect.target===key)visit(effect.id);
       if(n.type==="compose.video")visit(n.clip,"time");
       if(n.type==="shape"||n.type==="text")for(const color of [n.fill,n.stroke])
         if(color&&typeof color==="object"&&"picture" in color)visit(color.picture,"time");
