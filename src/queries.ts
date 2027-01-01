@@ -1,9 +1,9 @@
 import {contains, tick,type Rat} from "./clock.js";
-import {context,legibility} from "./context.js";
+import {context,legibility,speech} from "./context.js";
 import {CueError,fail,type Diagnostic} from "./errors.js";
 import {address,getNode,pathOf,type Address} from "./direct.js";
 import {inputsFor,bindingEvidence} from "./inputs.js";
-import {dialogue,measuredAudio} from "./anchors.js";
+import {dialogue,measuredAudio,sourceDomain} from "./anchors.js";
 import {visible,evidence,fields,mediaNode,type Instant,type Node} from "./graph.js";
 import {animatable,type Session,type Evaluation} from "./evaluation.js";
 import {boundsAt,camera,cameraID,cameraPoint,tracked,pieces,sourceMatrix,pigment,placement,plateToOutput,fit} from "./geometry.js";
@@ -50,9 +50,7 @@ function related(s:Session,id:string) {
 function sample(e:Evaluation,id:string) {
   const {artifact,sample,ref,clip}=observation(e,id);
   const position=sample.uv?{output:tracked(e,id).xy,unlocked:tracked(e,id,false).xy}:{};
-  const unresolved=sample.separation?.ownership?.runs;
-  return {clip,artifact:artifact.digest,provider:artifact.method,source:ref,...sample,...position,
-    ...(unresolved?.length&&{ownershipGaps:unresolved})};
+  return {clip,artifact:artifact.digest,provider:artifact.method,source:ref,...sample,...position};
 }
 function effective(e:Evaluation,a:Address) {
   const n=e.node(a.owner),s=e.session;
@@ -61,11 +59,11 @@ function effective(e:Evaluation,a:Address) {
   if(n.type==="camera")return {...angles,position:[0,0,0],shutter:0,focal:e.format.size[0],...n};
   if(n.type==="matte"){
     const {spec}=identity(s,n);
-    return {...n,provider:spec.provider,flow:spec.flow};
+    return {...n,provider:spec.provider};
   }
   if(n.type==="track")return n;
   const [at,until]=s.window(n.id);
-  if(n.type==="audio")return {gain:0,pan:0,rate:1,...n,at,until};
+  if(n.type==="audio")return {gain:0,pan:0,rate:1,...n.duck?{reduction:8}:{},...n,at,until};
   const defaults={...angles,scale:1,opacity:1,blur:0};
   if(a.part&&n.type==="text"){
     // A selected glyph inherits word and character paint. A word queried
@@ -86,7 +84,7 @@ function effective(e:Evaluation,a:Address) {
   if(n.type==="group")return {...common,mode:n.mode??"canvas"};
   const media={...common,fit:n.fit??"cover",size:fit(e,n).size};
   if(n.type==="image")return media;
-  return {...media,rate:n.rate??1,audio:s.occurrence(n.id).audio,gain:n.gain??0,pan:n.pan??0,
+  return {...media,rate:n.rate??1,audio:s.occurrence(n.id).audio,gain:n.gain??0,pan:n.pan??0,...n.duck?{reduction:n.reduction??8}:{},
     ...(n.lock?{lock:{zoom:1,...n.lock}}:{})};
 }
 function valueAt(e:Evaluation,a:Address) {
@@ -102,12 +100,11 @@ function paths(s:Session,a:Address,base:string) {
       if(field==="seed")return n.part!=="plane";
       if(field==="mirrored")return n.part!=="plane"&&n.part!=="point";
     }
-    if(n.type==="matte"&&n.provider==="rvm"&&["seed","positive","negative"].includes(field))return false;
     if(!visible(n))return true;
     if(!space&&["z","tilt","yaw"].includes(field))return false;
     if(part)return true;
     if(n.type==="video"){
-      if(!(n.audio??s.p.assets[n.asset]?.audio)&&["gain","pan","fade"].includes(field))return false;
+      if(!(n.audio??s.p.assets[n.asset]?.audio)&&["gain","pan","fade","duck","reduction"].includes(field))return false;
       if(n.lock&&["position","pivot","parent","camera","radius","follow"].includes(field))return false;
     }
     if(n.follow?.offset&&field==="position")return false;
@@ -183,7 +180,14 @@ export function inspect(s:Session,r:Query) {
     diagnostics.push({severity:"info",code:"evidence_pending",requestId,node:n.id,
       observed:items[0].domain,message:"This input has no prepared observations."});
   }
-  const result={node:n,part,authored,at,range,active,effective,
+  const clip=mediaNode(n)&&range?attempt(()=>{
+    const occurrence=s.occurrence(n.id),domain=sourceDomain(occurrence,range);
+    return {start:n.id+".start",end:n.id+".end",output:range,source:domain,
+      anchors:s.list.filter(item=>evidence(item)&&item.clip===n.id).map(item=>({
+        id:item.id,type:item.type,...item.type==="track"?{part:item.part}:{},evidence:bindingEvidence(s,item.id)})),
+      speech:speech(s,occurrence,domain)};
+  }):undefined;
+  const result={node:n,part,authored,at,range,active,effective,clip,
     source:attempt(()=>source(s,n)),evidence:requirements,
     ...paths(s,a,base),
     drivers:drivers.map(d=>({channel:d,keys:attempt(()=>s.driver(d).keys)})),

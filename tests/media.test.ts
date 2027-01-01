@@ -1,3 +1,4 @@
+import {tmpdir} from "node:os";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -18,8 +19,7 @@ const ffmpeg=(...args:string[])=>run("ffmpeg",["-nostdin","-v","error",...args])
 test("source presentation on the camera originals",{
   skip:[kitchen,camera,desk].every(f=>fs.existsSync(f))?false:"Requires the three local _test camera originals"
 },async t=>{
-  const base=path.join(root,"runs","first-presentation");
-  fs.mkdirSync(base,{recursive:true});
+  const base=tmpdir();
   const dir=fs.mkdtempSync(path.join(base,"test-"));
   t.after(()=>{if(path.dirname(dir)===base)fs.rmSync(dir,{recursive:true,force:true})});
   const send=async (request:Request)=>{

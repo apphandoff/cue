@@ -1,5 +1,5 @@
 import {Session,type Evaluation} from "./evaluation.js";
-import {cameraID,camera,pieces,pigment,fit,magnification,sourceMatrix,type Piece} from "./geometry.js";
+import {cameraID,camera,pieces,pigment,fit,magnification,type Piece} from "./geometry.js";
 import {address} from "./direct.js";
 import {linear,type Visual,type Style,type NodeOf} from "./graph.js";
 import {mesh} from "./ink/index.js";
@@ -9,7 +9,6 @@ import {fail} from "./errors.js";
 import {cmp,add,sub,mul,div,max,min,rat,tick,frame,value,decimal,type Rat} from "./clock.js";
 import {type RGBA} from "./color.js";
 import {hash,sha} from "./io.js";
-import {gapFootprint,unsupportedInk,type GapHit} from "./renderer/support.js";
 import {point4} from "./renderer/mat.js";
 import {orderPlanes} from "./renderer/planes.js";
 import {observation} from "./observations.js";
@@ -38,52 +37,20 @@ function combine(id:string,layers:Layer[],opacity:number,filters:Filter[]):Layer
   if(!filters.length&&layers.length===1&&layers[0].op==="draw")return {...layers[0],opacity:layers[0].opacity*opacity};
   return {op:"stack",id,layers,opacity,filters};
 }
-function largestBox(boxes:GapHit["sourceBox"][]) {
-  return boxes.reduce<GapHit["sourceBox"]|undefined>((best,box)=>
-    !best||box[2]*box[3]>best[2]*best[3]?box:best,undefined);
-}
 export class Picture {
   private meshes=new Map<string,Mesh>();
   private sources=new Map<string,SampleRef>();
   private subjects=new Map<string,Subject>();
   private renderSize:Pair;
-  constructor(readonly session:Session,private collect?:(hit:GapHit)=>void){this.renderSize=session.p.format.size}
+  constructor(readonly session:Session){this.renderSize=session.p.format.size}
   private subject(e:Evaluation,v:NodeOf<"video">,id:string,art:Visual[]):Draw["split"] {
     const {artifact,sample,ref,clip}=observation(e,id);
-    const {matte,confidence,validity}=sample.planes??{},sep=sample.separation;
-    if(clip!==v.id||!matte||!validity||!confidence||matte.dtype!=="f16"||matte.channels!==4||
-       ![matte,confidence,validity].every(p=>p.width===artifact.size[0]&&p.height===artifact.size[1]))
-      fail("matte_gap","A complete native matte packet is required.",{node:id,requestId:id,project:[e.t,e.t],observed:ref.pts},3);
+    const matte=sample.planes?.matte;
+    if(clip!==v.id||!matte||matte.dtype!=="u8"||matte.channels!==1)
+      fail("matte_gap","Prepare a subject alpha for this frame.",{node:id,requestId:id,project:[e.t,e.t],observed:ref.pts},3);
     const key="subject/"+matte.digest;
     const behind=art.length?this.compose(e,art):undefined;
-    const measured=[...(sep?.gaps??[]),...(sep?.ownership?.runs??[])];
-    if(!behind&&(sep?.unsupported||measured.length)) {
-      const sourceBox=largestBox(measured),outputBox=sourceBox&&gapFootprint(sourceMatrix(e,v),artifact.size,sourceBox);
-      fail("matte_gap","The cutout matte contains an unsupported foreground region.",{
-        node:id,requestId:id,project:[e.t,e.t],observed:{pts:ref.pts,sourceBox,outputBox,
-          unsupportedPixels:sep?.unsupported??0,ownershipUnresolved:!!sep?.ownership?.runs?.length},
-        repair:"Refine the prompted matte or choose a span with complete native support."},3);
-    }
-    if(behind){
-      const check=(gaps:GapHit["sourceBox"][],ownership=false)=>{
-        if(!gaps.length)return;
-        const collect=this.collect;
-        const describe=(hit:GapHit):GapHit=>ownership?{...hit,reason:"ownership_unresolved"}:hit;
-        const hit=unsupportedInk(behind,this.meshes,sourceMatrix(e,v),artifact.size,gaps,e.format.size,
-          e.format.size[0]/this.renderSize[0],collect&&((h)=>collect(describe(h))));
-        if(hit)fail("background_unsupported",ownership?
-          "Coverage changes across an indistinguishable surface. The split cannot establish which side owns these pixels.":
-          "A mixed edge lacks a supported background under this artwork.",{
-          node:hit.node,requestId:id,project:[e.t,e.t],observed:describe(hit),
-          repair:"Choose a supported region or refine the foreground prompts."},3);
-      };
-      check(sep?.gaps??[]);
-      // Ordinary alpha occlusion needs a native matte, not a reconstructed
-      // background or ownership classifier. Ownership runs remain useful
-      // evidence when present, but their absence is not a global refusal.
-      if(sep?.ownership?.runs?.length)check(sep.ownership.runs,true);
-    }
-    this.subjects.set(key,{key,artifact:artifact.digest,pts:ref.pts,matte,validity,confidence});
+    this.subjects.set(key,{key,artifact:artifact.digest,pts:ref.pts,matte});
     return {key,behind};
   }
   private draw(e:Evaluation,n:Visual,p:Piece,paint:Paint,weight=0):Draw|undefined {

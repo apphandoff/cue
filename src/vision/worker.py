@@ -6,7 +6,6 @@ from common import Job, VisionFailure, emit
 
 
 def run():
-    cv.setNumThreads(2)
     cv.setRNGSeed(16491)
     job = Job(json.load(sys.stdin))
     kind = job.request["kind"]

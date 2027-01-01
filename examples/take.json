@@ -2,6 +2,6 @@
   {"id":"talk","type":"video","asset":"desk","src":["2.9s","14.9s"],"gain":-2,"fade":["4ms","24ms"]},
   {"id":"face","type":"track","clip":"talk","part":"face","seed":[0.5,0.46]},
   {"id":"finger","type":"track","clip":"talk","part":"right_index","ref":"19f","seed":[0.47,0.46]},
-  {"id":"speaker","type":"matte","clip":"talk","ref":"13f","provider":"edgesam-matanyone-e","flow":"neuflow-v2",
-   "seed":[0.47,0.46],"positive":[[0.42,0.74],[0.20,0.64],[0.678,0.682],[0.75,0.626]],"negative":[[0.2,0.46],[0.696,0.433]]}
+  {"id":"speaker","type":"matte","clip":"talk","ref":"13f","provider":"rvm",
+   "seed":[0.47,0.46]}
 ]}

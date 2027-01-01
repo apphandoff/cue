@@ -1,3 +1,4 @@
+import {landmark,partHint} from "./vision/parts.js";
 import { z } from "zod";
 import { fail } from "./errors.js";
 import { parseColor, srgbToLinear, type RGBA } from "./color.js";
@@ -50,6 +51,7 @@ const picture = {
 const sound = {
   ...windowFields, asset: id, src: z.tuple([literalTime, literalTime]).optional(), rate: positive.optional(),
   gain: scalar.optional(), pan: scalar.min(-1).max(1).optional(),
+  duck: id.optional(), reduction: radius.optional(),
   fade: z.tuple([literalTime, literalTime]).optional()
 };
 const rectangle = { width: positive.optional(), size: size.optional(), radius: radius.optional() };
@@ -67,12 +69,11 @@ const group = z.strictObject({id, type:z.literal("group"), ...picture,
 const camera = z.strictObject({id, type:z.literal("camera"), focal:positive.optional(), position:z.tuple([scalar,scalar,scalar]).optional(),
   rotation:scalar.optional(), tilt:scalar.optional(), yaw:scalar.optional(), shutter:scalar.min(0).max(360).optional()});
 const audio = z.strictObject({id, type:z.literal("audio"), ...sound});
-const track = z.strictObject({id, type:z.literal("track"), clip:id, part:z.string().min(1),
+const track = z.strictObject({id, type:z.literal("track"), clip:id, part:z.string().refine(p=>p==="point"||p==="plane"||!!landmark(p),partHint),
   ref:literalTime.optional(), mirrored:z.boolean().optional(), seed:uv.optional(),
   corners:z.tuple([uv,uv,uv,uv]).optional()});
 const matte = z.strictObject({id, type:z.literal("matte"), clip:id, ref:literalTime.optional(), seed:uv.optional(),
-  positive:z.array(uv).optional(), negative:z.array(uv).optional(),
-  provider:z.enum(["rvm","edgesam-matanyone-e","accelerated"]).optional(), flow:z.enum(["neuflow-v2","dis"]).optional()});
+  provider:z.literal("rvm").optional()});
 const ease = z.union([z.enum(["linear","smooth","out","step"]),
   z.strictObject({bezier:z.tuple([unit,scalar,unit,scalar])}),
   z.strictObject({spring:z.tuple([positive,radius,scalar])})]);

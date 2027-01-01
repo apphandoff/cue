@@ -14,7 +14,6 @@ import {validate} from "./validate.js";
 
 export interface PrepareRequest {
   targets:string[];range:[string|Rat,string|Rat];allowRemote?:"speech"[];language?:string;
-  edges?:"temporal";
 }
 function audioID(s:Session,clip:string,kind:string,language?:string){
   const asset=s.occurrence(clip).asset;
@@ -58,24 +57,13 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
     fail("evidence_range","Choose an increasing interval inside the project.",{project:range});
   const consumers=new Set<string>(),plan=inputsFor(s,r.targets,consumers);
   if(!plan.length)fail("targets_required","Choose a track, matte, speech:clip, transient:clip or a consumer of evidence.");
-  if(r.edges)for(const task of plan){
-    if(task.kind!=="vision"||task.n.type!=="matte"||!task.n.seed||task.n.provider==="rvm")
-      fail("prompt_required","Temporal separation requires a selected subject with an interior prompt.",
-        {node:task.key,repair:"Prepare a prompted matte directly. A preview does not identify the subject."},3);
-  }
   if(r.language&&!plan.some(t=>t.kind==="speech"))fail("language_invalid","Only speech preparation accepts language.");
   const diagnostics:Diagnostic[]=[],done:Record<string,unknown>[]=[],deps:string[]=[];
   const changed:string[]=[],domains=new Map<string,Range>();
   function report(key:string,a:Artifact,cached:boolean) {
     deps.push(a.digest);
     const {domain,valid,gaps,state}=a;
-    const temporalEdges=r.edges?dataFor(s,a).provenance.temporalEdges as {spatialPTS?:Range[]}:undefined;
-    const spatial=temporalEdges?.spatialPTS;
-    if(spatial?.length)diagnostics.push({code:"edge_partial",severity:"warning",node:key,
-      message:"Some presentations retain only the original spatial separation.",
-      observed:{ticks:spatial,timeBase:p.assets[a.source].video!.timeBase}});
-    done.push({target:key,provider:a.method,source:a.source,domain,valid,gaps,state,digest:a.digest,cached,
-      ...temporalEdges?{temporalEdges}:{}});
+    done.push({target:key,provider:a.method,source:a.source,domain,valid,gaps,state,digest:a.digest,cached});
     if(state!=="ready")diagnostics.push({code:state==="silent"?"speech_silent":"evidence_partial",severity:"warning",
       node:key,message:"Only the reported intervals have evidence.",observed:gaps});
   }
@@ -91,10 +79,8 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
       const folder=path.join(dir,"vision");
       const slices=visionSlices(s,task.n,domain);
       const complete=slices.length>0&&slices.every(a=>compatible(s,task.n,p.artifacts[a.digest])&&
-        (r.edges?!a.gaps.some(g=>g.code==="evidence_pending"):a.state==="ready"));
-      const edgeInfo=(a:Artifact)=>dataFor(s,a).provenance.temporalEdges as
-        {version:number;key:string;parent:string}|undefined;
-      if(complete&&(!r.edges||slices.every(a=>edgeInfo(a)?.version===2))) {
+        a.state==="ready");
+      if(complete) {
         for(const slice of slices) {
           const data=dataFor(s,slice);
           await readVisionArtifact(folder,data.key,data.digest);
@@ -104,31 +90,12 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
         progress?.("verified",i+1,plan.length,"tasks");
         continue;
       }
-      // An existing observation owns its own reference, even if this request
-      // only visits a subrange. Never splice identity across two observations.
-      if(r.edges&&slices.length&&(!complete||slices.length!==1))
-        fail("edge_observation","Refine one prepared subject interval at a time.",
-          {node:key,source:domain,observed:slices.map(a=>a.domain)},3);
       const options:VisionOptions={dir:folder,signal,onProgress:event=>{
         if(event.stage==="cached")cached=true;
         progress?.(event.stage,event.completed,event.total,event.unit);
       }};
-      // Always revisit the original evidence, including when upgrading
-      // an older edge pass. Never treat inferred colors as observations.
-      const oldEdge=r.edges&&slices.length?edgeInfo(slices[0]):undefined;
-      let previous:Awaited<ReturnType<typeof readVisionArtifact>>|undefined;
-      if(oldEdge) {
-        previous=await readVisionArtifact(folder,oldEdge.key,oldEdge.parent);
-      } else if(r.edges&&slices.length) {
-        // Never pass a blob-backed observation into Python without verifying
-        // its manifest and planes against the pinned digest first.
-        const prior=dataFor(s,slices[0]);
-        previous=await readVisionArtifact(folder,prior.key,prior.digest);
-      } else if(r.edges) {
-        previous=await prepareVision(target.request,options);
-      }
       cached=false;
-      const data=await prepareVision(previous?{...target.request,ref:previous.ref,previous}:target.request,options);
+      const data=await prepareVision(target.request,options);
       a=description(s,task.n,data,writeBlob(dir,data));
       const replacement=a.domain;
       p.bindings[key]=[...prior.filter(k=>{
@@ -175,9 +142,7 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
   const issues=validate(fresh,true);
   for(const d of issues){
     const requested=domains.get(d.requestId??"");
-    // Preparing a subject directly also resolves any insertion already
-    // attached to that subject. A ready matte can still lack a background.
-    if(!consumers.has(d.node??"")&&!(requested&&d.code==="background_unsupported"))continue;
+    if(!consumers.has(d.node??""))continue;
     if(d.code==="evidence_pending") {
       const missing=(d.observed as {domain?:Range}|undefined)?.domain;
       if(!requested||missing&&!intersect(requested,missing)&&!r.targets.includes(d.node!))continue;

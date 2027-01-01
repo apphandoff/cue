@@ -68,7 +68,7 @@ const requests=z.discriminatedUnion("op",[
     assets:z.record(id,z.union([file,font])).optional(),fonts:z.record(id,font).optional()}),
   z.strictObject({...fields,op:z.literal("apply"),base:integer,...mutationSchema.shape}),
   z.strictObject({...fields,op:z.literal("prepare"),base:integer,targets:z.array(str).min(1),range:interval,
-    edges:z.literal("temporal").optional(),language:str.optional(),allowRemote:z.array(z.literal("speech")).optional()}),
+    language:str.optional(),allowRemote:z.array(z.literal("speech")).optional()}),
   z.strictObject({...query,op:z.literal("inspect")}),
   z.strictObject({...query,op:z.literal("measure"),range:interval.optional(),what:z.enum(["context","legibility","box","words","pauses","transients","track","projection",
     "plan","time","outline","coverage","source","value"]).optional(),point:z.tuple([scalar,scalar,scalar]).optional()}),

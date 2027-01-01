@@ -19,23 +19,8 @@ The range is half-open in project time. A read intersects it with the live occur
 ## Where to place the edit
 
 - **tracks** and **subjects** are keyed by authored ID. Their samples correspond to measured sheet views. Track UVs and design positions are rounded for reading. The matte **core** bounds include pixels with measured opacity of at least 0.5.
-- **unsupported** on a subject gives spans containing mixed pixels without a supported background. **unsupportedBounds** encloses those pixels over the requested presentations. The envelope can contain supported locations. It cannot certify an artwork footprint. Source boxes are upright pixel x, y, width, height. Output boxes are left, top, right, bottom in design pixels, including bilinear support for mixed pixels.
-- For the full-precision track and individual unsupported boxes at an instant, use **detail** or supply an explicit project time. For example
+- To get full precision for one instant, supply a project time.
 
 ~~~json
 {"op":"measure","what":"context","id":"talk","rev":13,"at":"136f"}
 ~~~
-
-## Repair a refusal
-
-An unsuccessful APPLY keeps the old revision. The diagnostic retains the first failed exposure and its observed reason. **support.failures** gives the failed frame runs with source and output intervals, the number of failing exposures, a first witness and the affected bounds where measurable. An unavailable track has no invented position. **nearby** provides a measured point when possible. For a crop, inspect the mapped source corners and measured zoom bound.
-
-**nearest** gives a supported interval for the failing constraint. **verified** appears only when those field changes pass full candidate validation. To use them, resubmit the intended mutation against the same base with the indicated values, replacing any existing writes to those paths. A shorter interval can change the intended rhythm. The caller decides whether to accept it. A **refinement** hint identifies an eligible prompted matte for separate temporal preparation. Its success remains unknown until measured.
-
-Run the offline CLI proof with the saved pins and footage available.
-
-~~~powershell
-node --import tsx tests/context.ts
-~~~
-
-The proof records every request and reply under a new _test/runs/core-context-* directory. It checks the two locked refusals, one explicit repair for each, a zoom bound, a shutter gap, rotated footage and trim-stable timing. The desk size check compares the same views, words and evidence windows with the original oversized reply when available.

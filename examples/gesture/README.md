@@ -5,7 +5,7 @@ At “navigate”, CODE stretches up behind the presenter's hair. A lime `</>` t
 Run from the repository root in PowerShell 7 with the [local dependencies](../../README.md#install-in-a-new-checkout) and supplied desk source. Choose an unused directory. Each call starts a new CLI process.
 
 ```powershell
-$project = "_test/runs/gesture/edit"
+$project = "scratch/gesture/edit"
 function Invoke-CueRequest([string]$Json) {
   $r = $Json | node --import tsx src/cli.ts --project $project --request - | ConvertFrom-Json -Depth 100
   if ($LASTEXITCODE -ne 0 -or !$r) { throw ($r.diagnostics | ConvertTo-Json -Depth 20) }
@@ -29,7 +29,7 @@ The [observations](observations.json) name the finger and the person. On this ta
 (Invoke-CueRequest '{"op":"prepare","base":3,"targets":["finger"],"range":["133f","179f"]}').result.tasks
 (Invoke-CueRequest '{"op":"prepare","base":4,"targets":["speaker"],"range":["130f","183f"]}').result.tasks
 (Invoke-CueRequest (Get-Content examples/gesture/direct.json -Raw)).rev
-(Invoke-CueRequest '{"op":"render","rev":6,"kind":"mp4","range":["87f","257f"],"out":"_test/runs/gesture/original.mp4"}').result.path
+(Invoke-CueRequest '{"op":"render","rev":6,"kind":"mp4","range":["87f","257f"],"out":"scratch/gesture/original.mp4"}').result.path
 ```
 
 Inspect the actual accent. `writable` includes `tag.at` and `tag.follow.offset`. Both `twist` and `pop` key off `tag.start`, so their keys stay intact.
@@ -39,9 +39,7 @@ $tag = (Invoke-CueRequest '{"op":"inspect","rev":6,"id":"tag","at":"word:code.st
 $tag.writable
 $tag.drivers | ConvertTo-Json -Depth 10
 (Invoke-CueRequest (Get-Content examples/gesture/revise.json -Raw)).result.affected
-(Invoke-CueRequest '{"op":"render","rev":7,"kind":"mp4","range":["87f","257f"],"out":"_test/runs/gesture/revised.mp4"}').result.path
+(Invoke-CueRequest '{"op":"render","rev":7,"kind":"mp4","range":["87f","257f"],"out":"scratch/gesture/revised.mp4"}').result.path
 ```
 
 These 12 requests show the clean path. Use each returned revision as the next base if you deviate. For a cold reopen, resend either render with `"cache":"off"` and a new output path. Use `"kind":"wav"` with the same range for the mix.
-
-The actual run used pins 17 and 18 after a discarded draft, retries, a rejected path command and an unsupported hair crossing. Its exact requests, timings, failures and decoded comparisons are under `_test/runs/stage-b-caller/film`. See `notes.md` for the full count.

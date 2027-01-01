@@ -1,8 +1,0 @@
-{
-  "set":[
-    {"path":"title.text","value":"APARTMENT LISTING"},
-    {"path":"title.at","value":"word:apartment.start"},
-    {"path":"title.fill","value":"#BBFDE3"},
-    {"path":"title.position","value":[338,275]}
-  ]
-}

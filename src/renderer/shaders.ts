@@ -79,43 +79,27 @@ uniform sampler2D src;
 uniform sampler2D splitPlane,artwork;
 uniform int splitMode;
 out vec4 result;
-// A native mixed pixel stores R=a(F-I) and a. The opposite signed
-// contribution reconstructs (1-a)B exactly. Split BEFORE bilinear filtering.
-void contributions(ivec2 q,float w,inout vec4 person,inout vec4 wall){
-  q=clamp(q,ivec2(0),textureSize(src,0)-1);
-  vec3 I=texelFetch(src,q,0).rgb;
-  vec4 packet=texelFetch(splitPlane,q,0);
-  person+=w*vec4(I*packet.a+packet.rgb,packet.a);
-  float clear=1.-packet.a;
-  wall+=w*vec4(I*clear-packet.rgb,clear);
-}
+// Estimate foreground color slightly inside the silhouette. Keep the measured
+// plate wherever the graphic is transparent, even across a mixed pixel.
 vec4 composeSubject(vec2 pos){
-  // Use exactly the same filtered sample as an unsplit draw wherever the
-  // composition is the identity. A software re-sample can change the last bit.
   vec4 original=texture(src,pos);
   vec4 art=splitMode==2?texture(artwork,gl_FragCoord.xy/extent):vec4(0.);
-  if(splitMode==2&&all(equal(art,vec4(0.))))return original;
-  vec2 size=vec2(textureSize(src,0));
-  vec2 coord=pos*size-.5;
-  // Interpolated normalized UVs lose float precision on conversion back
-  // to native texels. Keep exact texel centers from borrowing a neighbor.
-  vec2 center=round(coord);
-  coord=mix(coord,center,lessThanEqual(abs(coord-center),size*2.3841858e-7));
-  ivec2 q=ivec2(floor(coord));
-  vec2 f=fract(coord),b=1.-f;
-  vec4 person=vec4(0.);
-  vec4 wall=vec4(0.);
-  contributions(q,b.x*b.y,person,wall);
-  contributions(q+ivec2(1,0),f.x*b.y,person,wall);
-  contributions(q+ivec2(0,1),b.x*f.y,person,wall);
-  contributions(q+ivec2(1),f.x*f.y,person,wall);
-  // Rounded bilinear weights need not sum to exactly one. Accumulating
-  // clear coverage directly gives exact zero for opaque taps at any crop
-  // and preserves even a tiny contribution from a mixed edge.
-  if(wall.a==0.)return original;
-  if(splitMode==1)return person;
-  vec3 seenBackground=wall.rgb*(1.-art.a)+wall.a*art.rgb;
-  return vec4(person.rgb+seenBackground,1.);
+  if(splitMode==2&&art.a==0.)return original;
+  float alpha=texture(splitPlane,pos).r;
+  if(alpha==1.)return original;
+  vec3 fg=original.rgb;
+  if(alpha>0.){
+    vec2 stepUV=1./vec2(textureSize(splitPlane,0));
+    vec2 dx=vec2(stepUV.x,0.),dy=vec2(0.,stepUV.y);
+    vec2 grad=vec2(texture(splitPlane,pos+dx).r-texture(splitPlane,pos-dx).r,
+                   texture(splitPlane,pos+dy).r-texture(splitPlane,pos-dy).r);
+    vec2 inside=pos+stepUV*grad/max(length(grad),.001)*(1.+3.*(1.-alpha));
+    float strength=max(0.,texture(splitPlane,inside).r-alpha);
+    fg=mix(fg,texture(src,inside).rgb,strength);
+  }
+  if(splitMode==1)return vec4(alpha*fg,alpha);
+  // I = aF + (1-a)B. Expanding over(art,B) avoids dividing by 1-a.
+  return vec4((1.-art.a)*original.rgb+art.a*alpha*fg+(1.-alpha)*art.rgb,1.);
 }
 void main(){
   vec4 ink=mix(top,bottom,clamp(local.y,0.,1.));
@@ -145,7 +129,8 @@ void main(){
   vec4 c=texture(a,uv);
   if(op==0){result=c*args.x;return;}
   if(op==1||op==2){
-    vec3 x=clamp(c.rgb,0.,1.);
+    if(c.a<=0.){result=vec4(0.);return;}
+    vec3 x=clamp(c.rgb/c.a,0.,1.);
     vec3 y=op==1?mix(x*12.92,1.055*pow(x,vec3(1./2.4))-.055,greaterThan(x,vec3(.0031308)))
       :mix(x*4.5,1.099*pow(x,vec3(.45))-.099,greaterThanEqual(x,vec3(.018)));
     float d=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5;

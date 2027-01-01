@@ -141,7 +141,7 @@ class Executor {
       for(const s of plan.subjects)if(!this.sources.has(s.key)){
         const {width,height}=s.matte;
         const {packed}=await packedPlane(path.join(this.env.dir,"vision"),s.matte);
-        g.source({plane:{key:s.key,size:[width,height],rotation:0,depth:16,format:"residual",compression:"zlib"},data:packed});
+        g.source({plane:{key:s.key,size:[width,height],rotation:0,depth:8,format:"alpha",compression:"zlib"},data:packed});
         this.sources.add(s.key);
       }
       for(const [key,m] of meshes)if(!this.meshes.has(key)){g.mesh(key,m);this.meshes.add(key)}

@@ -60,7 +60,9 @@ function structure(s:Session,n:Node) {
     if(n.type==="video"&&!a.video||n.type==="image"&&!a.image||n.type==="audio"&&!a.audio)
       fail("media_kind","The asset lacks the required media stream.",{node:n.id});
     if(n.type!=="audio")mediaLayout(a,a.digest);
-    if(n.type==="video"&&!(n.audio??a.audio)&&(n.fade||n.gain!==undefined||n.pan!==undefined||
+    if(mediaNode(n)&&n.reduction!==undefined&&!n.duck)
+      fail("duck_missing","Set duck to the audio source that controls reduction.",{node:n.id});
+    if(n.type==="video"&&!(n.audio??a.audio)&&(n.fade||n.duck||n.gain!==undefined||n.pan!==undefined||
       s.writers.get(n.id)?.some(w=>/\.(gain|pan)$/.test(w.target))))
       fail("audio_disabled","Enable production audio to use audio controls.",{node:n.id});
   }
@@ -128,7 +130,7 @@ function structure(s:Session,n:Node) {
     if(m.type!=="matte")fail("matte_required","Behind requires a matte ID.",{node:n.id});
     const base=getNode(p,m.clip);
     if(n.parent||base.type!=="video"||base.parent||base.id===n.id||base.behind||base.cutout||base.camera||base.follow)
-      fail("background_unsupported","Use sibling artwork and a flat source plate with native foreground and background.",{node:n.id},3);
+      fail("behind_layout","Use sibling artwork and a flat source video.",{node:n.id});
     if(s.list.some(x=>visible(x)&&x.behind&&x.behind!==n.behind&&
       (getNode(p,x.behind) as {clip:string}).clip===base.id))
       fail("matte_conflict","Use one principal subject per source.",{node:n.id});
@@ -162,7 +164,7 @@ function cycles(s:Session) {
   s.list.forEach(paint);
 }
 const partialCodes=new Set(["track_gap","matte_gap","word_ambiguous","word_missing","speech_ambiguous",
-  "speech_silent","transient_missing","pause_missing","background_unsupported"]);
+  "speech_silent","transient_missing","pause_missing"]);
 export function validate(s:Session,preparing=false):Diagnostic[] {
   const {p}=s,issues=new Map<string,Diagnostic>();
   cycles(s);

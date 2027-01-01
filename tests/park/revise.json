@@ -1,8 +1,0 @@
-{
-  "set":[
-    {"path":"title.text","value":"VIRAL REALTOR"},
-    {"path":"title.at","value":"word:viral.start"},
-    {"path":"title.fill","value":"#BFFAFF"},
-    {"path":"title.position","value":[346,252]}
-  ]
-}

@@ -10,7 +10,7 @@ export const inputs:Record<string,Descriptor>=Object.fromEntries(Object.entries(
 }).map(([id,suffix])=>[id,{path:"_test/sample video to edit "+suffix}]));
 export const display={fontPackage:"@fontsource/anton",weight:400,style:"normal" as const,subset:"latin"};
 export function client(folder:string,project="edit"){
-  const dir=path.join("_test","runs",folder);
+  const dir=path.join("scratch",folder);
   const root=path.join(dir,project),requests=path.join(dir,"requests");
   fs.mkdirSync(requests,{recursive:true});
   const file=(name:string)=>path.join(dir,name);

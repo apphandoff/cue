@@ -5,7 +5,7 @@ import {clipVertex,depthOnly,full,ink,meshVertex,post,unpack} from "./shaders.js
 type GL=WebGL2RenderingContext;
 interface Target {
   clipped?:boolean;
-  fb:WebGLFramebuffer; texture?:WebGLTexture; rb?:WebGLRenderbuffer; depth?:WebGLRenderbuffer; size:Pair; mode:"float"|"ms"|"out"; bytes:number;
+  fb:WebGLFramebuffer; texture?:WebGLTexture; rb?:WebGLRenderbuffer; depth?:WebGLRenderbuffer; size:Pair; mode:"float"|"ms"|"out"|"alpha"; bytes:number;
 }
 interface MeshBuffer {vao:WebGLVertexArrayObject;buffer:WebGLBuffer;vertices:number}
 interface Program {handle:WebGLProgram;locations:Map<string,WebGLUniformLocation>}
@@ -98,7 +98,7 @@ class Device {
     const i=this.pool.findIndex(t=>t.mode===mode&&t.size[0]===w&&t.size[1]===h);
     if(i>=0){const t=this.pool.splice(i,1)[0];this.poolBytes-=t.bytes;return t}
     const fb=requireValue(g.createFramebuffer(),"framebuffer"),samples=mode==="ms"?this.info.samples:1;
-    const target:Target={size,mode,fb,bytes:w*h*(mode==="out"?4:8)*samples};
+    const target:Target={size,mode,fb,bytes:w*h*(mode==="alpha"?1:mode==="out"?4:8)*samples};
     g.bindFramebuffer(g.FRAMEBUFFER,fb);
     if(mode==="ms"){
       const rb=target.rb=requireValue(g.createRenderbuffer(),"multisample buffer");
@@ -106,7 +106,7 @@ class Device {
       g.renderbufferStorageMultisample(g.RENDERBUFFER,samples,g.RGBA16F,w,h);
       g.framebufferRenderbuffer(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0,g.RENDERBUFFER,rb);
     }else{
-      target.texture=this.texture(size,mode==="out"?g.RGBA8:g.RGBA16F);
+      target.texture=this.texture(size,mode==="alpha"?g.R8:mode==="out"?g.RGBA8:g.RGBA16F);
       g.framebufferTexture2D(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0,g.TEXTURE_2D,target.texture,0);
     }
     if(g.checkFramebufferStatus(g.FRAMEBUFFER)!==g.FRAMEBUFFER_COMPLETE)throw Error("Incomplete "+mode+" framebuffer");
@@ -147,11 +147,11 @@ class Device {
     const [w,h]=plane.size,[sx,sy]=plane.subsample??[1,1];
     const turn=((-plane.rotation/90)%4+4)%4;
     const size:Pair=turn%2?[h,w]:[w,h];
-    const out=this.target(size);
-    if(plane.format==="residual"){
-      if(raw.byteLength!==w*h*8)throw Error("Invalid native subject plane");
+    const out=this.target(size,plane.format==="alpha"?"alpha":"float");
+    if(plane.format==="alpha"){
+      if(raw.byteLength!==w*h)throw Error("Invalid native subject plane");
       g.bindTexture(g.TEXTURE_2D,out.texture!);
-      g.texSubImage2D(g.TEXTURE_2D,0,0,0,w,h,g.RGBA,g.HALF_FLOAT,new Uint16Array(raw));
+      g.texSubImage2D(g.TEXTURE_2D,0,0,0,w,h,g.RED,g.UNSIGNED_BYTE,new Uint8Array(raw));
       this.check("subject upload");this.images.set(plane.key,out);return;
     }
     this.begin(out);
@@ -205,8 +205,7 @@ class Device {
     const tex=plate??(d.paint.image?this.images.get(d.paint.image):undefined);
     if(!tex&&d.paint.image)throw Error("Sample not resident for "+d.id);
     const split=d.split&&this.images.get(d.split.key);
-    if(d.split&&(!split||!tex||split.size[0]!==tex.size[0]||split.size[1]!==tex.size[1]))
-      throw Error("Subject and oriented source sizes differ for "+d.id);
+    if(d.split&&(!split||!tex))throw Error("Missing subject or source for "+d.id);
     const art=d.split?.behind&&this.scene({layers:d.split.behind,size:design},dst.size,transparent);
     this.begin(dst,undefined,"over");
     this.use("ink",meshVertex,ink);
@@ -356,20 +355,20 @@ let device:Device;
 const report=(e:unknown)=>socket.send(JSON.stringify({error:e instanceof Error?e.message:String(e)}));
 socket.onopen=()=>{try{device=new Device();socket.send(JSON.stringify(device.info))}catch(e){report(e)}};
 
-// The provider already compressed native residuals. Keep the packet compressed
+// The provider already compressed the alpha plane. Keep the packet compressed
 // over the socket and inflate into a single, bounded upload in command order.
-async function unpackResidual(input:ArrayBuffer,[w,h]:Pair){
-  const data=new Uint8Array(w*h*8);
+async function unpackAlpha(input:ArrayBuffer,[w,h]:Pair){
+  const data=new Uint8Array(w*h);
   const stream=new Blob([input]).stream().pipeThrough(new DecompressionStream("deflate"));
   const reader=stream.getReader();
   let offset=0;
   for(;;){
     const {value,done}=await reader.read();
     if(done)break;
-    if(offset+value.length>data.length){await reader.cancel();throw Error("Oversized native matte")}
+    if(offset+value.length>data.length){await reader.cancel();throw Error("Oversized alpha plane")}
     data.set(value,offset);offset+=value.length;
   }
-  if(offset!==data.length)throw Error("Truncated native matte");
+  if(offset!==data.length)throw Error("Truncated alpha plane");
   return data.buffer;
 }
 let queue=Promise.resolve();
@@ -378,7 +377,7 @@ socket.onmessage=({data})=>{
     const cmd=pending??JSON.parse(data) as GpuCommand;
     if(!pending&&(cmd.op==="source"||cmd.op==="mesh")){pending=cmd;return}
     let bytes:ArrayBuffer|undefined=pending?data:undefined;
-    if(cmd.op==="source"&&cmd.plane.compression==="zlib")bytes=await unpackResidual(bytes!,cmd.plane.size);
+    if(cmd.op==="source"&&cmd.plane.compression==="zlib")bytes=await unpackAlpha(bytes!,cmd.plane.size);
     pending=undefined;
     const out=device.run(cmd,bytes);
     if(cmd.op==="frame"&&out){

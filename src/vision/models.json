@@ -4,26 +4,6 @@
     "url": "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx",
     "sha256": "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828"
   },
-  "edgesam_encoder": {
-    "name": "edge_sam_3x_encoder.onnx",
-    "url": "https://huggingface.co/spaces/chongzhou/EdgeSAM/resolve/32266dda3cf1d5ea1cdccd386de1eb3355d0f0b9/weights/edge_sam_3x_encoder.onnx",
-    "sha256": "719a498cf5b3fe9be9f01ee513e13d3915f9028aa4f23dfd30eaaa0a17143159"
-  },
-  "edgesam_decoder": {
-    "name": "edge_sam_3x_decoder.onnx",
-    "url": "https://huggingface.co/spaces/chongzhou/EdgeSAM/resolve/32266dda3cf1d5ea1cdccd386de1eb3355d0f0b9/weights/edge_sam_3x_decoder.onnx",
-    "sha256": "83a2174d54571596913dcb7455d021e713623c3dca30a31c8c41ab98c9fb0863"
-  },
-  "matanyone_e": {
-    "name": "matanyone_e.pth",
-    "url": "https://github.com/Shuyun-Wang/MatAnyone-E/releases/download/v1.0.0/matanyone_e.pth",
-    "sha256": "196faa531f16065e1033e2a1b68996cbda10e9543f891e870d77b0d3a7055c8f"
-  },
-  "matanyone_e_source": {
-    "name": "matanyone-e-25b0562.zip",
-    "url": "https://codeload.github.com/Shuyun-Wang/MatAnyone-E/zip/25b0562ffb199fda1579ec272386ac99ece29ed7",
-    "sha256": "5677cfce7b6f922d86f95a853b34de54f77813af32ed43adccadeddfacd0d167"
-  },
   "face": {
     "name": "face_landmarker.task",
     "url": "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",

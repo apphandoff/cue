@@ -1,4 +1,4 @@
 {"op":"apply","base":2,"add":[
   {"id":"finger","type":"track","clip":"talk","part":"right_index","ref":"145f","seed":[0.23,0.54]},
-  {"id":"speaker","type":"matte","clip":"talk","provider":"edgesam-matanyone-e","flow":"neuflow-v2","ref":"145f","seed":[0.51,0.44],"positive":[[0.54,0.34],[0.38,0.71],[0.66,0.66],[0.27,0.55]],"negative":[[0.23,0.36],[0.80,0.34],[0.47,0.18]]}
+  {"id":"speaker","type":"matte","clip":"talk","provider":"rvm","ref":"145f","seed":[0.51,0.44]}
 ]}

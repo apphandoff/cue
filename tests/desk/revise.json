@@ -1,8 +1,0 @@
-{
-  "set": [
-    {"path":"title.text","value":"WORLD’S BEST"},
-    {"path":"title.at","value":"word:best.start+1f"},
-    {"path":"title.fill","value":"#12514D"},
-    {"path":"title.position","value":[504,351]}
-  ]
-}

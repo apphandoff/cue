@@ -1,3 +1,4 @@
+import {tmpdir} from "node:os";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -5,8 +6,7 @@ import path from "node:path";
 import {execute,type Request} from "../src/backend.js";
 
 function fixture(t:test.TestContext) {
-  const base=path.resolve("_test","runs","graph-tests");
-  fs.mkdirSync(base,{recursive:true});
+  const base=tmpdir();
   const dir=fs.mkdtempSync(path.join(base,"edit-"));
   t.after(()=>{if(path.dirname(dir)===base)fs.rmSync(dir,{recursive:true,force:true})});
   return async (r:Request,error?:string)=>{

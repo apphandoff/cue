@@ -1,5 +1,5 @@
 import {cmp,contains,frame,intersect,max,sub,tick,value,type Range,type Rat} from "./clock.js";
-import {Footprint,windowAt} from "./context.js";
+import {windowAt} from "./context.js";
 import {applyDirect} from "./direct.js";
 import {mapLinear,sourceAt} from "./editorial.js";
 import {checkAbort,CueError,type Diagnostic} from "./errors.js";
@@ -8,18 +8,16 @@ import {fit,sourceMatrix,tracked} from "./geometry.js";
 import {evidence,visible,type NodeOf,type Visual} from "./graph.js";
 import {observation,visionSlices} from "./observations.js";
 import {Picture} from "./picture.js";
-import type {GapHit} from "./renderer/support.js";
 import {validate} from "./validate.js";
 
 type Span=ReturnType<typeof windowAt>;
-type Failure={at:Rat;source:Rat;pts:number;code:string;footprint:GapHit[]|ReturnType<typeof crop>|null};
+type Failure={at:Rat;source:Rat;pts:number;code:string;footprint:ReturnType<typeof crop>|null};
 type Bound={path:string;value:number|Rat};
 export interface FailureSupport {
   node:string;clip:string;asset:string;timeBase:Rat;range:Span;
-  valid:Span[];failures:(Span&{samples:Failure[];count:number;bounds?:Footprint})[];
+  valid:Span[];failures:(Span&{samples:Failure[];count:number})[];
   nearest:Span|null;verified?:Bound[];minimumZoom?:number;
   nearby?:{at:Rat;source:Rat;pts:number;uv?:number[];output:number[]};
-  refinement?:{targets:string[];range:Range;edges:"temporal"};
 }
 function consumer(s:Session,d:Diagnostic,t:Rat) {
   const matches=(n:Visual)=>n.behind===d.requestId||n.follow?.track===d.requestId||
@@ -62,7 +60,7 @@ function verified(s:Session,set:Bound[]) {
  * original first-hit diagnostic and use the exact same exposure schedule,
  * projection, ink and observation gates as the rejected candidate. */
 export function explainFailure(s:Session,error:unknown,signal?:AbortSignal) {
-  if(!(error instanceof CueError)||!["background_unsupported","crop_unsupported","track_gap","matte_gap"].includes(error.code))return;
+  if(!(error instanceof CueError)||!["crop_unsupported","track_gap","matte_gap"].includes(error.code))return;
   const d=error.diagnostic,project=d.project as Range|undefined;
   if(!project)return;
   const at=project[0],owner=consumer(s,d,at);
@@ -72,13 +70,12 @@ export function explainFailure(s:Session,error:unknown,signal?:AbortSignal) {
   if(!clip)return;
   const o=s.occurrence(clip),clipSpan=s.live(s.p.nodes[clip] as Visual),live=s.live(owner);
   if(!live||!clipSpan)return;
-  const crossing=d.code==="background_unsupported";
   const range=intersect(clipSpan,live);
   if(!range)return;
   const {fps}=s.p.format,picture=new Picture(s);
   const support:FailureSupport={node:owner.id,clip,asset:o.asset.id,timeBase:o.asset.video!.timeBase,
     range:windowAt(o,range),valid:[],failures:[],nearest:null};
-  let zoom=0,refinement:Range|undefined;
+  let zoom=0;
   const [start,end]=range.map(t=>tick(t,fps)),[lo,hi]=s.p.format.range.map(t=>tick(t,fps));
   for(let i=Math.max(lo,start-1);i<Math.min(hi,end+1);i++){
     checkAbort(signal);
@@ -87,23 +84,13 @@ export function explainFailure(s:Session,error:unknown,signal?:AbortSignal) {
     if(!exposures.length)continue;
     for(const sample of exposures){
       const e=s.at(sample.time),v=e.node(clip);
-      if(v.type!=="video"||(crossing&&!e.activeAt(owner.id)))continue;
-      const hits:GapHit[]=[];
+      if(v.type!=="video")continue;
       try{
-        if(crossing)new Picture(s,h=>hits.push(h)).object(e,v,false,undefined,[e.visual(owner.id)]);
-        else if(cropLock)sourceMatrix(e,v);
+        if(cropLock)sourceMatrix(e,v);
         else observation(e,d.requestId!);
       }catch(err){
         if(!(err instanceof CueError)||err.status!==3)throw err;
-        let footprint:Failure["footprint"]=hits.length?hits:null;
-        if(hits.some(h=>!h.reason)&&!refinement){
-          const {artifact}=observation(e,d.requestId!);
-          if(artifact.method==="edgesam-matanyone-e"&&!artifact.provenance.temporalEdges){
-            const domain=intersect(s.p.artifacts[artifact.digest].domain,support.range.source)!;
-            const p=o.pieces[0];
-            refinement=domain.map(t=>mapLinear(t,p.source,p.out)) as Range;
-          }
-        }
+        let footprint:Failure["footprint"]=null;
         if(err.code==="crop_unsupported"){
           footprint=crop(e,v,err.diagnostic);
           zoom=Math.max(zoom,footprint.minimumZoom??Infinity);
@@ -123,20 +110,13 @@ export function explainFailure(s:Session,error:unknown,signal?:AbortSignal) {
     if(samples.length){
       const run=support.failures.at(-1)!;
       run.count+=samples.length;
-      for(const sample of samples){
-        const footprint=sample.footprint;
-        if(Array.isArray(footprint)){
-          run.bounds??=new Footprint();
-          for(const hit of footprint)run.bounds.add(hit);
-        }
-        if(!run.samples.length)run.samples.push({...sample,footprint:Array.isArray(footprint)?footprint.slice(0,1):footprint});
-      }
+      if(!run.samples.length)run.samples.push(samples[0]);
     }
   }
   if(!support.failures.length)return;
   const distance=({output:[lo,hi]}:Span)=>value(max(sub(lo,at),sub(at,hi)));
   const candidates=support.valid.slice();
-  if(!candidates.length&&!crossing&&!cropLock&&request&&evidence(request)){
+  if(!candidates.length&&!cropLock&&request&&evidence(request)){
     for(const a of visionSlices(s,request,windowAt(o,clipSpan).source))
       for(const source of a.valid){
         const p=o.pieces[0];
@@ -153,7 +133,6 @@ export function explainFailure(s:Session,error:unknown,signal?:AbortSignal) {
       support.nearby={at:t,source:sourceAt(o,t).source,pts:ref.pts,uv:sample.uv,output:xy};
     }
   }
-  if(refinement)support.refinement={targets:[d.requestId!],range:refinement,edges:"temporal"};
   if(cropLock&&zoom>0&&Number.isFinite(zoom)){
     support.minimumZoom=zoom;
     const set=[{path:clip+".lock.zoom",value:Math.ceil(zoom*10000)/10000}];

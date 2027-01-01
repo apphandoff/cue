@@ -23,20 +23,14 @@ export function identity(s:Session,n:Evidence) {
     const common={ref:reference.pts,source,seed:n.seed};
     let spec:Omit<VisionRequest,"samples">;
     if(n.type==="matte") {
-      const provider=n.provider??(n.seed?"edgesam-matanyone-e":"rvm");
-      if(provider==="rvm"&&(n.seed||n.positive||n.negative)||provider==="edgesam-matanyone-e"&&!n.seed)
-        fail("prompt_invalid","RVM is zero-click. The prompted provider needs a source UV seed.",{node:n.id});
-      spec={...common,kind:"isolate_subject",provider,positive:n.positive,negative:n.negative,flow:n.flow??"neuflow-v2"};
+      spec={...common,kind:"isolate_subject",provider:"rvm"};
     } else if(n.part==="point"||n.part==="plane") {
       if(n.mirrored!==undefined||n.part==="point"&&(!n.seed||n.corners)||n.part==="plane"&&(!n.corners||n.seed))
         fail("prompt_invalid","Choose a point seed or four cyclic plane corners.",{node:n.id});
       spec=n.part==="point"?{...common,kind:"track_point"}:{...common,kind:"track_surface",corners:n.corners,mode:"plane"};
     } else {
-      const part=n.part==="face"?"head":n.part==="person"?"chest":n.part;
-      if(n.corners||!(/^(head|chest|waist|nose|(?:right|left)_(?:index|wrist|hand\.(?:[0-9]|1[0-9]|20)|shoulder|eye|elbow|hip|ear))$/.test(part)||
-         /^face\.\d+$/.test(part)&&+part.slice(5)<478||/^pose\.\d+$/.test(part)&&+part.slice(5)<33))
-        fail("part_invalid","Use a face, hand landmark, person, point or plane.",{node:n.id,observed:part});
-      spec={...common,kind:"track_person",part,mirrored:n.mirrored};
+      if(n.corners)fail("prompt_invalid","Only plane tracks take corners.",{node:n.id});
+      spec={...common,kind:"track_person",part:n.part,mirrored:n.mirrored};
     }
     // A prompt has a particular source presentation. Without a pinned
     // reference the caller can start an independent observation at each cut.

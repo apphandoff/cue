@@ -1,7 +1,6 @@
-"""Independent, bidirectional feature, planar and deformation preparation."""
+"""Independent, bidirectional point and planar preparation."""
 import cv2 as cv
 import numpy as np
-from scipy.optimize import least_squares
 from common import VisionFailure
 from geometry import flow, norm, orientation, project, similarity, smooth
 
@@ -9,6 +8,7 @@ UNIT = np.float64([[0,0], [1,0], [1,1], [0,1]])
 
 
 def fit_plane(x, y, threshold):
+    from scipy.optimize import least_squares
     """Normalized DLT in RANSAC, then symmetric transfer in native units."""
     h, mask = cv.findHomography(x, y, cv.RANSAC, 2.*threshold, maxIters=1200,confidence=.998)
     if h is None or mask.sum()<12:
@@ -59,7 +59,7 @@ def fit_point(x,y,pixel):
     return h,residual
 
 
-def extract(gray, seed, quad, pixel, deform):
+def extract(gray, seed, quad, pixel):
     mask = np.zeros_like(gray)
     if seed is not None:
         cv.circle(mask,tuple(np.rint(seed-.5).astype(int)),round(32*pixel),255,-1)
@@ -70,8 +70,8 @@ def extract(gray, seed, quad, pixel, deform):
     if w<8 or h<8:
         return np.empty((0,2))
     crop = gray[y:y+h,x:x+w]
-    limit = 48 if seed is not None else (800 if deform else 320)
-    distance = max(2.,(3 if deform else 4)*pixel)
+    limit = 48 if seed is not None else 320
+    distance = max(2.,4*pixel)
     pts = cv.goodFeaturesToTrack(crop, maxCorners=limit,qualityLevel=.006,minDistance=distance,
                                  mask=mask[y:y+h,x:x+w], blockSize=5)
     if pts is None:
@@ -164,9 +164,6 @@ def prepare(job):
     req = job.request
     s = job.source
     is_point = req["kind"]=="track_point"
-    deform = req.get("mode","plane")=="deform"
-    if not is_point and req.get("mode","plane") not in ("plane","deform"):
-        raise VisionFailure("surface_mode","Expected plane or deform")
     size = np.array(s.grid())
     pixel = min(size)/1080.
     seed = np.array(req["seed"])*size if is_point else None
@@ -181,8 +178,8 @@ def prepare(job):
             raise VisionFailure("surface_invalid","Reference crosses a projective horizon")
     convert = lambda f: s.image(f,tuple(size),gray=True)
     _,reference = next(s.walk(job.ref,job.ref,convert))
-    features = extract(reference,seed,quad,pixel,deform)
-    minimum = 6 if is_point else (64 if deform else 15)
+    features = extract(reference,seed,quad,pixel)
+    minimum = 6 if is_point else 15
     if len(features)<minimum:
         raise VisionFailure("point_lost" if is_point else "surface_textureless",
             "Too few reliable reference corners",dict(corners=len(features),required=minimum),
@@ -191,7 +188,6 @@ def prepare(job):
     hold = np.arange(len(features))%5==4
     if is_point and (~hold).sum()<6:
         hold[:] = False
-    material = project(np.linalg.inv(origin),features) if origin is not None else None
     job.provenance.update(grid=size, normalizedErrors="px at short side 1080",
         precision="uint8 luma, float32 LK, float64 geometry",
         referenceFeatures=len(features), holdOut="every fifth reference feature" if hold.any() else "none",
@@ -202,11 +198,8 @@ def prepare(job):
     for end, step in [(job.last,1),(job.first,-1)]:
         if step<0 and job.ref==job.first:
             continue
-        if deform:
-            from deform import Grid
-            grid = Grid(origin)
         prediction = np.eye(3)
-        prev, prev_i = reference,job.ref
+        prev = reference
         positions = features.copy()
         alive = np.ones(len(features),bool)
         for i,gray in s.walk(job.ref,end,convert):
@@ -224,7 +217,7 @@ def prepare(job):
                     guess[~alive] += np.median(moved[ok]-positions[active],axis=0)
                 consecutive = np.zeros(len(features),bool)
                 consecutive[active] = True
-                if not is_point and not deform:
+                if not is_point:
                     direct, valid, prediction = register_plane(
                         reference, gray, features, guess, consecutive & ~hold, prediction, pixel)
                 else:
@@ -234,39 +227,29 @@ def prepare(job):
                 support.update(directMatches=int(valid.sum()),stepMatches=len(active))
                 positions = guess
                 positions[valid] = direct[valid]
-                # For a deforming surface the original template changes with the
-                # fabric. Retain cycle-checked incremental observations there.
-                alive = valid | consecutive if deform else valid
+                alive = valid
                 prev = gray
             x,y,held = features[alive],positions[alive],hold[alive]
             support.update(correspondences=len(x),heldOut=int(held.sum()))
             result = None
             if is_point:
                 result = observe_point(x,y,held,pixel,seed,size,support)
-            elif deform:
-                if len(x)>=minimum:
-                    mesh, meta = grid.solve(material[alive],y,held,s.seconds(i)-s.seconds(prev_i),pixel)
-                    support.update(meta)
-                    if mesh is not None:
-                        mesh["vertices"] = mesh["vertices"]/size
-                        result = dict(visible=True,mesh=mesh,support=support)
             else:
                 result = observe_plane(x,y,held,pixel,origin,size,support)
                 if result is not None:
                     prediction = np.diag([*size,1]) @ result["H"].reshape(3,3) @ np.linalg.inv(origin)
             if result is None:
-                reason = "point_lost" if is_point else ("mesh_unsupported" if deform else "surface_lost")
+                reason = "point_lost" if is_point else "surface_lost"
                 if i==job.ref:
                     raise VisionFailure(reason,"Insufficient independent reference support",support,
                                         "Select a textured region with support across both axes.")
                 result = dict(visible=False,reason=reason,support=support)
             job.result[i] = result
-            prev_i = i
             completed += 1
             job.progress("features",completed)
     if is_point:
         smooth(job.result, s, acceleration=1500., reference=job.ref)
-    method = "similarity" if is_point else ("arap" if deform else "plane")
+    method = "similarity" if is_point else "plane"
     error = "medianError" if is_point else "heldOutError"
     job.finish("opencv-lk-"+method,limitations=["2D source observation only"],
                confidence_source=f"inlierRatio / (1 + {error})")

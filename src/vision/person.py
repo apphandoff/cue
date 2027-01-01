@@ -6,7 +6,6 @@ person whose face would disappear after whole-frame detector resizing.
 """
 from contextlib import ExitStack
 from dataclasses import dataclass
-import re
 
 import cv2 as cv
 import mediapipe as mp
@@ -16,11 +15,6 @@ from common import VisionFailure
 from geometry import flow, norm, orientation, project, similarity, smooth
 
 
-NAMES = ("nose left_eye_inner left_eye left_eye_outer right_eye_inner right_eye right_eye_outer "
-         "left_ear right_ear mouth_left mouth_right left_shoulder right_shoulder left_elbow "
-         "right_elbow left_wrist right_wrist left_pinky right_pinky left_index right_index "
-         "left_thumb right_thumb left_hip right_hip left_knee right_knee left_ankle right_ankle "
-         "left_heel right_heel left_foot_index right_foot_index").split()
 # Forehead, eye corners, bridge and cheek points. Neither lips nor jaw are rigid.
 RIGID = [33,263,133,362,168,6,197,5,4,127,356,116,345,10,151]
 POSE_IDS = [0,2,5,7,8,11,12,23,24]
@@ -28,24 +22,6 @@ POSE_IDS = [0,2,5,7,8,11,12,23,24]
 
 def side_index(left, mirrored):
     return 1 if left == mirrored else 0
-
-
-def request_part(name):
-    if name=="head":
-        return "face",[33,263]
-    if name in ("waist","chest"):
-        return "pose",([24,23] if name=="waist" else [12,11])
-    hand = re.fullmatch(r"(left|right)_(index|wrist|hand\.(\d+))",name)
-    if hand:
-        index = {"index":8,"wrist":0}.get(hand[2],int(hand[3] or 0))
-        if index<=20:
-            return "hand",[index]
-    match = re.fullmatch(r"(face|pose)\.(\d+)",name)
-    if match and int(match[2]) < (478 if match[1]=="face" else 33):
-        return match[1],[int(match[2])]
-    if name in NAMES:
-        return "pose",[NAMES.index(name)]
-    raise VisionFailure("part_invalid","Unknown or out-of-range anatomical landmark",name)
 
 
 def box_iou(a,b):
@@ -292,14 +268,10 @@ def refine(g0,g1,previous,current,span,rigid,rigid_before):
 def prepare(job):
     req = job.request
     name = req.get("part","head")
-    kind,ids = request_part(name)
+    kind,ids = req["landmark"]["model"],req["landmark"]["ids"]
     mirrored = req.get("mirrored",False)
-    if kind=="pose" and mirrored:
-        ids = [NAMES.index(NAMES[i].replace("left_","right_")) if NAMES[i].startswith("left_")
-               else NAMES.index(NAMES[i].replace("right_","left_")) if NAMES[i].startswith("right_")
-               else i for i in ids]
     s = job.source
-    size = np.array(s.grid())
+    size = np.array(s.grid(longest=960))
     seed = np.array(req["seed"])*size if req.get("seed") is not None else None
     noise = {"face":.008,"pose":.022,"hand":.03}[kind]
     job.provenance.update(grid=size,poseMaxSide=960,cropMaxSide=640,mirrored=mirrored,
@@ -365,7 +337,7 @@ def prepare(job):
                 sigma = max(.65,noise*scale)
                 if last is not None:
                     old,gray0,rigid0,previous_scale = last
-                    corrected,local = refine(gray0,gray,old,center,scale,kind=="face",(rigid0,rigid))
+                    corrected,local = refine(gray0,gray,old,center,scale,kind in ("face","hand"),(rigid0,rigid))
                     support["local"] = local
                     jump = (scale/previous_scale<.45 or scale/previous_scale>2.2 or
                             ("innovation" in local and norm(center-old)>max(8.,body.span*.30)

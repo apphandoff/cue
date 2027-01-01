@@ -24,7 +24,7 @@ export interface Clip {op:"clip";id:string;polygon:Pair[];layer:Layer}
 export type Layer=Draw|Stack|Clip;
 export interface Subject {
   key:string;artifact:string;pts:number;
-  matte:VisionPlane;validity:VisionPlane;confidence:VisionPlane;
+  matte:VisionPlane;
 }
 export interface Scene { size:Pair;layers:Layer[] }
 export interface Exposure extends Scene {time:Rat;weight:number}
@@ -33,7 +33,7 @@ export interface FramePlan {
 }
 export interface Mesh {positions:Float32Array;normals:Float32Array}
 export interface PlaneInfo {
-  key:string;size:Pair;rotation:number;format:"yuv"|"rgba"|"residual";depth:number;
+  key:string;size:Pair;rotation:number;format:"yuv"|"rgba"|"alpha";depth:number;
   subsample?:Pair;color?:Color;compression?:"zlib";
 }
 export type GpuCommand=

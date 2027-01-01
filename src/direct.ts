@@ -69,6 +69,7 @@ export function links(n:Node) {
   const out=new Set<string>();
   if(n.type==="motion")out.add(n.target.split(".")[0]);
   if(n.type==="matte"||n.type==="track")out.add(n.clip);
+  if((n.type==="video"||n.type==="audio")&&n.duck)out.add(n.duck);
   if(visible(n)) {
     for(const value of [n.parent,n.camera,n.behind,n.follow?.track,n.mask?.source.split(".")[0],
       n.type==="video"?n.lock?.track:undefined,n.type==="video"?n.cutout:undefined])if(value)out.add(value);

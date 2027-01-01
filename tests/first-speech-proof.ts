@@ -7,7 +7,7 @@ import { fileHash } from "../src/sound/io.js";
 
 const root = resolve(process.argv[2] ?? ".");
 const path = join(root, "_test", "sample video to edit (3).mp4");
-const dir = join(root, "_test", "runs", "first-speech");
+const dir = join(root, "scratch", "first-speech");
 const cacheDir = join(dir, "cache");
 await mkdir(dir, { recursive: true });
 const digest = await fileHash(path);

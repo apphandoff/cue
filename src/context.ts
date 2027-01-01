@@ -15,23 +15,10 @@ import {getIndex,instant,sampleAt} from "./media/index.js";
 import {dataFor,observation,visionSlices} from "./observations.js";
 import {verifyAssets} from "./project.js";
 import {project,type M4} from "./renderer/mat.js";
-import {gapFootprint,projected,type GapHit} from "./renderer/support.js";
+import {projected} from "./renderer/support.js";
 
 export function windowAt(o:Occurrence,output:Range){
   return {source:sourceDomain(o,output),output};
-}
-/** Source rectangles use xywh. Output bounds include bilinear support
- * and use ltrb, matching the original crossing diagnostic. */
-export class Footprint {
-  sourceBox:GapHit["sourceBox"]=[Infinity,Infinity,0,0];
-  outputBox:GapHit["outputBox"]=[Infinity,Infinity,-Infinity,-Infinity];
-  add({sourceBox:[x,y,w,h],outputBox:box}:Pick<GapHit,"sourceBox"|"outputBox">) {
-    const [l,t,u,v]=this.sourceBox;
-    const left=Math.min(l,x),top=Math.min(t,y);
-    this.sourceBox=[left,top,Math.max(x+w,l===Infinity?0:l+u)-left,Math.max(y+h,t===Infinity?0:t+v)-top];
-    this.outputBox=[Math.min(this.outputBox[0],box[0]),Math.min(this.outputBox[1],box[1]),
-      Math.max(this.outputBox[2],box[2]),Math.max(this.outputBox[3],box[3])];
-  }
 }
 function toOutput(o:Occurrence,time:Rat) {
   const p=o.pieces[0];
@@ -54,7 +41,7 @@ function support(o:Occurrence,domain:Range,valid:Range[],gaps:{range:Range;code:
   }));
   return {valid:observed,gaps:missing,repair,state:!observed.length?"unknown":missing.length?"partial":"observed"};
 }
-function speech(s:Session,o:Occurrence,domain:Range) {
+export function speech(s:Session,o:Occurrence,domain:Range) {
   const id="speech:"+o.id;
   if(!o.asset.audio||!s.p.bindings[id]?.length){
     const code=o.asset.audio?"evidence_pending":"stream_missing";
@@ -146,8 +133,7 @@ function observationWindow(s:Session,o:Occurrence,n:Evidence,source:Range,media:
   const slices=visionSlices(s,n,source);
   const gaps=slices.length?slices.flatMap(a=>a.gaps):[{code:"evidence_pending",range:source}];
   const coverage=support(o,source,slices.flatMap(a=>a.valid),gaps);
-  const samples=[],interpolationGaps=[],unsupportedSpans:Range[]=[];
-  let extentOfGaps:Footprint|undefined;
+  const samples=[],interpolationGaps=[];
   const canInterpolate=n.type==="track"&&n.part!=="plane";
   for(const [index,point] of media.points.entries()){
     checkAbort(signal);
@@ -171,18 +157,8 @@ function observationWindow(s:Session,o:Occurrence,n:Evidence,source:Range,media:
       if(detail)samples.push({...point,code:err.code});
       continue;
     }
-    const {sample,artifact}=obs,{uv,H,confidence,separation,planes}=sample;
+    const {sample,artifact}=obs,{uv,H,confidence}=sample;
     const m=projection(s,o.id,at);
-    const uncertain=separation?.ownership?.runs??[];
-    if(separation?.unsupported||uncertain.length){
-      const last=unsupportedSpans.at(-1),end=media.points[index+1]?.source??source[1];
-      if(last&&!cmp(last[1],point.source))last[1]=end;
-      else unsupportedSpans.push([point.source,end]);
-      if(m)for(const sourceBox of [...(separation?.gaps??[]),...uncertain]){
-        extentOfGaps??=new Footprint();
-        extentOfGaps.add({sourceBox,outputBox:gapFootprint(m,artifact.size,sourceBox)});
-      }
-    }
     if(!media.views.some(v=>v.pts===pts))continue;
     const base={at,pts,confidence:detail?confidence:confidence&&+confidence.toFixed(3)};
     if(n.type==="track"){
@@ -192,16 +168,9 @@ function observationWindow(s:Session,o:Occurrence,n:Evidence,source:Range,media:
         sourcePoint:detail?sourcePoint:undefined,output:detail?xy:xy?.map(x=>+x.toFixed(2))});
       continue;
     }
-    const unsupported:{sourceBox:GapHit["sourceBox"];outputBox:GapHit["outputBox"]|null;reason?:GapHit["reason"]}[]|null=detail&&separation&&(!separation.unsupported||separation.gaps?.length)?
-      (separation.gaps??[]).map(sourceBox=>({sourceBox,outputBox:m&&gapFootprint(m,artifact.size,sourceBox)})):null;
-    // The half-opacity core is a visual cue, not a guarantee of ownership.
-    const box=separation?.ownership?.core,[w,h]=artifact.size;
+    const box=sample.core,[w,h]=artifact.size;
     const core=box&&{sourceBox:box,outputBox:m&&projected(m,box[0]/w,box[1]/h,(box[0]+box[2])/w,(box[1]+box[3])/h)};
-    if(unsupported)for(const sourceBox of uncertain)
-      unsupported.push({sourceBox,outputBox:m&&gapFootprint(m,artifact.size,sourceBox),reason:"ownership_unresolved"});
-    samples.push({...base,core,unsupportedPixels:separation?.unsupported??null,
-      ...(uncertain.length&&{ownershipUnresolved:true}),
-      ...(separation&&!separation.ownership&&{ownershipMissing:true}),...(detail&&{unsupported})});
+    samples.push({...base,core});
   }
   const artifacts=slices.map(a=>{
     const data=dataFor(s,a);
@@ -209,7 +178,7 @@ function observationWindow(s:Session,o:Occurrence,n:Evidence,source:Range,media:
       ...mapped(o,intersect(a.domain,s.p.artifacts[a.digest].domain)!)};
   });
   return {id:n.id,...coverage,...(n.type==="track"?{part:n.part,interpolationGaps}:
-    {unsupported:unsupportedSpans.map(r=>mapped(o,r)),unsupportedBounds:extentOfGaps}),artifacts,samples};
+    {}),artifacts,samples};
 }
 export async function context(s:Session,id:string,range:[string|Rat,string|Rat]|undefined,at:Instant|undefined,signal?:AbortSignal) {
   const n=getNode(s.p,id),{size,fps}=s.p.format;
@@ -239,13 +208,11 @@ export async function context(s:Session,id:string,range:[string|Rat,string|Rat]|
   }
   const gaps=[spoken,...Object.values(tracks),...Object.values(subjects)].flatMap(x=>
     x.gaps.map(g=>({id:x.id,...g})));
-  const interpolation=Object.values(tracks).flatMap(x=>"interpolationGaps" in x?x.interpolationGaps.map(g=>({id:x.id,...g,use:"interpolation"})):[]);
+  const interpolation=Object.values(tracks).flatMap(x=>x.interpolationGaps?x.interpolationGaps.map(g=>({id:x.id,...g,use:"interpolation"})):[]);
   const unrequested=Object.entries({tracks,subjects}).filter(([,items])=>!Object.keys(items).length).map(([kind])=>kind);
-  const firstGap=Object.values(subjects).find(x=>"unsupported" in x&&x.unsupported.length);
-  const detailAt=!detail&&firstGap&&"unsupported" in firstGap?firstGap.unsupported[0].output[0]:undefined;
   return {id,asset:a.id,digest:a.digest,size,fps,sourceSize:v.displaySize,timeBase:v.timeBase,origin:a.origin,unrequested,
     source,output,rate:o.pieces[0].rate,cuts,shots:media.shots,sheet:media.sheet,views:media.views,uvToOutput:media.uvToOutput,
-    speech:spoken,tracks,subjects,next,detail:detailAt&&{op:"measure",what:"context",id,rev:s.p.rev,at:detailAt},
+    speech:spoken,tracks,subjects,next,
     state:gaps.length||interpolation.length?"partial":"ready",
     gaps:[...new Set([...gaps,...interpolation].map(g=>g.id+" "+g.code))]};
 }
@@ -263,10 +230,6 @@ function compactEvidence(value:any) {
     at:sample.at,pts:sample.pts,confidence:sample.confidence,
     ...(sample.uv?{uv:sample.uv}:{}),...(sample.output?{output:sample.output}:{}),
     ...(sample.core?{core:sample.core}:{}),
-    ...(sample.unsupportedPixels!=null?{unsupportedPixels:sample.unsupportedPixels}:{}),
-    ...(sample.ownershipUnresolved?{ownershipUnresolved:true}:{}),
-    ...(sample.ownershipMissing?{ownershipMissing:true}:{}),
-    ...(sample.unsupported?.length?{unsupported:sample.unsupported}: {})
   }));
   const coreBounds=unionBox(samples.map((sample:any)=>sample.core?.sourceBox));
   const coreOutputBounds=unionBox(samples.map((sample:any)=>sample.core?.outputBox));
@@ -274,10 +237,9 @@ function compactEvidence(value:any) {
     id:value.id,state:value.state,...(value.part?{part:value.part}:{}),
     valid:value.valid,gaps:value.gaps,repair:value.repair,
     artifacts:(value.artifacts??[]).map((a:any)=>({digest:a.digest,provider:a.provider,ref:a.ref,source:a.source,output:a.output})),
-    ...(coreBounds||coreOutputBounds||value.unsupportedBounds?{support:{
+    ...(coreBounds||coreOutputBounds?{support:{
       ...(coreBounds?{coreSourceBox:coreBounds}:{}),
       ...(coreOutputBounds?{coreOutputBox:coreOutputBounds}:{}),
-      ...(value.unsupportedBounds?{gapFootprint:value.unsupportedBounds}: {})
     }}:{}),
     samples
   };
@@ -297,6 +259,6 @@ export async function legibility(s:Session,id:string,range:[string|Rat,string|Ra
       pauses:page.speech.pauses.map((p:any)=>({source:p.source,output:p.output,anchor:p.anchor,peak:p.peak}))},
     tracks:Object.fromEntries(Object.entries(page.tracks).map(([key,value])=>[key,compactEvidence(value)])),
     subjects:Object.fromEntries(Object.entries(page.subjects).map(([key,value])=>[key,compactEvidence(value)])),
-    next:page.next,detail:page.detail,state:page.state,gaps:page.gaps
+    next:page.next,state:page.state,gaps:page.gaps
   };
 }

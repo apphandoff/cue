@@ -8,7 +8,7 @@ import { prepareAudio, mixAudio, type AudioSpan, type PrepareAudioRequest } from
 // Acoustic regression run, no API keys or network access. Every verification
 // value below is an FFmpeg or ffprobe text metric, including range equality.
 const root = resolve(process.argv[2] ?? "_test");
-const dir = join(root, "runs", "C-audio");
+const dir = resolve("scratch", "C-audio");
 const cacheDir = join(dir, "cache");
 await mkdir(dir, { recursive: true });
 const fixture = (suffix: string) => join(root, "sample video to edit " + suffix);
