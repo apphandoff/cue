@@ -10,7 +10,7 @@ export const scalar = z.number().finite();
 const positive = scalar.positive(), radius = scalar.nonnegative();
 const pair = z.tuple([scalar, scalar]), size = z.tuple([positive, positive]);
 const unit = scalar.min(0).max(1), uv = z.tuple([unit, unit]);
-const color = z.string().refine(s => {
+export const color = z.string().refine(s => {
   try { return parseColor(s).every(x => Number.isFinite(x) && x >= 0 && x <= 1) }
   catch { return false }
 }, "Use an sRGB color such as #F4BD44.");
@@ -34,7 +34,8 @@ const light = {
   opacity: unit.optional(), blur: radius.optional(),
   glow: z.strictObject({ strength: radius, spread: positive }).optional()
 };
-const paint = { fill: color.optional(), stroke: color.optional(), weight: radius.optional() };
+const pigment=z.union([color,z.strictObject({gradient:z.tuple([color,color])}),z.strictObject({picture:id})]);
+const paint = { fill: pigment.optional(), stroke: pigment.optional(), weight: radius.optional() };
 export const selection = z.strictObject({...pose, ...paint, ...light});
 export type Style = z.infer<typeof selection>;
 const picture = {
@@ -45,7 +46,10 @@ const picture = {
     .refine(x => Object.keys(x).length > 0).optional(),
   grain: radius.optional(),
   mask: z.strictObject({source: z.string(), invert: z.boolean().optional()}).optional(),
-  follow: z.strictObject({track: id, offset: pair.optional()}).optional(),
+  follow: z.strictObject({track:id, offset:z.union([pair,z.tuple([scalar,scalar,scalar])]).optional(),
+    axes:z.enum(["translate","similarity"]).optional(),ref:instant.optional(),scene:id.optional(),view:id.optional()}).optional(),
+  pin:z.strictObject({track:id,view:id.optional()}).optional(),
+  view:id.optional(),
   behind: id.optional(),
   at_depth: z.strictObject({track:id,scene:id}).optional(),
   depth_occlusion: z.strictObject({subject:id,scene:id,band:radius}).optional()
@@ -59,13 +63,16 @@ const sound = {
 const rectangle = { width: positive.optional(), size: size.optional(), radius: radius.optional() };
 const media = { ...rectangle, fit: z.enum(["cover", "contain"]).optional() };
 const video = z.strictObject({ id, type: z.literal("video"), ...picture, ...sound, ...media,
-  audio: z.boolean().optional(), cutout: id.optional(), lock: z.strictObject({track:id, anchor:pair, zoom:positive.optional()}).optional() });
+  show:z.boolean().optional(),audio: z.boolean().optional(), cutout: id.optional(), lock: z.strictObject({track:id, anchor:pair, strength:unit.optional(), zoom:positive.optional()}).optional() });
+const view=z.strictObject({id,type:z.literal("compose.video"),...picture,clip:id,...media});
 const image = z.strictObject({id, type:z.literal("image"), ...picture, asset:id, ...media});
 const text = z.strictObject({id, type:z.literal("text"), ...picture, ...paint, text:z.string().min(1),
   font:id.optional(), width:positive.optional(), size:positive.optional(), tracking:scalar.optional(), leading:positive.optional(),
-  align:z.enum(["left","center","right"]).optional()});
+  align:z.enum(["left","center","right"]).optional(),
+  spans:z.array(z.strictObject({range:z.tuple([z.int().nonnegative(),z.int().positive()]),
+    font:id.optional(),fill:color.optional()})).optional()});
 const shape = z.strictObject({id, type:z.literal("shape"), ...picture, ...paint, ...rectangle,
-  geometry:z.string().min(1)});
+  geometry:z.string().min(1),trim:z.tuple([unit,unit]).refine(([a,b])=>a<=b,"Use increasing arc fractions.").optional()});
 const group = z.strictObject({id, type:z.literal("group"), ...picture,
   mode:z.enum(["canvas","plate","unbound"]).optional(), size:size.optional(), width:positive.optional()});
 const camera = z.strictObject({id, type:z.literal("camera"), focal:positive.optional(), position:z.tuple([scalar,scalar,scalar]).optional(),
@@ -79,7 +86,10 @@ const reconstruct = z.strictObject({id,type:z.literal("reconstruct"),clip:id,ref
   region:z.tuple([unit,unit,positive,positive]).refine(([x,y,w,h])=>x+w<=1&&y+h<=1,"Keep the reference region within source UV.").optional()});
 const matte = z.strictObject({id, type:z.literal("matte"), clip:id, ref:literalTime.optional(), seed:uv.optional(),
   provider:z.literal("rvm").optional()});
-const ease = z.union([z.enum(["linear","smooth","out","step"]),
+const slope=z.union([scalar,z.array(scalar).min(2).max(4)]);
+export const mode=z.enum(["replace","add","multiply"]);
+const ease = z.union([z.enum(["linear","smooth","out","step","hermite"]),
+  z.strictObject({hermite:z.tuple([slope,slope])}),
   z.strictObject({bezier:z.tuple([unit,scalar,unit,scalar])}),
   z.strictObject({spring:z.tuple([positive,radius,scalar])})]);
 const event = z.strictObject({id,type:z.literal("event"),at:instant,peak:literalTime.optional(),release:literalTime.optional()});
@@ -91,7 +101,7 @@ const rules = {
   line:["start","step"], grid:["start","columns","cell"], path:["path"],
   ellipse:["center","rx","ry","phase","sweep","tilt"], orbit:["center","rx","ry","rz","phase","sweep"]
 };
-const distribute = z.strictObject({id,type:z.literal("distribute_collection"),items:id,
+const distribute = z.strictObject({id,type:z.literal("distribute_collection"),items:z.string().regex(/^[A-Za-z_][\w-]*(?:\.(?:words|chars))?$/),
   rule:z.enum(["line","grid","path","ellipse","orbit"]),facing:z.enum(["fixed","camera","tangent"]).optional(),
   start:vector.optional(), step:vector.optional(), columns:z.number().int().positive().optional(), cell:pair.optional(),
   path:z.string().min(1).optional(), center:vector.optional(), phase:scalar.optional(), sweep:scalar.optional(),
@@ -103,17 +113,23 @@ const distribute = z.strictObject({id,type:z.literal("distribute_collection"),it
   for(const key of allowed)if(!["start","center","phase","sweep","tilt"].includes(key)&&!Object.hasOwn(n,key))
     ctx.addIssue({code:"custom",path:[key],message:"Missing "+key+" for "+n.rule+"."});
 });
+const transition=z.strictObject({id,type:z.literal("transition"),a:id,b:id,at:instant,until:instant,
+  keep:z.string().optional(),expand:scalar.optional(),tint:color.optional(),mix:unit.optional()});
+const field=z.strictObject({id,type:z.literal("field"),items:id,expression:z.string().min(1).max(8192)});
+const relation=z.strictObject({id,type:z.literal("property_relationship"),target:z.string().min(3),
+  mode:mode.optional(),expression:z.string().min(1).max(8192)});
 const key = z.strictObject({id:id.optional(), at:instant, value:z.union([scalar,z.array(scalar).min(2).max(3),color])});
-export const channel = z.strictObject({id, type:z.literal("motion"), target:z.string().min(3), keys:z.array(key).min(2),
+export const channel = z.strictObject({id, type:z.literal("motion"), target:z.string().min(3), mode:mode.optional(), keys:z.array(key).min(2),
   event:id.optional(), at:instant.optional(), offset:literalTime.optional(), stagger:literalTime.optional(), ease:ease.optional()})
   .refine(n=>!n.event||n.at===undefined,"Choose either an event or an explicit channel origin.");
-export const nodeSchema = z.discriminatedUnion("type",[video,audio,image,text,shape,group,camera,track,matte,reconstruct,event,collection,distribute,channel]);
+const use=z.strictObject({id,type:z.literal("use"),tool:z.string().regex(/^[A-Za-z_][\w-]*@[1-9]\d*$/),args:z.record(id,z.json())});
+export const nodeSchema = z.discriminatedUnion("type",[video,audio,image,view,text,shape,group,camera,track,matte,reconstruct,event,collection,distribute,channel,transition,field,relation,use]);
 export type Node = z.infer<typeof nodeSchema>;
 export type NodeOf<T extends Node["type"]> = Extract<Node,{type:T}>;
-export type Visual = NodeOf<"video"|"image"|"text"|"shape"|"group">;
+export type Visual = NodeOf<"video"|"compose.video"|"image"|"text"|"shape"|"group">;
 export type Evidence = NodeOf<"track"|"matte"|"reconstruct">;
 export type Channel = NodeOf<"motion">;
-export const visible = (n:Node):n is Visual => ["video","image","text","shape","group"].includes(n.type);
+export const visible = (n:Node):n is Visual => ["video","compose.video","image","text","shape","group"].includes(n.type);
 export const evidence = (n:Node):n is Evidence => n.type==="track" || n.type==="matte" || n.type==="reconstruct";
 export const mediaNode = (n:Node):n is NodeOf<"audio"|"video"> => n.type==="video" || n.type==="audio";
 

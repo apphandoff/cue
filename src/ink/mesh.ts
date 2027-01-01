@@ -27,10 +27,10 @@ export interface MeshOptions {
 
 const cache = new WeakMap<Outline, Map<string, Mesh>>();
 
-function tessellate(rings: Point[][], boundaryOnly: boolean, vertex: (p: Point, edge: boolean) => void, begin?: () => void) {
+function tessellate(rings: Point[][], boundaryOnly: boolean, vertex: (p: Point, edge: boolean) => void, begin?: () => void, positiveOnly=false) {
   const tess = new GluTesselator();
   tess.gluTessNormal(0, 0, 1);
-  tess.gluTessProperty(GL.GLU_TESS_WINDING_RULE, windingRule.GLU_TESS_WINDING_NONZERO);
+  tess.gluTessProperty(GL.GLU_TESS_WINDING_RULE, positiveOnly?windingRule.GLU_TESS_WINDING_POSITIVE:windingRule.GLU_TESS_WINDING_NONZERO);
   tess.gluTessProperty(GL.GLU_TESS_BOUNDARY_ONLY, boundaryOnly);
   let boundary = false;
   tess.gluTessCallback(GL.GLU_TESS_BEGIN, type => {
@@ -209,4 +209,18 @@ export function mesh(outline: Outline, options: MeshOptions = {}): Mesh {
   if (meshes.size >= 12) meshes.delete(meshes.keys().next().value!);
   meshes.set(key, result);
   return result;
+}
+
+/** Expand the union of projected coverage, including counters and overlapping
+ * glyphs. Subtract the round boundary band on erosion using positive winding. */
+export function expandedCoverage(projected:Point[][], amount:number, scale:number):Mesh {
+  const silhouette=(rings:Point[][],positive=false)=>{
+    const edges:Point[][]=[];
+    tessellate(rings,true,p=>edges[edges.length-1].push(p),()=>edges.push([]),positive);
+    return edges;
+  };
+  const edges=silhouette(projected);
+  const band=strokeRings(edges.map(points=>({points,closed:true})),Math.abs(amount),scale,{});
+  if(amount<0)for(const ring of band)ring.reverse();
+  return triangles(silhouette([...edges,...band],true),0);
 }

@@ -1,3 +1,4 @@
+import type {Origin,Tool} from "./tools.js";
 import fs from "node:fs";
 import path from "node:path";
 import {randomUUID} from "node:crypto";
@@ -30,6 +31,7 @@ export interface Project {
   assets:Record<string,MediaAsset>;fonts:Record<string,FontRef>;
   nodes:Record<string,Node>;order:string[];parts:Record<string,Part>;nextPart:number;
   bindings:Record<string,string[]>;artifacts:Record<string,Artifact>;
+  tools?:Record<string,Tool>;origins?:Record<string,Origin>;overrides?:Record<string,unknown>;
 }
 export interface Receipt {
   base:number|null;op:string;changed:string[];patch?:unknown;time?:string;

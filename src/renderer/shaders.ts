@@ -105,10 +105,9 @@ vec4 occlude(vec4 art,float inverseDepth){
   float d=1./inverseDepth-personZ(inside);
   float w=band>0.?smoothstep(-band,band,d):step(0.,d);
   if(w==0.)return art;
-  if(a*w==1.)return vec4(0.);
-  // For ordered fragments, if this one is hidden so are all farther ones.
-  // Integrate the shared threshold in one back-to-front pass. Keep the full
-  // transmittance for earlier fragments, replacing only hidden color by F.
+  if(a*w==1.)return vec4(texture(sourceRGB,pos).rgb*art.a,art.a);
+  // Preserve the layer's transmittance and replace only the fraction
+  // hidden by the subject. Each sorted draw supplies its own crossing band.
   vec3 fg=foreground(sourceRGB,subjectAlpha,pos,inside,a);
   return vec4(mix(art.rgb,art.a*fg,a*w),art.a);
 }
@@ -144,8 +143,7 @@ vec4 composeSubject(vec2 pos){
   return vec4((1.-art.a)*original.rgb+art.a*alpha*fg+(1.-alpha)*art.rgb,1.);
 }
 void main(){
-  vec4 ink=mix(top,bottom,clamp(local.y,0.,1.));
-  ink.rgb*=ink.a;
+  vec4 ink=mix(vec4(top.rgb*top.a,top.a),vec4(bottom.rgb*bottom.a,bottom.a),clamp(local.y,0.,1.));
   vec2 p=screen?gl_FragCoord.xy/extent:local;
   if(textured){
     vec2 pos=crop.xy+crop.zw*p;
@@ -161,7 +159,7 @@ void main(){
 }`;
 export const post=header+`
 in vec2 uv;
-uniform sampler2D a,b;
+uniform sampler2D a,b,coverage;
 uniform vec4 args,tint;
 uniform int op;
 uniform uint seed;
@@ -198,6 +196,12 @@ void main(){
   if(op==5){
     float alpha=texture(b,uv).a;
     result=c*(args.x==0.?alpha:1.-alpha);return;
+  }
+  if(op==6){
+    vec4 next=texture(b,uv);
+    if(args.z==0.)result=mix(c,next,args.x);
+    else result=mix(next,mix(c,vec4(tint.rgb*tint.a,tint.a),args.y),texture(coverage,uv).a);
+    return;
   }
   if(op==7){
     vec4 sum=c;float w=1.;

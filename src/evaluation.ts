@@ -1,3 +1,4 @@
+import {Relationships} from "./relationships.js";
 import {add,ZERO,cmp,contains,decimal,intersect,literal,mul,sub,tick,value,type Range,type Rat} from "./clock.js";
 import {getNode,layout,address,type Address} from "./direct.js";
 import {resolve} from "./anchors.js";
@@ -19,6 +20,7 @@ const angles=["yaw","tilt","rotation"];
 export const animatable=(n:Node,part=false)=>{
   if(n.type==="distribute_collection")return n.rule==="orbit"?["phase","sweep","rx","ry","rz"]:
     n.rule==="ellipse"?["phase","sweep","rx","ry","tilt"]:[];
+  if(n.type==="transition")return n.keep?["expand","mix","tint"]:[];
   if(n.type==="camera")return ["position","focal",...angles,"shutter"];
   const sound=["gain","pan"];
   if(n.type==="audio")return sound;
@@ -26,25 +28,32 @@ export const animatable=(n:Node,part=false)=>{
   const keys=["position","scale","opacity","blur",...angles,...effects.filter(key=>key.startsWith("glow.")||!part)];
   if(!part)keys.push("z","grain","follow.offset");
   if(n.type==="text"||n.type==="shape")keys.push("fill","stroke","weight");
-  if(!part&&n.type==="video")keys.push("lock.zoom","lock.anchor",...sound);
+  if(n.type==="shape")keys.push("trim");
+  if(!part&&n.type==="video")keys.push("lock.strength","lock.zoom","lock.anchor",...sound);
   return keys;
 }
-const paint=(key:string)=>["fill","stroke","shadow.color"].includes(key);
+const paint=(key:string)=>["fill","stroke","shadow.color","tint"].includes(key);
 export function easeOf(input:Channel["ease"]):Ease{
   if(!input)return "smooth";
+  if(input==="hermite")return {call:"hermite",args:[0,0]};
   if(typeof input==="string")return input;
+  if("hermite" in input)return {call:"hermite",args:input.hermite};
   return "spring" in input?{call:"spring",args:input.spring}:{call:"bezier",args:input.bezier};
 }
-function checkKey(n:Node,key:string,x:Channel["keys"][number]["value"]) {
+function checkKey(n:Node,key:string,x:Channel["keys"][number]["value"],delta=false) {
   const bad=()=>fail("key_invalid","The key does not match the target property's shape or range.",{node:n.id,address:key,observed:x});
   if(paint(key)){if(typeof x!=="string")bad();return}
-  const dim=key==="position"&&n.type==="camera"?3:["position","follow.offset","lock.anchor","shadow.offset"].includes(key)?2:1;
+  const dim=key==="position"&&n.type==="camera"?3:["position","follow.offset","lock.anchor","shadow.offset","trim"].includes(key)?2:1;
+  if(key==="follow.offset"&&Array.isArray(x)&&x.length===3&&x.every(Number.isFinite))return;
   if(dim>1?(!Array.isArray(x)||x.length!==dim):(typeof x!=="number"&&!(key==="scale"&&Array.isArray(x)&&x.length===2)))bad();
+  if(!(Array.isArray(x)?x:[x]).every(Number.isFinite))bad();
+  if(delta)return;
+  if(Array.isArray(x)&&key==="trim"&&(x[0]<0||x[0]>x[1]||x[1]>1))bad();
   if(Array.isArray(x)&&key==="scale"&&x.some(v=>v<=0))bad();
   if(typeof x==="number") {
     if(["scale","focal","glow.spread","lock.zoom"].includes(key)&&x<=0||
        ["rx","ry","rz","blur","shadow.blur","weight","grade.contrast","grade.saturation","grain","glow.strength"].includes(key)&&x<0||
-       key==="opacity"&&(x<0||x>1)||key==="shutter"&&(x<0||x>360)||key==="pan"&&Math.abs(x)>1)bad();
+       ["mix","lock.strength","opacity"].includes(key)&&(x<0||x>1)||key==="shutter"&&(x<0||x>360)||key==="pan"&&Math.abs(x)>1)bad();
   }
 }
 function interpolate({keys,ease}:Driver,at:Rat):Numeric {
@@ -54,12 +63,21 @@ function interpolate({keys,ease}:Driver,at:Rat):Numeric {
   const a=keys[right-1],b=keys[right];
   return curve(a.value,b.value,value(sub(at,a.at)),value(sub(b.at,a.at)),ease);
 }
+const replace=(n:Channel)=>(n.mode??"replace")==="replace";
+function blend(base:Numeric,x:Numeric,mode:Channel["mode"]):Numeric {
+  if(!mode||mode==="replace")return x;
+  const apply=(a:number,b:number)=>mode==="add"?a+b:a*b;
+  if(typeof base==="number")return typeof x==="number"?apply(base,x):x.map(v=>apply(base,v));
+  if(typeof x!=="number"&&base.length!==x.length)fail("value_shape","Driver and base dimensions disagree.");
+  return base.map((a,i)=>apply(a,typeof x==="number"?x:x[i]));
+}
 type BoundChannel=Channel & {rank?:number};
 export class Session {
   readonly list:Node[];
   readonly children=new Map<string,Visual[]>();
   readonly parts=new Map<string,Part[]>();
   readonly writers=new Map<string,BoundChannel[]>();
+  readonly relationships:Relationships;
   readonly distributions:ReturnType<typeof indexDistributions>;
   readonly cache=new Map<string,unknown>();
   private resolving=new Set<string>();
@@ -77,17 +95,19 @@ export class Session {
         if(a.field.includes(".")&&!Object.hasOwn(source,a.field.split(".")[0]))
           fail("driver_target","Author the effect or attachment before driving it.",{node:n.id,address:n.target});
         const key=a.part?"@"+a.part.id:a.owner;
-        if((this.writers.get(key)??[]).some(w=>w.target===n.target))fail("multiple_writers","Use one channel per property.",{address:n.target});
+        if(replace(n)&&this.writers.get(key)?.some(w=>replace(w)&&w.target===n.target))fail("multiple_writers","Use at most one replacement per property.",{address:n.target});
         push(this.writers,key,n);
         const shape=(v:unknown)=>Array.isArray(v)?v.length:1;
         for(const k of n.keys) {
-          checkKey(target,a.field,k.value);
+          checkKey(target,a.field,k.value,!replace(n));
           if(shape(k.value)!==shape(n.keys[0].value))fail("value_shape","Channel key dimensions must agree.",{node:n.id});
         }
         validateEase(easeOf(n.ease),paint(a.field)?4:shape(n.keys[0].value));
       }
     }
+    for(const stack of this.writers.values())stack.sort((a,b)=>Number(replace(b))-Number(replace(a)));
     for(const part of Object.values(p.parts))push(this.parts,part.owner,part);
+    this.relationships=new Relationships(this);
   }
   cached<T>(key:string,fn:()=>T):T {
     if(this.cache.has(key))return this.cache.get(key) as T;
@@ -122,7 +142,9 @@ export class Session {
       if(n.type==="event"){const {start,release}=this.event(id);return [start,release]}
       if(!visible(n))fail("window_required","Only visible objects and audio have start and end times.",{node:id});
       const base=n.parent?this.window(n.parent):this.p.format.range;
-      const start=n.at!==undefined?this.time(n.at):base[0], end=n.until!==undefined?this.time(n.until):base[1];
+      const view=n.type==="compose.video"?intersect(base,this.window(n.clip)):base;
+      if(!view)fail("outside_project","The live view does not intersect the source.",{node:id});
+      const start=n.at!==undefined?this.time(n.at):view[0], end=n.until!==undefined?this.time(n.until):view[1];
       if(cmp(start,end)>=0)fail("time_window","An object must end after its start.",{node:id,project:[start,end]});
       return [start,end];
     });
@@ -177,41 +199,67 @@ export class Session {
       return {id:n.id,keys,target,ease:easeOf(n.ease),color:paint(target.field)};
     });
   }
-  values<T extends Node|Style>(input:T,t:Rat,key:string):T {
-    const writers=this.writers.get(key);
-    if(!writers)return input;
-    const out={...input} as Record<string,unknown>;
-    for(const w of writers) {
-      const d=this.driver(w),[field,subfield]=d.target.field.split(".");
-      let v:unknown=interpolate(d,t);
-      if(d.color)v={linear:v};
-      if(field==="opacity")v=Math.min(1,Math.max(0,v as number));
-      if(!d.color)checkKey(getNode(this.p,d.target.owner),d.target.field,v as number);
-      if(subfield)out[field]={...out[field] as object,[subfield]:v};
-      else out[field]=v;
+  base(n:Node,field:string,part?:Part):Numeric {
+    const [key,sub]=field.split("."),source=(part?.style??n) as Record<string,unknown>;
+    const item=source[key],v=sub?(item as Record<string,unknown>)?.[sub]:item;
+    if(typeof v==="number"||Array.isArray(v))return v;
+    if(typeof v==="string"&&paint(field))return linear(v);
+    if(paint(field)){
+      if(v)fail("value_shape","Layer colors over a solid base.",{node:n.id,address:field});
+      return linear(field==="fill"||field==="tint"?"#ffffff":"#000000");
     }
-    return out as T;
+    if(field==="position"){
+      if(n.type==="camera")return [0,0,0];
+      if(visible(n)&&!part&&!n.follow&&!n.pin&&!n.at_depth&&!this.distributions.has(n.id)){
+        let size:Pair|undefined;
+        for(let item:Node=n;visible(item);){
+          if(item.camera||item.at_depth||item.depth_occlusion)return [0,0];
+          if(!item.parent)break;
+          item=getNode(this.p,item.parent);
+          if(item.type==="group"){size??=item.size;if(item.mode==="plate")break}
+        }
+        const [w,h]=size??this.p.format.size;
+        return [w/2,h/2];
+      }
+      return [0,0];
+    }
+    if(field==="follow.offset")return visible(n)&&n.follow?.scene?[0,0,0]:[0,0];
+    if(field==="trim")return [0,1];
+    if(field==="sweep")return 360;
+    if(field==="focal")return this.p.format.size[0];
+    if(["opacity","scale","lock.zoom","lock.strength","grade.contrast","grade.saturation"].includes(field))return 1;
+    return 0;
   }
   private control(id:string,k:"gain"|"pan",initial:number) {
-    const w=this.writers.get(id)?.find(w=>w.target===id+"."+k);
-    if(!w)return initial;
-    return this.cached("control/"+w.id,()=>{
-      const d=this.driver(w);
-      const keys=d.keys.map(x=>({at:value(mul(x.at,[HZ,1])),value:x.value as number}));
-      const last=keys[keys.length-1];
-      const segments=keys.slice(1).map((b,i)=>{
-        const a=keys[i];
-        return scalarSegment(a.value,b.value,(b.at-a.at)/HZ,d.ease);
+    const writers=this.writers.get(id)?.filter(w=>w.target===id+"."+k);
+    if(!writers?.length)return initial;
+    return this.cached("control/"+id+"/"+k,()=>{
+      const controls=writers.map(w=>{
+        const d=this.driver(w);
+        const keys=d.keys.map(x=>({at:value(mul(x.at,[HZ,1])),value:x.value as number}));
+        const last=keys[keys.length-1];
+        const segments=keys.slice(1).map((b,i)=>{
+          const a=keys[i];
+          return scalarSegment(a.value,b.value,(b.at-a.at)/HZ,d.ease);
+        });
+        let i=0;
+        return (sample:number)=>{
+          // Reuse the current segment during playback. Range renders and join
+          // checks can seek in either direction without accumulating time drift.
+          if(sample<=keys[0].at)return keys[0].value;
+          if(sample>=last.at)return last.value;
+          while(sample>keys[i+1].at)i++;
+          while(sample<keys[i].at)i--;
+          return segments[i]((sample-keys[i].at)/HZ);
+        };
       });
-      let i=0;
       return (sample:number)=>{
-        // Reuse the current segment during playback. Range renders and join
-        // checks can seek in either direction without accumulating time drift.
-        if(sample<=keys[0].at)return keys[0].value;
-        if(sample>=last.at)return last.value;
-        while(sample>keys[i+1].at)i++;
-        while(sample<keys[i].at)i--;
-        return segments[i]((sample-keys[i].at)/HZ);
+        let v=initial;
+        for(let i=0;i<controls.length;i++){
+          const x=controls[i](sample),mode=writers[i].mode;
+          v=mode==="add"?v+x:mode==="multiply"?v*x:x;
+        }
+        return v;
       };
     });
   }
@@ -241,14 +289,25 @@ export class Session {
   soundKey(range:Range) {
     const spans=this.spans().map(({path,...span})=>span);
     const channels=this.list.filter(n=>n.type==="motion"&&/\.(gain|pan)$/.test(n.target)) as Channel[];
-    return hash({spans,channels:channels.map(n=>[n.target,this.driver(n).keys,n.ease]),range});
+    return hash({spans,channels:channels.map(n=>[n.target,this.driver(n).keys,n.ease,n.mode]),bases:this.list.filter(mediaNode).map(n=>[n.gain,n.pan]),range});
   }
   at(t:Rat){return new Evaluation(this,t)}
 }
 export class Evaluation {
   private cache=new Map<string,unknown>();
   private active=new Set<string>();
-  constructor(readonly session:Session,readonly t:Rat){}
+  constructor(readonly session:Session,readonly t:Rat,private samples=new Map<string,Evaluation>()){}
+  // A whole evaluation shares its time samples, including nested reads.
+  sample(t:Rat){
+    const key=t.join("/");
+    let frame=this.samples.get(key);
+    if(!frame){
+      if(this.samples.size>=2048)fail("expression_limit","Too many distinct nested sample times.",{project:t});
+      frame=new Evaluation(this.session,t,this.samples);
+      this.samples.set(key,frame);
+    }
+    return frame;
+  }
   get p(){return this.session.p}
   get format(){return this.p.format}
   memo<T>(key:string,fn:()=>T):T{
@@ -257,13 +316,56 @@ export class Evaluation {
     this.active.add(key);
     try {const v=fn();this.cache.set(key,v);return v}finally{this.active.delete(key)}
   }
-  node(id:string){return this.memo("node/"+id,()=>this.session.values(getNode(this.p,id),this.t,id))}
+  property(n:Node,field:string,part?:Part):Numeric {
+    const key=part?"@"+part.id:n.id,s=this.session;
+    return this.memo("property/"+key+"."+field,()=>{
+      let result:Numeric|undefined;
+      const base=()=>result??s.base(n,field,part);
+      const stack=s.relationships.bindings.get(key+"."+field)??[];
+      const motions=s.writers.get(key)?.filter(w=>s.driver(w).target.field===field)??[];
+      for(const replacePhase of [true,false]){
+        for(const w of motions)if(replace(w)===replacePhase){
+          const x=interpolate(s.driver(w),this.t);
+          result=replacePhase?x:blend(base(),x,w.mode);
+        }
+        for(const {relation,slot,component} of stack){
+          if(((relation.mode??"replace")==="replace")!==replacePhase)continue;
+          const x=s.relationships.run(this,relation.id,slot);
+          if(component==null)result=replacePhase?x:blend(base(),x,relation.mode);
+          else{
+            const v=base();
+            if(typeof v==="number"||component>=v.length||typeof x!=="number")
+              fail("value_shape","Choose a scalar expression for a vector component.",{node:relation.id,address:relation.target});
+            result=v.map((a,i)=>i===component?blend(a,x,relation.mode) as number:a);
+          }
+        }
+      }
+      const v=field==="opacity"?Math.min(1,Math.max(0,base() as number)):base();
+      if(!paint(field))checkKey(n,field,v as number);
+      return v;
+    });
+  }
+  private values<T extends Node|Style>(input:T,n:Node,part?:Part):T {
+    const key=part?"@"+part.id:n.id,s=this.session,writers=s.writers.get(key),targets=s.relationships.targets.get(key);
+    if(!writers&&!targets)return input;
+    const fields=new Set(targets);
+    for(const w of writers??[])fields.add(s.driver(w).target.field);
+    const out={...input} as Record<string,unknown>;
+    for(const path of fields){
+      const [field,subfield]=path.split("."),x=this.property(n,path,part);
+      const v=paint(path)?{linear:x}:x;
+      if(subfield)out[field]={...out[field] as object,[subfield]:v};
+      else out[field]=v;
+    }
+    return out as T;
+  }
+  node(id:string){return this.memo("node/"+id,()=>{const n=getNode(this.p,id);return this.values(n,n)})}
   visual(id:string) {
     const n=this.node(id);
     if(!visible(n))fail("picture_required","Choose a picture object.",{node:id});
     return n;
   }
-  style(part:Part){return this.memo("part/"+part.id,()=>this.session.values(part.style,this.t,"@"+part.id))}
+  style(part:Part){return this.memo("part/"+part.id,()=>this.values(part.style,getNode(this.p,part.owner),part))}
   source(id:string){
     const o=this.session.occurrence(id);
     return sampleAt(this.session.dir,o.asset,sourceAt(o,this.t).source);

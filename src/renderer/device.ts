@@ -217,12 +217,12 @@ class Device {
     }
     this.meshes.set(key,{vao,buffer,vertices});
   }
-  private bindGate(gate?:Gate){
+  private bindGate(gate?:Gate,band=gate?.band){
     this.bind("sourceRGB",4,gate?.source.texture);
     this.bind("subjectAlpha",5,gate?.matte.texture);
     this.bind("sceneZ",6,gate?.z.texture);
     if(!gate)return;
-    this.gl.uniform1f(this.u("band"),gate.band);
+    this.gl.uniform1f(this.u("band"),band!);
     this.gl.uniformMatrix3fv(this.u("toSource"),false,gate.toSource);
   }
   private draw(dst:Target,design:Pair,d:Draw,gate?:Gate){
@@ -245,7 +245,7 @@ class Device {
     this.begin(dst,undefined,"over");
     this.use("ink",meshVertex,ink);
     g.uniformMatrix4fv(this.u("matrix"),false,d.matrix);
-    g.uniform4fv(this.u("bounds"),d.bounds);
+    g.uniform4fv(this.u("bounds"),d.paint.local??d.bounds);
     g.uniform2fv(this.u("design"),design);
     g.uniform2fv(this.u("extent"),dst.size);
     g.uniform4fv(this.u("top"),d.paint.top);
@@ -261,16 +261,17 @@ class Device {
     g.uniform1i(this.u("splitMode"),art?2:split&&!overlay?1:0);
     g.uniform1i(this.u("hasOverlay"),overlay?1:0);
     g.uniform1i(this.u("gated"),gate?1:0);
-    this.bindGate(gate);
+    this.bindGate(gate,d.band);
     g.bindVertexArray(mesh.vao);g.drawArrays(g.TRIANGLES,0,mesh.vertices);
     if(plate)this.release(plate);
     if(art)this.release(art);
     if(overlay)this.release(overlay);
   }
-  private pass(out:Target,op:number,a:Target,args:number[]=transparent,b?:Target,tint=white,blend:"over"|"sum"|"off"="off",seed=0){
+  private pass(out:Target,op:number,a:Target,args:number[]=transparent,b?:Target,tint=white,blend:"over"|"sum"|"off"="off",seed=0,mask?:Target){
     const g=this.gl;
     this.begin(out,undefined,blend);this.use("filter",full,post);
     this.bind("a",0,a.texture);this.bind("b",1,b?.texture);
+    this.bind("coverage",2,mask?.texture);
     g.uniform1i(this.u("op"),op);
     g.uniform4fv(this.u("args"),args);
     g.uniform4fv(this.u("tint"),tint);
@@ -294,6 +295,13 @@ class Device {
         out=this.target(size);
         if(f.op==="grade")this.pass(out,3,a,[f.exposure,f.contrast,f.saturation,0]);
         if(f.op==="grain")this.pass(out,4,a,[f.rms,0,0,0],undefined,white,"off",f.seed);
+        if(f.op==="transition"){
+          const b=this.scene({layers:[f.b],size:design},size,transparent);
+          const mask=f.keep&&this.scene({layers:[f.keep],size:design},size,transparent);
+          this.pass(out,6,a,[f.progress,f.mix,mask?1:0,0],b,f.tint,"off",0,mask);
+          this.release(b);
+          if(mask)this.release(mask);
+        }
         if(f.op==="mask"){
           const b=this.scene({layers:[f.source],size:design},size,transparent);
           this.pass(out,5,a,[+f.invert,0,0,0],b);this.release(b);
@@ -351,7 +359,7 @@ class Device {
     if(filtered&&gate){
       const g=this.gl,q=inv3(plane(filtered.matrix));
       this.begin(dst,undefined,"over");this.use("filteredCrossing",full,filteredCrossing);
-      this.bind("a",0,t.texture);this.bindGate(gate);
+      this.bind("a",0,t.texture);this.bindGate(gate,filtered.band);
       g.uniform1f(this.u("opacity"),layer.opacity);
       g.uniform3f(this.u("inverseZ"),q[6]*design[0],q[7]*design[1],q[8]);
       this.screen();

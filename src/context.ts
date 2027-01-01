@@ -153,7 +153,7 @@ function observationWindow(s:Session,o:Occurrence,n:Evidence,source:Range,media:
     let obs;
     try{obs=observation(s.at(at),n.id)}
     catch(err){
-      if(!(err instanceof CueError&&["track_gap","matte_gap","depth_gap","evidence_pending"].includes(err.code)))throw err;
+      if(!(err instanceof CueError&&["surface_lost","track_gap","matte_gap","depth_gap","evidence_pending"].includes(err.code)))throw err;
       if(detail)samples.push({...point,code:err.code});
       continue;
     }

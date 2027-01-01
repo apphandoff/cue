@@ -141,7 +141,7 @@ export function observation(e:Evaluation,id:string) {
     const {frames}=getIndex(s.dir,v);
     const stop=frames[ref.displayID].endPTS;
     const range:Range=[sub(instant(v,ref.pts),asset.origin),sub(instant(v,stop),asset.origin)];
-    const err=(reason:string):never=>fail(n.type==="matte"?"matte_gap":n.type==="reconstruct"?"depth_gap":"track_gap","The selected frame has insufficient evidence.",
+    const err=(reason:string):never=>fail(n.type==="matte"?"matte_gap":n.type==="reconstruct"?"depth_gap":n.part==="plane"?"surface_lost":"track_gap","The selected frame has insufficient evidence.",
       {node:id,requestId:id,source:{asset:asset.id,ticks:[ref.pts,stop],timeBase:v.timeBase},project:[e.t,e.t],observed:reason,
        repair:"Prepare this presentation or move the edit to a supported interval."},3);
     const entry=samples.get(ref.displayID);

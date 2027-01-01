@@ -1,4 +1,6 @@
 """Independent, bidirectional point and planar preparation."""
+from itertools import chain
+
 import cv2 as cv
 import numpy as np
 from common import VisionFailure
@@ -8,10 +10,9 @@ UNIT = np.float64([[0,0], [1,0], [1,1], [0,1]])
 
 
 def fit_plane(x, y, threshold):
-    from scipy.optimize import least_squares
     """Normalized DLT in RANSAC, then symmetric transfer in native units."""
     h, mask = cv.findHomography(x, y, cv.RANSAC, 2.*threshold, maxIters=1200,confidence=.998)
-    if h is None or mask.sum()<12:
+    if h is None or mask is None or mask.sum()<12 or not np.isfinite(h).all():
         return None, None, None
     good = mask.ravel().astype(bool)
     cx = x[good].mean(0)
@@ -25,15 +26,33 @@ def fit_plane(x, y, threshold):
     def errors(t, u, v):
         return np.stack([project(t,u)-v,project(np.linalg.inv(t),v)-u],axis=1)
 
-    def objective(p):
-        return errors(np.append(p,1.).reshape(3,3),source,target).ravel()*k
-
     try:
-        result = least_squares(objective, (normalized/normalized[2,2]).ravel()[:8],
-                               loss="huber", f_scale=threshold, max_nfev=12)
-        h = np.linalg.inv(b) @ np.append(result.x,1.).reshape(3,3) @ a
+        # RANSAC already supplies a close estimate. Refine both directions
+        # with a bounded Huber fit on the normalized support, without SciPy.
+        h = normalized / normalized[2,2]
+        uv = np.column_stack((source, np.ones(len(source))))
+        for _ in range(6):
+            inv = np.linalg.inv(h)
+            forward, back = project(h, source), project(inv, target)
+            r = np.vstack((forward-target,back-source)).ravel() * k
+            # d(H^-1) = -H^-1 dH H^-1. Omit H[2,2], fixed to 1.
+            df = np.eye(3)[:2] - forward[:,:,None] * np.eye(3)[2]
+            db = back[:,:,None] * inv[2] - inv[:2]
+            f = df[:,:,:,None] * (uv / (uv @ h[2])[:,None])[:,None,None,:]
+            bwd = db[:,:,:,None] * np.column_stack((back,np.ones(len(back))))[:,None,None,:]
+            j = np.vstack((f,bwd)).reshape(-1,9)[:,:8] * k
+            weight = np.minimum(1.,threshold / np.maximum(np.abs(r),1.e-10))
+            jt = j.T * weight
+            normal = jt @ j
+            step = np.linalg.solve(normal,jt @ r)
+            h.flat[:8] -= step
+            if norm(step)<1.e-8:
+                break
+        h = np.linalg.inv(b) @ h @ a
         e = np.sqrt(np.sum(errors(h,x,y)**2,axis=(1,2))*.5)
-        cov = np.linalg.pinv(result.jac.T@result.jac) * max(.001, float(np.median(e[good]))**2)
+        cov = np.linalg.inv(normal) * max(.001, float(np.median(e[good]))**2)
+        if not np.isfinite(e).all() or not np.isfinite(cov).all():
+            return None,None,None
     except (np.linalg.LinAlgError,ValueError):
         return None,None,None
     return h,e,cov
@@ -140,17 +159,21 @@ def observe_plane(x,y,hold,pixel,origin,size,support):
     if h is None:
         return None
     inlier = e<=2.*pixel
+    if inlier.sum()<12:
+        return None
     projected = project(np.linalg.inv(origin),x[~hold][inlier])
     quadrants = len(np.unique((projected[:,0]>.5)*1+(projected[:,1]>.5)*2))
     t = h@origin
-    quad = project(t,UNIT)
     w = UNIT@t[2,:2]+t[2,2]
+    if not np.isfinite(w).all() or np.min(w)*np.max(w)<=0:
+        return None
+    quad = project(t,UNIT)
     support.update(inliers=int(inlier.sum()),inlierRatio=float(inlier.mean()),quadrants=quadrants,
                    medianError=np.median(e[inlier])/pixel if inlier.any() else None,
                    heldOutError=np.median(norm(project(h,x[hold])-y[hold]))/pixel,
                    projectedCorners=quad/size,covarianceBasis="normalized DLT")
-    if (inlier.sum()<12 or quadrants<3 or support["medianError"]>2. or
-        support["heldOutError"]>2. or np.min(w)*np.max(w)<=0 or
+    if (quadrants<3 or support["medianError"]>2. or
+        not (support["heldOutError"]<=2.) or
         not cv.isContourConvex(np.float32(quad)) or
         cv.contourArea(np.float32(quad),oriented=True)*cv.contourArea(
             np.float32(project(origin,UNIT)),oriented=True)<=0):
@@ -177,7 +200,8 @@ def prepare(job):
         if w.min()*w.max()<=0:
             raise VisionFailure("surface_invalid","Reference crosses a projective horizon")
     convert = lambda f: s.image(f,tuple(size),gray=True)
-    _,reference = next(s.walk(job.ref,job.ref,convert))
+    forward = s.walk(job.ref,job.last,convert)
+    _,reference = next(forward)
     features = extract(reference,seed,quad,pixel)
     minimum = 6 if is_point else 15
     if len(features)<minimum:
@@ -202,7 +226,8 @@ def prepare(job):
         prev = reference
         positions = features.copy()
         alive = np.ones(len(features),bool)
-        for i,gray in s.walk(job.ref,end,convert):
+        frames = chain([(job.ref,reference)],forward) if step>0 else s.walk(job.ref,end,convert)
+        for i,gray in frames:
             if i==job.ref and step<0:
                 continue
             support = {}

@@ -27,4 +27,12 @@ Depth Anything V2 Small runs in FP32 on a patch grid near 294 pixels on the long
 
 Inspect `room` at a prepared time for the device, intrinsics and basis ID. The optional `focal` is in upright source pixels and defaults to the longer source dimension. Use `{"op":"measure","what":"at_depth","id":"head","scene":"room","at":"15f"}` to lift a tracked ray and check its spread and output projection. Crop and lock apply to both the video and the projected geometry.
 
-Bind `depth_occlusion` to a sibling graphic or the outermost unbound group. Nested transforms preserve each child's optical Z. WebGL compares that Z against the subject at each fragment. The band is the half-width of the smooth crossing in relative units. Zero resolves a tie in favor of the subject. Overlapping graphics on one subject share a scene and band. Apply filters to individual planes when a group spans several depths.
+Bind `depth_occlusion` or `behind` to a graphic or group, including a child of an unbound group. Nested transforms preserve each child's optical Z. WebGL compares that Z against the subject at each fragment. The band is the half-width of the smooth crossing in relative units. Zero resolves a tie in favor of the subject. Overlapping graphics on one subject share a scene and can use independent bands. Apply filters to individual planes when a group spans several depths.
+
+## Attachments
+
+`lock.strength` interpolates the zoomed track toward the requested anchor from 0 to 1. Use `follow:{track:"head",offset:[30,0],axes:"similarity"}` to inherit changes in the track's scale and angle from the first live frame or a specified `ref`. A three-component offset needs a camera. Set `follow.scene` for a lifted track.
+
+For a planar attachment, add a `track` with `part:"plane"`, `clip` and four cyclic `corners` in source UV. Put `pin:{track:"roof"}` on text, an image, a shape or a video. Preparing the graphic prepares its track. The ink box maps through the measured homography for each source PTS. The local tracker holds out interior features to check the fit. A missing or lost surface cannot reuse an old transform.
+
+For multiple live views of the same source, set `pin.view`, `follow.view` or the graphic's `view` for a subject attachment. A graphic behind a subject in a plate uses the video view on that plate.

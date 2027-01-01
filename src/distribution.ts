@@ -1,18 +1,28 @@
 import type {Evaluation} from "./evaluation.js";
 import {fail} from "./errors.js";
-import {getNode} from "./direct.js";
+import {getNode,layout} from "./direct.js";
 import {visible,type Visual} from "./graph.js";
 import type {Project} from "./project.js";
-import {parsePath,point,tangent} from "./ink/index.js";
+import {parsePath,point,tangent,sharedCluster} from "./ink/index.js";
 
 type Vec3=[number,number,number];
 const vec=([x,y,z=0]:number[]=[0,0]):Vec3=>[x,y,z];
 const rad=Math.PI/180;
 
+interface Item {id:string;rank:number;count:number;selection?:"words"|"chars"}
 export function indexDistributions(p:Project){
-  const index=new Map<string,{id:string;rank:number;count:number}>();
+  const index=new Map<string,Item>();
   for(const n of Object.values(p.nodes))if(n.type==="distribute_collection"){
-    const items=getNode(p,n.items);
+    const [ref,selection]=n.items.split("."),items=getNode(p,ref);
+    if(selection==="words"||selection==="chars"){
+      if(items.type!=="text")fail("text_required","Choose words or chars on a text object.",{node:n.id});
+      const key="@"+items.id,l=layout(p,items),count=l[selection].length;
+      if(index.has(key))fail("placement_conflict","Use one distribution for a text selection.",{node:n.id});
+      if(!count)fail("selection_empty","Cannot distribute an empty selection.",{node:n.id});
+      if(selection==="chars")for(const g of l.glyphs)if(g.range[1]-g.range[0]>1)sharedCluster(g);
+      index.set(key,{id:n.id,selection,rank:0,count});
+      continue;
+    }
     if(items.type!=="collection")fail("collection_required","Choose an ordered collection.",{node:n.id});
     let first:Visual|undefined;
     for(const [rank,{ref}] of items.slots.entries()){
@@ -30,8 +40,7 @@ export function indexDistributions(p:Project){
 
 /** Parent-space centers, before applying any member's local adjustment.
  * The orbit offset about center is expressed in camera-aligned axes. */
-export function distribution(e:Evaluation,n:Visual){
-  const item=e.session.distributions.get(n.id);
+export function distribution(e:Evaluation,n:Visual,item=e.session.distributions.get(n.id)){
   if(!item)return;
   const {id,rank:i,count}=item,d=e.node(id);
   if(d.type!=="distribute_collection")fail("distribution_required","Expected a distribution relation.",{node:id});

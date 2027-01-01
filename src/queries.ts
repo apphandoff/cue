@@ -58,7 +58,10 @@ function effective(e:Evaluation,a:Address) {
   const n=e.node(a.owner),s=e.session;
   if(n.type==="motion")return {...n,ease:n.ease??"smooth",keys:s.driver(n).keys};
   if(n.type==="event")return {...n,times:s.event(n.id)};
-  if(n.type==="collection"||n.type==="distribute_collection")return n;
+  if(n.type==="field")return s.relationships.field(e,n.id);
+  if(n.type==="collection"||n.type==="distribute_collection"||n.type==="transition"||
+     n.type==="property_relationship")return n;
+  if(n.type==="use")return n.args;
   if(n.type==="reconstruct")return {...n,...sceneInfo(e,n.id)};
   const angles={rotation:0,yaw:0,tilt:0};
   if(n.type==="camera")return {...angles,position:[0,0,0],shutter:0,focal:e.format.size[0],...n};
@@ -73,10 +76,10 @@ function effective(e:Evaluation,a:Address) {
   if(a.part&&n.type==="text"){
     // A selected glyph inherits word and character paint. A word queried
     // directly does not inherit the first glyph's own more-specific paint.
-    const parts=pieces(e,n,a.part)[0]?.parts??[a.part];
+    const first=pieces(e,n,a.part)[0],parts=first?.parts??[a.part];
     const style=e.style(a.part),index=parts.findIndex(x=>x.id===a.part!.id);
     const pivot=select(s.layout(n.id),a.part.kind,a.part.index).box.center;
-    return {...defaults,position:[0,0],pivot,...style,...pigment(e,n,parts.slice(0,index+1))};
+    return {...defaults,position:[0,0],pivot,...style,...pigment(e,n,parts.slice(0,index+1),first?.glyph)};
   }
   const {position,pivot,z}=placement(e,n),space=cameraID(e,n);
   const common={...defaults,...n,position,pivot,at,until,
@@ -88,9 +91,9 @@ function effective(e:Evaluation,a:Address) {
   if(n.type==="shape")return {...common,...pigment(e,n)};
   if(n.type==="group")return {...common,mode:n.mode??"canvas"};
   const media={...common,fit:n.fit??"cover",size:fit(e,n).size};
-  if(n.type==="image")return media;
+  if(n.type==="image"||n.type==="compose.video")return media;
   return {...media,rate:n.rate??1,audio:s.occurrence(n.id).audio,gain:n.gain??0,pan:n.pan??0,...n.duck?{reduction:n.reduction??8}:{},
-    ...(n.lock?{lock:{zoom:1,...n.lock}}:{})};
+    ...(n.lock?{lock:{strength:1,zoom:1,...n.lock}}:{})};
 }
 function valueAt(e:Evaluation,a:Address) {
   const v=effective(e,a);
@@ -98,6 +101,7 @@ function valueAt(e:Evaluation,a:Address) {
 }
 function paths(s:Session,a:Address,base:string) {
   const n=getNode(s.p,a.owner),part=a.part;
+  if(n.type==="use")return {writable:Object.keys(n.args).map(k=>base+"."+k),animatable:[]};
   const fieldsHere=part?.style??n,space=visible(n)&&cameraID(s.at(s.p.format.range[0]),n);
   const allowed=(field:string)=>{
     if(n.type==="track"){
@@ -122,10 +126,10 @@ function paths(s:Session,a:Address,base:string) {
     return true;
   };
   const writers=s.writers.get(part?"@"+part.id:n.id)??[];
-  const driven=new Set(writers.map(w=>address(s.p,w.target).field));
+  const driven=new Set(writers.filter(w=>(w.mode??"replace")==="replace").map(w=>address(s.p,w.target).field));
   const owns=(field:string)=>[...driven].some(k=>k===field||k.startsWith(field+"."));
   const inner=Object.entries({shadow:["blur","offset","color"],grade:["exposure","contrast","saturation"],
-    glow:["strength","spread"],mask:["source","invert"],follow:["track","offset"],at_depth:["track","scene"],depth_occlusion:["subject","scene","band"],lock:["track","anchor","zoom"]})
+    glow:["strength","spread"],mask:["source","invert"],follow:["track","offset","axes","scene","view","ref"],at_depth:["track","scene"],depth_occlusion:["subject","scene","band"],pin:["track","view"],lock:["track","anchor","zoom","strength"]})
     .flatMap(([k,sub])=>Object.hasOwn(fieldsHere,k)?sub.map(f=>k+"."+f):[]);
   const writable=[...fields(n,!!part),...inner].filter(k=>allowed(k)&&!owns(k)).map(k=>base+"."+k);
   const targets=animatable(n,!!part).filter(k=>allowed(k)&&!driven.has(k)&&
@@ -158,7 +162,7 @@ export function inspect(s:Session,r:Query) {
   if(!r.id&&!r.path) {
     if(r.at!=null)fail("id_required","Choose a node to inspect at a time.");
     const {schema,format,assets,fonts,font,nodes,order,parts,bindings,artifacts}=p;
-    return {diagnostics,result:{schema,format,assets,fonts,font,nodes,order,parts,bindings,
+    return {diagnostics,result:{schema,format,assets,fonts,font,nodes,order,parts,bindings,tools:p.tools,origins:p.origins,overrides:p.overrides,
       artifacts:Object.fromEntries([...new Set(Object.values(bindings).flat())].map(d=>[d,artifacts[d]]))}};
   }
   const a=selected(s,r),n=getNode(p,a.owner),part=a.part;
@@ -172,7 +176,7 @@ export function inspect(s:Session,r:Query) {
   const active=e&&range?attempt(()=>e.activeAt(n.id)):undefined;
   if(e&&active&&visible(n))attempt(()=>{
     const item=e.visual(n.id);
-    if(item.behind){
+    if(item.behind&&!item.parent&&!item.view){
       const matte=e.node(item.behind);
       if(matte.type==="matte")new Picture(s).object(e,e.visual(matte.clip),false,undefined,[item]);
     }else if(item.type==="video"&&item.cutout)new Picture(s).object(e,item);
@@ -192,9 +196,12 @@ export function inspect(s:Session,r:Query) {
         id:item.id,type:item.type,...item.type==="track"?{part:item.part}:{},evidence:bindingEvidence(s,item.id)})),
       speech:speech(s,occurrence,domain)};
   }):undefined;
-  const result={node:n,part,authored,at,range,active,effective,clip,
+  const result={node:n,part,authored,at,range,active,effective,clip,origin:p.origins?.[n.id],
+    outputs:n.type==="use"?Object.keys(p.origins??{}).filter(k=>p.origins![k].instance===n.id):undefined,
     source:attempt(()=>source(s,n)),evidence:requirements,
     ...paths(s,a,base),
+    relationships:[...s.relationships.targets.get(key)??[]].flatMap(field=>
+      s.relationships.bindings.get(key+"."+field)!.map(({relation,slot})=>({relation,slot:slot.key}))),
     drivers:drivers.map(d=>({channel:d,keys:attempt(()=>s.driver(d).keys)})),
     parts:part?undefined:s.parts.get(n.id),
     text:text&&(part?select(text,part.kind,part.index):{size:text.size,glyphs:text.glyphs.length,words:text.words.length,box:text.box}),

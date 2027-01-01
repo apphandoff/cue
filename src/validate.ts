@@ -1,4 +1,4 @@
-import {frame,intersect,tick} from "./clock.js";
+import {cmp,min,max,frame,intersect,tick} from "./clock.js";
 import type {Pair} from "./media/index.js";
 import {getNode,links,controls,address} from "./direct.js";
 import {endpoint} from "./anchors.js";
@@ -75,6 +75,11 @@ function structure(s:Session,n:Node) {
   if(n.type==="camera"&&!s.list.some(x=>visible(x)&&x.camera===n.id))
     fail("camera_unused","Assign the camera to a group or picture in this transaction.",{node:n.id});
   if(!visible(n))return;
+  if(n.type==="compose.video"&&getNode(p,n.clip).type!=="video")
+    fail("video_required","A live picture needs a source video occurrence.",{node:n.id});
+  if(n.type==="shape"||n.type==="text")for(const color of [n.fill,n.stroke])
+    if(color&&typeof color==="object"&&"picture" in color&&getNode(p,color.picture).type!=="video")
+      fail("video_required","Picture paint needs a video occurrence.",{node:n.id});
   const e=s.at(p.format.range[0]);
   if(n.parent&&getNode(p,n.parent).type!=="group")fail("group_required","Only a group can have children.",{node:n.id});
   if(n.camera&&!(["camera","reconstruct"].includes(getNode(p,n.camera).type)))fail("camera_required","Unknown authored camera.",{node:n.id});
@@ -82,9 +87,9 @@ function structure(s:Session,n:Node) {
   if(n.camera&&parent&&parent.type==="group"&&(parent.mode==="plate"||cameraID(e,parent)))
     fail("camera_conflict","Place this camera at the root of its camera space.",{node:n.id});
   const camera=cameraID(e,n);
-  const driven=(k:string)=>s.writers.get(n.id)?.some(w=>w.target===n.id+"."+k);
+  const driven=(k:string)=>s.relationships.targets.get(n.id)?.has(k)||s.writers.get(n.id)?.some(w=>w.target===n.id+"."+k);
   if(!camera&&[n,...(s.parts.get(n.id)??[]).map(p=>p.style)].some(x=>("z" in x&&x.z!=null)||x.yaw!=null||x.tilt!=null)||
-    !camera&&(s.writers.get(n.id)?.some(w=>/\.(yaw|tilt|z)$/.test(w.target))||
+    !camera&&(["yaw","tilt","z"].some(driven)||
       s.parts.get(n.id)?.some(part=>s.writers.get("@"+part.id)?.some(w=>/\.(yaw|tilt)$/.test(w.target)))))
     fail("camera_required","Author a camera to use z, yaw or tilt.",{node:n.id});
   if(n.type==="group") {
@@ -92,6 +97,7 @@ function structure(s:Session,n:Node) {
     if(n.mode==="unbound"&&!camera)fail("camera_required","An unbound group needs a perspective camera.",{node:n.id});
     if(n.mode==="plate"&&(!n.size||!n.size.every(x=>Number.isInteger(x)&&x<=16384)))
       fail("plate_size","A plate requires a positive integer size up to 16384.",{node:n.id});
+    if(n.mode==="plate"&&parent&&camera&&!n.width)fail("plate_size","Set the plate width in stage units.",{node:n.id});
     if(n.mode!=="plate"&&n.width)fail("plate_required","Only plates have a displayed width.",{node:n.id});
   }else if(n.type==="text")s.layout(n.id);
   else if(n.type==="shape")outline(e,n);
@@ -127,12 +133,11 @@ function structure(s:Session,n:Node) {
     const base=getNode(p,view.clip);
     if(base.type!=="video"||base.parent||base.id===n.id||base.camera||base.at_depth||base.follow||base.depth_occlusion)
       fail("depth_layout","Use a flat source video for the captured view.",{node:n.id});
-    if(n.type==="group"&&n.mode==="plate")fail("depth_layout","A flattened plate cannot preserve independent depths.",{node:n.id});
   }
   if(n.depth_occlusion){
     const {subject,scene}=n.depth_occlusion,depth=getNode(p,scene),matte=getNode(p,subject);
-    if(n.parent||n.behind||n.type==="video"&&n.cutout)
-      fail("depth_layout","Bind depth occlusion to the outermost spatial group or a sibling graphic.",{node:n.id});
+    if(n.behind||n.type==="video"&&n.cutout)
+      fail("depth_layout","Choose one occlusion method for the target.",{node:n.id});
     if(camera!==scene||depth.type!=="reconstruct"||matte.type!=="matte"||matte.clip!==depth.clip||
        (depth.subject&&depth.subject!==subject))
       fail("basis_mismatch","Use the same video, subject and reconstructed view.",{node:n.id});
@@ -140,12 +145,22 @@ function structure(s:Session,n:Node) {
     if(base.type!=="video"||base.cutout||base.behind)
       fail("depth_layout","The captured video must be an intact plate.",{node:n.id});
   }
+  if(n.pin){
+    const t=getNode(p,n.pin.track);
+    if(t.type!=="track"||t.part!=="plane")fail("surface_required","Choose a planar track.",{node:n.id});
+    if(t.clip===n.id)fail("dependency_cycle","Cannot pin the source to itself.",{node:n.id});
+  }
   if(n.follow) {
+    if(n.follow.view&&n.follow.scene)fail("placement_conflict","Choose the source view or the 3D scene.",{node:n.id});
     const track=checkTrack(n.follow.track);
     if((n.follow.offset||driven("follow.offset"))&&(n.position||driven("position")))fail("placement_conflict","Choose position or follow.offset for the offset.",{node:n.id});
     if(track.clip===n.id)fail("dependency_cycle","A source cannot follow its own track.",{node:n.id});
-    for(let g=parent;g&&g.type==="group";g=g.parent&&getNode(p,g.parent))
-      if(g.mode==="plate")fail("basis_mismatch","Follow the plate itself in output space.",{node:n.id});
+    if(n.follow.scene){
+      const scene=getNode(p,n.follow.scene);
+      if(scene.type!=="reconstruct"||scene.id!==camera||scene.clip!==track.clip)
+        fail("basis_mismatch","Follow in the tracked occurrence's view.",{node:n.id});
+    }
+    if((n.follow.offset?.length===3||s.writers.get(n.id)?.some(w=>w.target===n.id+".follow.offset"&&Array.isArray(w.keys[0].value)&&w.keys[0].value.length===3))&&!camera)fail("camera_required","A 3D offset requires a camera.",{node:n.id});
   }
   if(n.type==="video"&&n.lock) {
     if(checkTrack(n.lock.track).clip!==n.id)fail("basis_mismatch","Lock and track must use the same occurrence.",{node:n.id});
@@ -156,11 +171,12 @@ function structure(s:Session,n:Node) {
     const m=getNode(p,n.cutout);
     if(m.type!=="matte"||m.clip!==n.id)fail("matte_required","Cutout requires this video's matte.",{node:n.id});
   }
+  if(n.view&&!n.behind&&!n.depth_occlusion)fail("view_invalid","Choose a view on a subject attachment.",{node:n.id});
   if(n.behind) {
     const m=getNode(p,n.behind);
     if(m.type!=="matte")fail("matte_required","Behind requires a matte ID.",{node:n.id});
     const base=getNode(p,m.clip);
-    if(n.parent||base.type!=="video"||base.parent||base.id===n.id||base.behind||base.cutout||base.camera||base.follow)
+    if(base.type!=="video"||base.id===n.id||base.behind||base.cutout)
       fail("behind_layout","Use sibling artwork and a flat source video.",{node:n.id});
   }
   const subject=n.behind??n.depth_occlusion?.subject;
@@ -172,6 +188,39 @@ function structure(s:Session,n:Node) {
       const candidate=getNode(p,other);
       return candidate.type==="matte"&&candidate.clip===m.clip;
     }))fail("matte_conflict","Use one principal subject per source.",{node:n.id});
+  }
+}
+function handles(s:Session,n:Extract<Node,{type:"transition"}>){
+  const a=getNode(s.p,n.a),b=getNode(s.p,n.b);
+  if(!visible(a)||!visible(b)||a.id===b.id||a.parent!==b.parent||
+     [a,b].some(v=>v.behind||v.depth_occlusion||v.type==="video"&&v.show===false))
+    fail("transition_inputs","Transition inputs must be two distinct painted siblings.",{node:n.id});
+  const lo=s.time(n.at),hi=s.time(n.until);
+  for(const cut of s.list)if(cut.type==="transition"&&cut.id!==n.id&&
+      [cut.a,cut.b].some(id=>id===a.id||id===b.id)&&
+      intersect([lo,hi],[s.time(cut.at),s.time(cut.until)]))
+    fail("transition_conflict","A picture cannot belong to two simultaneous transitions.",{node:n.id,observed:cut.id});
+  if(cmp(lo,hi)>=0)fail("time_window","A transition needs a positive duration.",{node:n.id});
+  const sources=[a,b];
+  if(n.keep){
+    const path=address(s.p,n.keep),mask=getNode(s.p,path.owner);
+    if(!visible(mask)||path.field!=="coverage")fail("coverage_required","Use a coverage address.",{node:n.id});
+    const canvas=(item:typeof mask)=>{
+      for(let p:Node=item;visible(p)&&p.parent;){
+        p=getNode(s.p,p.parent);
+        if(p.type==="group"&&p.mode==="plate")return p.id;
+      }
+    };
+    if(canvas(mask)!==canvas(a))fail("basis_mismatch","Use coverage on the same drawing surface.",{node:n.id});
+    sources.push(mask);
+  }else if(n.tint||n.mix!=null||n.expand!=null)fail("coverage_required","Tint, mix and expand need a coverage mask.",{node:n.id});
+  for(const v of sources){
+    const source=v.type==="compose.video"?getNode(s.p,v.clip):undefined;
+    let live=s.live(v);
+    if(live&&source&&visible(source))live=intersect(live,s.window(source.id));
+    const missing=!live?[lo,hi]:cmp(lo,live[0])<0?[lo,min(hi,live[0])]:cmp(hi,live[1])>0?[max(lo,live[1]),hi]:undefined;
+    if(missing)fail("missing_handle","Extend this picture to cover the transition.",{
+      node:v.id,address:n.id,project:missing,observed:live,required:[lo,hi]});
   }
 }
 function cycles(s:Session) {
@@ -201,7 +250,7 @@ function cycles(s:Session) {
   };
   s.list.forEach(paint);
 }
-const partialCodes=new Set(["track_gap","matte_gap","depth_gap","depth_ambiguous","word_ambiguous","word_missing","speech_ambiguous",
+const partialCodes=new Set(["surface_lost","track_gap","matte_gap","depth_gap","depth_ambiguous","word_ambiguous","word_missing","speech_ambiguous",
   "speech_silent","transient_missing","pause_missing"]);
 export function validate(s:Session,preparing=false):Diagnostic[] {
   const {p}=s,issues=new Map<string,Diagnostic>();
@@ -229,7 +278,8 @@ export function validate(s:Session,preparing=false):Diagnostic[] {
         identity(s,n);
         if(!p.bindings[n.id]?.length)issues.set("evidence_pending/"+n.id,{code:"evidence_pending",severity:"info",
           node:n.id,requestId:n.id,message:"Prepare this named source observation."});
-      }else if(n.type==="event")s.event(n.id);
+      }else if(n.type==="transition")handles(s,n);
+      else if(n.type==="event")s.event(n.id);
       else if(n.type==="motion")s.driver(n);
       else if(visible(n)||n.type==="audio") {
         const range=visible(n)?s.live(n):intersect(p.format.range,s.window(n.id));

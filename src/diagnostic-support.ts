@@ -28,14 +28,14 @@ function consumer(s:Session,d:Diagnostic,t:Rat) {
 }
 
 /** The lock gate already computed the four output corners in local pixels.
- * Inverse zoom contracts those corners toward the measured track. Solve each
+ * Inverse zoom contracts those corners toward the strength-weighted anchor. Solve each
  * border inequality there, then test the rounded bound on the entire graph. */
 function crop(e:Evaluation,v:NodeOf<"video">,d:Diagnostic) {
   const {corners,zoom}=d.observed as {corners:number[][];zoom:number};
   const {source,size,uv}=fit(e,v),pin=observation(e,v.lock!.track).sample.uv!;
   let minimumZoom=0;
   const sourceCorners=corners.map(corner=>corner.map((x,i)=>{
-    const center=((pin[i]-uv[i])/uv[i+2]-.5)*size[i];
+    const center=(v.lock!.strength??1)*((pin[i]-uv[i])/uv[i+2]-.5)*size[i];
     const edge=Math.sign(x)*size[i]/2;
     if(Math.abs(x)>size[i]/2){
       const ratio=(x-center)/(edge-center);

@@ -5,8 +5,9 @@ import type {M4} from "./mat.js";
 import type {Color,Pair,SampleRef} from "../media/index.js";
 
 /** The GPU sees numeric draws and texture/mesh handles. All units have already been resolved. */
-export type Paint = {top:RGBA;bottom:RGBA;uv?:[number,number,number,number];image?:string;screen?:boolean};
+export type Paint = {top:RGBA;bottom:RGBA;local?:[number,number,number,number];uv?:[number,number,number,number];image?:string;screen?:boolean};
 export type Filter =
+  | {op:"transition";b:Layer;keep?:Layer;progress:number;tint:RGBA;mix:number}
   | {op:"mask";source:Layer;invert:boolean}
   | {op:"blur";sigma:number}
   | {op:"glow";strength:number;sigma:number}
@@ -15,7 +16,7 @@ export type Filter =
   | {op:"grain";rms:number;seed:number};
 export interface Draw {
   op:"draw";id:string;part?:string;matrix:M4;mesh:string;bounds:[number,number,number,number];
-  paint:Paint; opacity:number; plate?:Scene;
+  paint:Paint; opacity:number; band?:number; plate?:Scene;
   split?:{key:string;behind?:Layer[];crossing?:{layers:Layer[];depth:string;band:number}};
 }
 export interface Stack {op:"stack";id:string;layers:Layer[];opacity:number;filters:Filter[]}

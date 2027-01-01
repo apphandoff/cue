@@ -54,8 +54,19 @@ export function inputsFor(s:Session,ids:string[],consumers?:Set<string>) {
       inputs.set(key,{kind:"vision",n,key});
       return;
     }
+    if(n.type==="use")for(const [output,origin] of Object.entries(s.p.origins??{})){
+      if(origin.instance===n.id)visit(output);
+    }
+    if(n.type==="field"||n.type==="property_relationship"){
+      if(n.type==="field")visit(n.items,"basis");
+      for(const path of s.relationships.programs.get(n.id)!.reads)visit(path.split(".")[0]);
+    }
+    if(n.type==="transition"){
+      visit(n.a);visit(n.b);
+      if(n.keep)visit(n.keep.split(".")[0]);
+    }
     if(n.type==="collection")for(const {ref} of n.slots)visit(ref);
-    if(n.type==="distribute_collection"&&scope==="object")visit(n.items);
+    if(n.type==="distribute_collection"&&scope==="object")visit(n.items.split(".")[0]);
     for(const t of controls(n)) {
       const a=selector(t);
       if(a)visit((a.transient?"transient:":"speech:")+dialogue(s.p,a.clip));
@@ -65,6 +76,17 @@ export function inputsFor(s:Session,ids:string[],consumers?:Set<string>) {
     if(scope==="time")return;
     if(visible(n)) {
       if(n.camera)visit(n.camera);
+      if(n.type==="compose.video")visit(n.clip,"time");
+      if(n.type==="shape"||n.type==="text")for(const color of [n.fill,n.stroke])
+        if(color&&typeof color==="object"&&"picture" in color)visit(color.picture,"time");
+      if(n.view)visit(n.view,"basis");
+      if(n.follow?.scene)visit(n.follow.scene);
+      if(n.pin){
+        visit(n.pin.track);
+        const t=getNode(s.p,n.pin.track);
+        if(t.type==="track")visit(n.pin.view??t.clip,"basis");
+      }
+      if(n.follow?.view)visit(n.follow.view,"basis");
       if(n.at_depth){visit(n.at_depth.track);visit(n.at_depth.scene)}
       if(n.depth_occlusion){visit(n.depth_occlusion.subject);visit(n.depth_occlusion.scene)}
       if(n.type==="video"&&n.lock)visit(n.lock.track);
@@ -86,12 +108,19 @@ export function inputsFor(s:Session,ids:string[],consumers?:Set<string>) {
     }
     const layout=s.distributions.get(n.id);
     if(layout)visit(layout.id,"basis");
+    const textLayout=s.distributions.get("@"+n.id);
+    if(textLayout)visit(textLayout.id,"basis");
+    for(const field of s.relationships.targets.get(n.id)??[])
+      for(const {relation} of s.relationships.bindings.get(n.id+"."+field)!)visit(relation.id);
     for(const channel of s.writers.get(n.id)??[]) {
       if(scope==="basis"&&!/\.(?:position|scale|rotation|yaw|tilt|z|lock\.(?:anchor|zoom)|follow\.offset)$/.test(channel.target))continue;
       visit(channel.id);
     }
-    if(scope==="object")for(const part of s.parts.get(n.id)??[])
+    if(scope==="object")for(const part of s.parts.get(n.id)??[]){
       for(const channel of s.writers.get("@"+part.id)??[])visit(channel.id);
+      for(const field of s.relationships.targets.get("@"+part.id)??[])
+        for(const {relation} of s.relationships.bindings.get("@"+part.id+"."+field)!)visit(relation.id);
+    }
   }
   for(const id of ids)visit(id);
   return [...inputs.values()];

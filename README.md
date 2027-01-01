@@ -53,7 +53,7 @@ This request authorizes sending one second of the example's audio to Groq. Set `
 
 The JSON equivalent of `change: title.fill = "#00ff00"` on an existing title is `{"op":"apply","base":2,"set":[{"path":"title.fill","value":"#00ff00"}]}`. Supply the current revision. An unchanged frame reuses its cached pixels.
 
-Run `node --env-file=.env --import tsx tests/slice1.ts` for a one-second mechanical test using the supplied portrait clip. This explicitly submits that second of audio to Groq. The regular test suite runs offline.
+Run `node --env-file=.env --import tsx tests/slice1.ts` for a one-second mechanical test using the supplied portrait clip. This explicitly submits that second of audio to Groq. The regular test suite runs offline. Run `node --import tsx tests/slice3.ts` for the local portrait and roof checks. Each clip lasts one second.
 
 ## Authoring conventions
 
@@ -88,3 +88,29 @@ The following objects can be added together in a flat project.
 `each` creates ordered slots with stable member IDs. Existing objects can instead share a `collection` with `slots: [{key,ref}, ...]` and `defaults`. Setting `dots.a.fill` overrides the shared `dots.fill` even if their values initially match. Reordering slots changes the stagger and layout while retaining the member references.
 
 Distribution adds to each member's position. Use `line` with `start, step`, `grid` with `start, columns, cell`, `path` with an SVG path sampled by arc length, `ellipse` with `rx, ry` and optional tilt, or a camera-aligned `orbit` with `rx, ry, rz`. The last two accept `center`, `phase` and `sweep` in degrees for the angles. Choose `facing` from `fixed` (default), `camera` or `tangent`. A distribution remains editable by ID.
+
+## Linked edits
+
+Send these objects in an `apply` request's `add` array. The example takes an existing hand track and a flat collection. The field reads each member's pre-driver center in the same canvas as the hand.
+
+```json
+[
+  {"type":"add_tool","id":"lift","version":1,"params":{"hand":"track","labels":"collection","amount":"number"},"body":[
+    {"type":"field","id":"weight","items":"$labels","expression":"1 - smoothstep(0, 330, distance(p, $hand.xy))"},
+    {"type":"property_relationship","id":"rise","target":"$labels.position.y","expression":"-$amount * @weight","mode":"add"}
+  ]},
+  {"type":"use","id":"wave","tool":"lift@1","args":{"hand":"wrist","labels":"tags","amount":64}}
+]
+```
+
+- `$name` reads a typed parameter. `@local` names an output in this instance. Inspect `wave` for its outputs and `wave__rise` for its origin. The version is pinned by digest. Declare a new version to change a definition.
+- Use `set:[{path:"wave.amount",value:96}]` to change the argument. Edits to generated properties survive argument changes. Use `unset:["wave__rise.expression"]` to revert an override, or `remove:["wave"]` to delete an instance with its outputs. References left behind are reported with their owners.
+- A motion or numeric relationship can use `mode` of `replace`, `add` or `multiply`. At most one replacement sets the base. Layered motions run in declaration order, followed by layered relationships. Hermite accepts `ease:{"hermite":[v0,v1]}` in units per second or `"hermite"` for zero slopes.
+- Expressions support arithmetic, vectors, `dot`, `cross`, `normalize`, `length`, `distance`, `clamp`, `lerp`, `smoothstep`, `sin` and `cos` in radians, `random(seed,key)`, `sample(path,t)` and `velocity(path,t)`. Time is in seconds. Velocity uses a centered difference with one-sided endpoints. Fields expose `p`, `i`, `n`, `t` and the stable slot `key`. Use a field ID in a relationship to join matching keys. Use plain identifier names in expressions.
+- Each expression permits 256 syntax nodes, depth 24, 16 explicit sample or velocity calls and 2,048 scalar operations. A tool permits 128 slots per constructor, 8 levels and 2,048 generated nodes, including nested pinned tools.
+
+## Drawing and transitions
+
+- A local vertical fill uses `{"gradient":["#ff0000","#0000ff"]}`. A live screen-registered fill uses `{"picture":"host"}`. Stroke `trim:[start,end]` uses arc-length fractions. Text `spans:[{range:[0,2],font:"body",fill:"#ff0000"}]` address logical graphemes, with an exclusive end. Distribute `title.words` or `title.chars` in the text's local coordinates.
+- Keep a video occurrence available with `show:false`. Place its picture with `{type:"compose.video",id:"screen",clip:"host",parent:"panel"}`. Audio stays on the original occurrence. A plate's `size` is its live local canvas in pixels. Set `width` in stage units inside an unbound group.
+- Transition nodes take sibling IDs `a` and `b`, `at` and `until`. Only A paints before the interval, only B afterwards. The default dissolve interpolates linear premultiplied color. For a mask use `keep:"title.word[0].coverage"`, optional pixel `expand` (negative erodes), `tint` and `mix`. Expansion requires vector coverage. Both pictures must cover the interval. Audio remains independent of the cut.

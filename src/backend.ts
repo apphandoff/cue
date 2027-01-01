@@ -82,14 +82,20 @@ function affected(dir:string,old:Project,p:Project,paths:string[]) {
   const ids=new Set(paths.map(key=>key.split(".")[0])),ranges:Range[]=[];
   for(const project of [old,p]){
     const s=new Session(dir,project);
+    const readers=new Map<string,string[]>();
+    for(const dep of s.list)for(const ref of links(dep)){
+      if(!readers.has(ref))readers.set(ref,[]);
+      readers.get(ref)!.push(dep.id);
+    }
     for(const key of ids) {
       const n=project.nodes[key];
-      if(n?.type==="motion")ids.add(n.target.split(".")[0]);
-      if(n?.type==="distribute_collection")ids.add(n.items);
+      if(n?.type==="motion"||n?.type==="property_relationship")ids.add(n.target.split(".")[0]);
+      if(n?.type==="distribute_collection")ids.add(n.items.split(".")[0]);
+      if(n?.type==="use")for(const [id,o] of Object.entries(project.origins??{}))if(o.instance===n.id)ids.add(id);
       if(n?.type==="collection")for(const {ref} of n.slots)ids.add(ref);
-      for(const dep of s.list) {
-        if(links(dep).has(key))ids.add(dep.id);
-        if(n&&mediaNode(n)&&controls(dep).some(t=>{const a=selector(t);return a&&dialogue(project,a.clip)===key}))ids.add(dep.id);
+      for(const reader of readers.get(key)??[])ids.add(reader);
+      if(n&&mediaNode(n))for(const dep of s.list) {
+        if(controls(dep).some(t=>{const a=selector(t);return a&&dialogue(project,a.clip)===key}))ids.add(dep.id);
       }
     }
     for(const id of ids) {
@@ -146,7 +152,7 @@ export async function execute(directory:string,input:Request,opt:ExecuteOptions=
     }
     await verifyAssets(old,signal,new Set(Object.keys(old.fonts)));
     if(r.op==="apply") {
-      const {project:p,patch,changed}=applyDirect(old,{add:r.add as GraphMutation["add"],set:r.set,remove:r.remove});
+      const {project:p,patch,changed}=applyDirect(old,{add:r.add as GraphMutation["add"],set:r.set,remove:r.remove,unset:r.unset});
       const s=new Session(dir,p);
       invalidate(s);
       let diagnostics:Diagnostic[];

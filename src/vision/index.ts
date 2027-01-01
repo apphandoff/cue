@@ -62,7 +62,7 @@ function profile(req: VisionRequest): {provider: string, models: string[], modul
 
 /** Resolve the Python executable before launching. On Windows killing py.exe alone
  * would otherwise leave an orphan process writing into the cancelled job. */
-async function runtime(python = defaultPython, required = ['av','cv2','numpy','scipy'], signal?: AbortSignal, directml=false) {
+async function runtime(python = defaultPython, required = ['av','cv2','numpy'], signal?: AbortSignal, directml=false) {
   try {
     const script = "import sys,json,importlib.metadata as p,importlib.util as i;mods=json.loads(sys.argv[1]);print(json.dumps([sys.executable,sys.version.split()[0],{k:p.version(v) if i.find_spec(k) else None for k,v in mods.items()}]))"
     const names: Record<string,string> = {cv2:'opencv-python', onnxruntime:directml?'onnxruntime-directml':'onnxruntime'}
@@ -76,7 +76,7 @@ async function runtime(python = defaultPython, required = ['av','cv2','numpy','s
 }
 export async function visionCapabilities(options: Partial<VisionOptions> = {}) {
   const models = await catalog()
-  const runtimeInfo = await runtime(options.python,['av','cv2','numpy','scipy','mediapipe','onnxruntime'], options.signal).catch(() => undefined)
+  const runtimeInfo = await runtime(options.python,['av','cv2','numpy','mediapipe','onnxruntime'], options.signal).catch(() => undefined)
   const available: Record<string,boolean> = {}
   for (const [id,m] of Object.entries(models)) {
     available[id] = await shaFile(path.join(modelRoot(options.modelDir),m.name), options.signal).catch(()=>null) === m.sha256
@@ -254,7 +254,6 @@ export async function prepareVision(req: VisionRequest, opt: VisionOptions): Pro
     throw new VisionError('vision_provider_unavailable','Requested method is unavailable for this evidence type',req.provider, 'Select a supported method explicitly.')
   const {path:sourcePath,...source} = req.source
   const packages = ['av','cv2','numpy']
-  if (req.kind==='track_surface') packages.push('scipy')
   if (provider==='mediapipe') packages.push('mediapipe')
   const dml=path.join(modelRoot(opt.modelDir),'.depth-runtime','Scripts','python.exe')
   const useDml=req.kind==='reconstruct' && process.platform==='win32' && !opt.python && !!(await stat(dml).catch(()=>null))

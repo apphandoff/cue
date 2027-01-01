@@ -88,6 +88,14 @@ test("compiled controls follow the project clock across fractional keys, steps a
       { at: "0s", value: -.5 }, { at: "24000.5samples", value: .25 }, { at: "45678samples", value: 1 }
     ] }
   ] });
+  const layers=applyDirect(project,{add:[
+    {id:"boost",target:"voice.gain",mode:"add",keys:[{at:"0s",value:2},{at:"1s",value:4}]},
+    {id:"width",target:"voice.pan",mode:"multiply",keys:[{at:"0s",value:.5},{at:"1s",value:.5}]}
+  ]}).project;
+  const layered=new Session(dir,layers);
+  const [mixed]=layered.spans();
+  assert(typeof mixed.gain==="function"&&typeof mixed.pan==="function");
+  assert.equal(mixed.gain,layered.spans()[0].gain);
   const session = new Session(dir, project);
   const [{ gain, pan }] = session.spans();
   assert(typeof gain === "function" && typeof pan === "function");
@@ -97,6 +105,10 @@ test("compiled controls follow the project clock across fractional keys, steps a
     assert(node.type === "audio");
     assert.equal(pan(i), node.pan);
     assert.equal(gain(i), node.gain);
+    const updated=layered.at([i,HZ]).node("voice");
+    assert(updated.type==="audio");
+    assert.equal(mixed.pan(i),pan(i)*.5);
+    assert(Math.abs(mixed.gain(i)-updated.gain!)<1e-12);
   }
 }));
 
