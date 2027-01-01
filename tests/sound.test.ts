@@ -8,6 +8,9 @@ import { mixAudio, validateAudio, prepareAudio, mergeAudioEvidence, HZ, type Aud
 import { observedPauses } from "../src/sound/prepare.js";
 import { encodeSpeechWindow, reconcileWindows, sourceWords, speechWindows } from "../src/sound/remote.js";
 import { survivingTokenIds } from "../src/sound/words.js";
+import { newProject, register } from "../src/project.js";
+import { applyDirect } from "../src/direct.js";
+import { Session } from "../src/evaluation.js";
 import { AudioSession, fileHash } from "../src/sound/io.js";
 
 function ffmpeg(...args: string[]) {
@@ -73,14 +76,41 @@ test("synchronous split and range replay, automated gain, pan, duck and retime",
   assert.equal(decodedHash(cold), decodedHash(full));
 }));
 
+test("compiled controls follow the project clock across fractional keys, steps and seeks", () => temporary(async dir => {
+  const p = newProject({ range: ["0s", "1s"] });
+  await register(dir, p, { source: { path: fixture(dir, "source", "0.1", 1) } }, dir);
+  const { project } = applyDirect(p, { add: [
+    { id: "voice", type: "audio", asset: "source" },
+    { id: "volume", target: "voice.gain", ease: { bezier: [.3, .4, .75, .9] }, keys: [
+      { at: "10samples", value: -3 }, { at: "500.5ms", value: 0 }, { at: "47000samples", value: -7 }
+    ] },
+    { id: "position", target: "voice.pan", ease: "step", keys: [
+      { at: "0s", value: -.5 }, { at: "24000.5samples", value: .25 }, { at: "45678samples", value: 1 }
+    ] }
+  ] });
+  const session = new Session(dir, project);
+  const [{ gain, pan }] = session.spans();
+  assert(typeof gain === "function" && typeof pan === "function");
+  assert.equal(session.spans()[0].gain, gain);
+  for (const i of [100, 24000, 24001, 24024, 24025, 45678, 17, 47999, 0, 45677]) {
+    const node = session.at([i, HZ]).node("voice");
+    assert(node.type === "audio");
+    assert.equal(pan(i), node.pan);
+    assert.equal(gain(i), node.gain);
+  }
+}));
+
 test("duck follows mapped pre-fader RMS, preserves silence and decays in dB", () => temporary(async dir => {
   const voice = fixture(dir, "trigger", "if(between(t\\,0.4\\,1.2)\\,0.4\\,0)");
   const bed = fixture(dir, "bed", "0.16");
   const out = join(dir, "duck.wav");
-  const spans: AudioSpan[] = [
-    { ...span(voice, "host", 2 * HZ), gain: -200 },
-    { ...span(bed, "bed", 2 * HZ), pan: -1, duck: "host", reduction: 9 },
-  ];
+  const p = newProject({ range: ["0s", "2s"] });
+  await register(dir, p, { voice: { path: voice }, music: { path: bed } }, dir);
+  const { project } = applyDirect(p, { add: [
+    { id: "host", type: "audio", asset: "voice", gain: -200 },
+    { id: "bed", type: "audio", asset: "music", pan: -1, duck: "host", reduction: 9 }
+  ] });
+  const spans = new Session(dir, project).spans();
   await mixAudio(spans, { start: 0, end: 2 * HZ, out });
   const db = measure(out, "asetnsamples=n=480:p=0", "1.Peak_level");
   assert(Math.abs(db[15].level - 20 * Math.log10(0.16)) < .001);

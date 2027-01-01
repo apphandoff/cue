@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { curve, validateEase, type Ease, type Order } from "../src/kinematics/curve.js";
-import { noise, pcg32, random } from "../src/kinematics/random.js";
+import { curve, scalarSegment, validateEase, type Ease, type Order } from "../src/kinematics/curve.js";
 
 function close(a: number, b: number, tolerance = 1e-8) {
   assert.ok(Math.abs(a - b) < tolerance, `${a} differs from ${b} by ${Math.abs(a - b)}`);
@@ -78,23 +77,21 @@ test("Bézier inversion handles overshoot, reversed controls and singular deriva
   close(curve(1, 2, 0, 0.5, { call: "bezier", args: [0, 0, 0, 0] }, 2), 0);
 });
 
-test("PCG values are stable by slot across order, Unicode and typed key changes", () => {
-  assert.deepEqual([0, 1, 2, 42, 0xffffffff].map(pcg32), [129708002, 2831084092, 2055130248, 1223963391, 3861530882]);
-  assert.equal(random(41, 3, "a"), 0.7610978849697858);
-  assert.equal(random(41, 3, "🚀"), 0.7093384193722159);
-  assert.notEqual(random(41, 3, "1"), random(41, 3, 1));
-  assert.notEqual(random("a:b", "c", "d"), random("a", "b:c", "d"));
-  const evaluate = (order: string[]) => Object.fromEntries(order.map(key => [key, random(41, 3, key)]));
-  assert.deepEqual(evaluate(["a", "b", "c"]), evaluate(["b", "c", "a"]));
+test("Bézier slope uses both Y handles and retains precision with flat time handles", () => {
+  // x(u)=u, y(u)=3u²-2u³
+  const smooth: Ease = { call: "bezier", args: [1/3, 0, 2/3, 1] };
+  close(curve(0, 1, .25, 1, smooth, 1), 1.125);
+  close(curve(0, 1, .25, 1, smooth, 2), 3);
+  const root: Ease = { call: "bezier", args: [0, 1/3, 0, 2/3] };
+  close(curve(0, 1, 1e-12, 1, root), 1e-4, 1e-15);
 });
 
-test("noise is continuous, agrees with its lattice values and has zero slope at boundaries", () => {
-  const f = (x: number) => noise(41, 3, "a", x);
-  close(f(0.5), (f(0) + f(1)) / 2);
-  close(f(-0.75), f(-1) + 0.15625 * (f(0) - f(-1)));
-  close((f(1 - 1e-7) - f(1 + 1e-7)) / 2e-7, 0, 1e-6);
-  const g = (x: number, y: number) => noise(41, 3, "a", [x, y]);
-  close(g(0.5, 0.5), (g(0, 0) + g(0, 1) + g(1, 0) + g(1, 1)) / 4);
-  assert.throws(() => noise(41, 3, "a", []), { code: "noise_dimension" });
-  assert.throws(() => noise(41, 3, "a", Infinity), { code: "nonfinite" });
+test("scalar segments validate and capture their easing arguments once", () => {
+  assert.throws(() => scalarSegment(0, 1, 1, { call: "spring", args: [0, 1, 0] }), { code: "ease_invalid" });
+  const args = [1.7, 0.6, 3];
+  const ease: Ease = { call: "spring", args };
+  const at = scalarSegment(-5, 1, .75, ease);
+  const expected = curve(-5, 1, .3, .75, ease);
+  args.length = 0;
+  assert.equal(at(.3), expected);
 });

@@ -84,15 +84,16 @@ function bezier(x: number, x1: number, y1: number, x2: number, y2: number, d: Or
     if (d === 1 && !y1 && x2) return y2 / x2;
     return undefinedDerivative(d, "A vertical or singular Bézier endpoint has no finite derivative of this order.");
   }
-  let lo = 0, hi = 1, u = 0;
-  if (x > 0) {
-    for (let i = 0; i < 55; i++) {
-      u = (lo + hi) / 2;
-      const t = cubic(x1, x2, u, 0);
-      if (t === x || u === lo || u === hi) break;
-      if (t < x) lo = u;
-      else hi = u;
-    }
+  // Bracket Newton's step to retain precision near flat time handles.
+  let lo = 0, hi = 1, u = x;
+  for (let i = 0; i < 55; i++) {
+    const t = cubic(x1, x2, u, 0);
+    if (t === x) break;
+    if (t < x) lo = u;
+    else hi = u;
+    const next = u + (x - t) / cubic(x1, x2, u, 1);
+    if (Math.abs(next - u) <= Number.EPSILON * u) break;
+    u = next > lo && next < hi ? next : (lo + hi) / 2;
   }
   if (d === 0) return cubic(y1, y2, u, 0);
   const dx = cubic(x1, x2, u, 1), dy = cubic(y1, y2, u, 1);
@@ -125,9 +126,8 @@ function springState(q0: number, v0: number, w: number, z: number, t: number): [
   return [q, v, -w2 * q - 2 * decay * v];
 }
 
-function sample(a: number, b: number, elapsed: number, duration: number, ease: Ease, d: Order, i: number): number {
-  finite(a, "from");
-  finite(b, "to");
+function sample(a: number, b: number, elapsed: number, duration: number, ease: Ease, d: Order, i: number,
+                endState?: ReturnType<typeof springState>): number {
   if (elapsed < 0 || elapsed > duration || (d === 0 && (elapsed === 0 || elapsed === duration))) {
     return d ? 0 : elapsed <= 0 ? a : b;
   }
@@ -157,9 +157,28 @@ function sample(a: number, b: number, elapsed: number, duration: number, ease: E
   const w = (args[0] as number) * 2 * Math.PI, z = args[1] as number, velocity = component(args[2], i);
   if (d === 1 && elapsed === duration) return 0;
   const state = springState(-delta, velocity, w, z, elapsed);
-  const terminal = springState(-delta, velocity, w, z, duration);
+  const terminal = endState ?? springState(-delta, velocity, w, z, duration);
   const correction = -h01(x, d) * terminal[0] - h11(x, d) * duration * terminal[1];
   return (d === 0 ? b : 0) + state[d] + correction / units;
+}
+
+function checkDuration(duration: number) {
+  if (finite(duration, "duration") <= 0) throw new MotionError("key_order", "Segment duration must be positive.", { duration });
+}
+
+/** Resolve a scalar segment once for repeated, sample-accurate evaluation. */
+export function scalarSegment(a: number, b: number, duration: number, ease: Ease) {
+  finite(a, "from");
+  finite(b, "to");
+  checkDuration(duration);
+  validateEase(ease, 1);
+  let terminal: ReturnType<typeof springState> | undefined;
+  if (typeof ease !== "string") {
+    const args = ease.args.map(v => component(v, 0));
+    ease = { call: ease.call, args };
+    if (ease.call === "spring") terminal = springState(a - b, args[2], args[0] * 2 * Math.PI, args[1], duration);
+  }
+  return (elapsed: number) => sample(a, b, elapsed, duration, ease, 0, 0, terminal);
 }
 
 /**
@@ -172,15 +191,17 @@ export function curve(p0: readonly number[], p1: readonly number[], elapsed: num
 export function curve(p0: Numeric, p1: Numeric, elapsed: number, duration: number, ease?: Ease, order?: Order): number | number[];
 export function curve(p0: Numeric, p1: Numeric, elapsed: number, duration: number, ease: Ease = "smooth", order: Order = 0): number | number[] {
   finite(elapsed, "elapsed");
-  if (finite(duration, "duration") <= 0) throw new MotionError("key_order", "Segment duration must be positive.", { duration });
+  checkDuration(duration);
   if (![0, 1, 2].includes(order)) throw new MotionError("derivative_order", "Expected derivative order 0, 1 or 2.");
+  const at = (a: number, b: number, i: number) =>
+    finite(sample(finite(a, "from"), finite(b, "to"), elapsed, duration, ease, order, i), "curve");
   if (typeof p0 === "number" && typeof p1 === "number") {
     validateEase(ease, 1);
-    return finite(sample(p0, p1, elapsed, duration, ease, order, 0), "curve");
+    return at(p0, p1, 0);
   }
   if (!Array.isArray(p0) || !Array.isArray(p1) || !p0.length || p0.length !== p1.length) {
     throw new MotionError("value_shape", "Endpoints must be scalars or vectors of the same dimension.");
   }
   validateEase(ease, p0.length);
-  return Array.from(p0, (a, i) => finite(sample(a, p1[i], elapsed, duration, ease, order, i), "curve"));
+  return Array.from(p0, (a, i) => at(a, p1[i], i));
 }

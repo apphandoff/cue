@@ -4,9 +4,9 @@ import {resolve} from "./anchors.js";
 import {linear,mediaNode,visible,type Instant,type Channel,type Node,type Visual,type Style} from "./graph.js";
 import {fail} from "./errors.js";
 import {mapOccurrence,audioSpans,sourceAt,mapLinear,type Occurrence} from "./editorial.js";
-import {curve,validateEase,type Numeric,type Ease} from "./kinematics/curve.js";
+import {curve,scalarSegment,validateEase,type Numeric,type Ease} from "./kinematics/curve.js";
 import {sampleAt,streamRange,type Pair} from "./media/index.js";
-import {validateAudio,type AudioSpan} from "./sound/index.js";
+import {HZ,validateAudio,type AudioSpan} from "./sound/index.js";
 import type {Layout} from "./ink/index.js";
 import type {Project,Part} from "./project.js";
 import {hash} from "./io.js";
@@ -159,21 +159,25 @@ export class Session {
   private control(id:string,k:"gain"|"pan",initial:number) {
     const w=this.writers.get(id)?.find(w=>w.target===id+"."+k);
     if(!w)return initial;
-    const d=this.driver(w),keys=d.keys.map(x=>({at:value(mul(x.at,[48000,1])),value:x.value as number}));
-    return (sample:number)=>{
-      // Seek to the first key at or after this sample. Mixes can begin
-      // mid-segment and join checks may visit the same span out of order.
-      let j=0,end=keys.length;
-      while(j<end){
-        const mid=Math.floor((j+end)/2);
-        if(keys[mid].at<sample)j=mid+1;
-        else end=mid;
-      }
-      if(j===keys.length)return keys[j-1].value;
-      if(!j||keys[j].at===sample)return keys[j].value;
-      const a=keys[j-1],b=keys[j];
-      return curve(a.value,b.value,(sample-a.at)/48000,(b.at-a.at)/48000,d.ease);
-    };
+    return this.cached("control/"+w.id,()=>{
+      const d=this.driver(w);
+      const keys=d.keys.map(x=>({at:value(mul(x.at,[HZ,1])),value:x.value as number}));
+      const last=keys[keys.length-1];
+      const segments=keys.slice(1).map((b,i)=>{
+        const a=keys[i];
+        return scalarSegment(a.value,b.value,(b.at-a.at)/HZ,d.ease);
+      });
+      let i=0;
+      return (sample:number)=>{
+        // Reuse the current segment during playback. Range renders and join
+        // checks can seek in either direction without accumulating time drift.
+        if(sample<=keys[0].at)return keys[0].value;
+        if(sample>=last.at)return last.value;
+        while(sample>keys[i+1].at)i++;
+        while(sample<keys[i].at)i--;
+        return segments[i]((sample-keys[i].at)/HZ);
+      };
+    });
   }
   spans():AudioSpan[] {
     const spans:AudioSpan[]=[];
@@ -192,7 +196,8 @@ export class Session {
           return out?[{...piece,out,source:out.map(t=>mapLinear(t,piece.out,piece.source)) as Range}]:[];
         })};
       }
-      spans.push(...audioSpans(play,{gain:this.control(n.id,"gain",n.gain??0),pan:this.control(n.id,"pan",n.pan??0),fade}));
+      spans.push(...audioSpans(play,{gain:this.control(n.id,"gain",n.gain??0),pan:this.control(n.id,"pan",n.pan??0),
+        duck:n.duck,reduction:n.reduction,fade}));
     }
     validateAudio(spans);
     return spans;
