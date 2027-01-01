@@ -43,20 +43,24 @@ export interface FontState {
   font: hb.Font;
   outlines: Map<number, Outline>;
 }
-const references = new WeakMap<FontRef, FontState>();
-const recent = new Map<string, FontState>();
+// An open project can outlive cache eviction. Retain only JS bytes with
+// its references so an old handle can reopen a face synchronously.
+const sources = new WeakMap<FontRef, Buffer>();
+const recent = new Map<string, FontState & { bytes: Buffer }>();
 
 function key({ digest, face, variations }: FontRef) {
   return JSON.stringify([digest, face, Object.entries(variations).sort()]);
 }
 
 export function loadedFont(ref: FontRef): FontState {
-  const found = references.get(ref) ?? recent.get(key(ref));
-  if (!found) {
+  const found = recent.get(key(ref));
+  if (found) return found;
+  const bytes = sources.get(ref);
+  if (!bytes) {
     throw new InkError("font_not_loaded", "The pinned font is not loaded.", { digest: ref.digest },
       "Load the registered font before shaping this run.");
   }
-  return found;
+  return activate(bytes, ref.face, () => ref).state;
 }
 
 function invalid(message: string, observed: Record<string, unknown> = {}): never {
@@ -135,7 +139,7 @@ function woff(bytes: Buffer): Buffer {
   return font;
 }
 
-async function readFace(bytes: Buffer, index: number): Promise<hb.Face> {
+async function unpack(bytes: Buffer, index: number): Promise<Buffer> {
   if (!Number.isSafeInteger(index) || index < 0) invalid("Invalid face index.", { index });
   try {
     if (bytes.length < 20) invalid("Font header is truncated.");
@@ -147,11 +151,7 @@ async function readFace(bytes: Buffer, index: number): Promise<hb.Face> {
     }
     const count = bytes.toString("ascii", 0, 4) === "ttcf" ? bytes.readUInt32BE(8) : 1;
     if (index >= count) invalid("Face index is outside the font collection.", { index, count });
-    const face = new hb.Face(new hb.Blob(bytes), index);
-    if (!face.referenceTable("head") || !face.referenceTable("cmap") || !face.referenceTable("maxp")) {
-      invalid("Missing required OpenType tables.");
-    }
-    return face;
+    return bytes;
   } catch (e) {
     if (e instanceof InkError) throw e;
     return invalid("Could not decompress or read font tables.");
@@ -198,14 +198,37 @@ function axes(face: hb.Face, input: FontDescriptor): Record<string, number> {
   return Object.fromEntries(Object.entries(metadata).map(([tag, axis]) => [tag, values[tag] ?? axis.default]));
 }
 
-function remember(ref: FontRef, face: hb.Face): void {
-  const font = new hb.Font(face);
-  font.setVariations(Object.entries(ref.variations).map(([tag, value]) => new hb.Variation(tag, value)));
-  font.setScale(face.upem, face.upem);
-  const state = { face, font, outlines: new Map<number, Outline>() };
-  references.set(ref, state);
-  if (recent.size >= 64) recent.delete(recent.keys().next().value!);
-  recent.set(key(ref), state);
+function activate(bytes: Buffer, index: number, identify: (face: hb.Face) => FontRef) {
+  const blob = new hb.Blob(bytes);
+  let face: hb.Face | undefined, font: hb.Font | undefined;
+  try {
+    face = new hb.Face(blob, index);
+    if (!face.referenceTable("head") || !face.referenceTable("cmap") || !face.referenceTable("maxp")) {
+      invalid("Missing required OpenType tables.");
+    }
+    const ref = identify(face), id = key(ref);
+    let state = recent.get(id);
+    if (!state) {
+      font = new hb.Font(face);
+      font.setVariations(Object.entries(ref.variations).map(([tag, value]) => new hb.Variation(tag, value)));
+      font.setScale(face.upem, face.upem);
+      if (recent.size >= 64) {
+        const [old, evicted] = recent.entries().next().value!;
+        recent.delete(old);
+        evicted.font.destroy();
+        evicted.face.destroy();
+      }
+      state = { face, font, bytes, outlines: new Map() };
+      recent.set(id, state);
+      face = font = undefined; // the cache now owns both handles
+    }
+    sources.set(ref, state.bytes);
+    return { ref, state };
+  } finally {
+    font?.destroy();
+    face?.destroy();
+    blob.destroy();
+  }
 }
 
 export async function resolveFont(input: FontDescriptor, root = process.cwd()): Promise<FontRef> {
@@ -215,8 +238,7 @@ export async function resolveFont(input: FontDescriptor, root = process.cwd()): 
   const file = input.path ? path.resolve(root, input.path) : await packaged(input);
   const { bytes, digest } = await source(file);
   const index = input.face ?? 0;
-  const face = await readFace(bytes, index);
-  const ref: FontRef = {
+  return activate(await unpack(bytes, index), index, face => ({
     ...(input.fontPackage ? { fontPackage: input.fontPackage, subset: input.subset ?? "latin", style: input.style ?? "normal" } : {}),
     ...(input.weight !== undefined ? { weight: input.weight } : {}),
     ...(input.style !== undefined ? { style: input.style } : {}),
@@ -224,9 +246,7 @@ export async function resolveFont(input: FontDescriptor, root = process.cwd()): 
     path: file, digest, bytes: bytes.length, face: index, upem: face.upem,
     family: face.getName(16, "en") || face.getName(1, "en") || path.basename(file),
     variations: axes(face, input), engine: { ...shapingRuntime },
-  };
-  remember(ref, face);
-  return ref;
+  })).ref;
 }
 
 /** Verify identity even on a warm hit. Never put native pointers in the project. */
@@ -239,12 +259,11 @@ export async function loadFont(ref: FontRef): Promise<FontRef> {
       "Use the pinned Node, Unicode and shaping versions to reopen the project.");
   }
   const state = recent.get(key(ref));
-  if (state) references.set(ref, state);
-  else {
-    const face = await readFace(bytes, ref.face);
+  if (state) sources.set(ref, state.bytes);
+  else activate(await unpack(bytes, ref.face), ref.face, face => {
     axes(face, ref);
-    remember(ref, face);
-  }
+    return ref;
+  });
   return ref;
 }
 

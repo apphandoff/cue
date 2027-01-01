@@ -298,15 +298,20 @@ function baseLayout(input: ShapeOptions, fonts: Fonts, chains: Chains, settings:
       const extents = font.hExtents();
       line.ascender = Math.max(line.ascender, extents.ascender / upem);
       line.descender = Math.min(line.descender, extents.descender / upem);
-      const buffer = new hb.Buffer();
       const begin = chars[start].utf16[0], finish = chars[end - 1].utf16[1];
-      buffer.addText(text, begin, finish - begin);
-      buffer.setLanguage(language);
-      buffer.setDirection(level % 2 ? hb.Direction.RTL : hb.Direction.LTR);
-      buffer.setScript(script);
-      buffer.setClusterLevel(hb.ClusterLevel.MONOTONE_GRAPHEMES);
-      hb.shape(font, buffer, settings);
-      const glyphData = buffer.getGlyphInfosAndPositions();
+      const buffer = new hb.Buffer();
+      let glyphData;
+      try {
+        buffer.addText(text, begin, finish - begin);
+        buffer.setLanguage(language);
+        buffer.setDirection(level % 2 ? hb.Direction.RTL : hb.Direction.LTR);
+        buffer.setScript(script);
+        buffer.setClusterLevel(hb.ClusterLevel.MONOTONE_GRAPHEMES);
+        hb.shape(font, buffer, settings);
+        glyphData = buffer.getGlyphInfosAndPositions();
+      } finally {
+        buffer.destroy();
+      }
       const starts = [...new Set(glyphData.map(g => offsets[g.cluster]))].sort((a, b) => a - b);
       const ends = new Map(starts.map((from, i) => [from, starts[i + 1] ?? end]));
       const ordinals = new Map<number, number>();

@@ -7,7 +7,8 @@
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
-    "cue": "tsx src/cli.ts"
+    "cue": "tsx src/cli.ts",
+    "postinstall": "node src/ink/patch-harfbuzz.mjs"
   },
   "engines": {
     "node": ">=20"

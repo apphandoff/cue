@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import * as hb from "harfbuzzjs";
 import {
-  InkError, bounds, loadFont, mesh, remapPart, resolveFont, select, shapeOutline, shapeText,
+  InkError, bounds, loadedFont, loadFont, mesh, remapPart, resolveFont, select, shapeOutline, shapeText,
   type Layout, type ShapeOptions,
 } from "../src/ink/index.js";
 
@@ -163,4 +164,37 @@ test("part reconciliation follows unique words, mandatory grapheme matches and u
   }
   assert.throws(() => remapPart(layout("office"), layout("office", { features: { liga: false } }), "glyph", 1), { code: "part_orphaned" });
   assert.throws(() => remapPart(layout("A"), layout("A", { font: "serif" }), "glyph", 0), { code: "part_orphaned" });
+});
+
+test("HarfBuzz releases transient handles, including rejected variants and failed runs", async t => {
+  const blob = new hb.Blob(new Uint8Array([1]));
+  assert.ok(blob.ptr);
+  blob.destroy();
+  blob.destroy();
+  assert.equal(blob.ptr, 0);
+
+  const axes = t.mock.method(hb.Face.prototype, "getAxisInfos");
+  await assert.rejects(resolveFont({ path: fonts.serif.path, weight: 1100 }), { code: "font_variant_missing" });
+  assert.equal((axes.mock.calls[0].this as hb.Face).ptr, 0);
+
+  const read = t.mock.method(hb.Buffer.prototype, "getGlyphInfosAndPositions");
+  layout("First run");
+  assert.equal((read.mock.calls[0].this as hb.Buffer).ptr, 0);
+  read.mock.mockImplementationOnce(() => { throw Error("read failed"); });
+  assert.throws(() => layout("Failed run"), /read failed/);
+  assert.equal((read.mock.calls.at(-1)!.this as hb.Buffer).ptr, 0);
+});
+
+test("font eviction releases native handles and a live project can still shape fresh text", async () => {
+  const old = loadedFont(fonts.display);
+  const alias = await resolveFont({ path: fonts.display.path });
+  assert.equal(loadedFont(alias), old);
+  for (let weight = 400; weight < 464; weight++) {
+    await resolveFont({ path: fonts.serif.path, weight });
+  }
+  assert.equal(old.font.ptr, 0);
+  assert.equal(old.face.ptr, 0);
+  assert.ok(layout("After eviction").advance > 0);
+  assert.ok(loadedFont(alias).font.ptr);
+  assert.equal(loadedFont(alias), loadedFont(fonts.display));
 });
