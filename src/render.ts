@@ -13,7 +13,7 @@ import {mixAudio} from "./sound/index.js";
 import {Gpu} from "./renderer/browser.js";
 import {type DeviceInfo} from "./renderer/plan.js";
 import {verifyWav} from "./delivery/wav.js";
-import {encodePictures,mux,stillPixels} from "./delivery/index.js";
+import {stagePictures,mux,checkPicture} from "./delivery/index.js";
 import {Picture,type FrameBundle} from "./picture.js";
 import {Session} from "./evaluation.js";
 import {checkBinaries} from "./media/ffprobe.js";
@@ -116,9 +116,9 @@ class Executor {
   async *frames(batch:FrameBundle[],transfer:"bt709"|"srgb",through:Map<string,number>,progress:(i:number)=>void){
     const opening=this.start();
     // Never let an encoder stall queue the whole film in Chromium. At higher
-    // resolutions reduce the window for RGBA + worst-case QOI per picture.
+    // resolutions reduce the window for the raw RGBA readbacks.
     const [w,h]=batch[0].plan.size;
-    const depth=Math.max(1,Math.min(4,Math.floor(96*1024*1024/(w*h*9))));
+    const depth=Math.max(1,Math.min(4,Math.floor(96*1024*1024/(w*h*4))));
     const pending:Promise<Buffer>[]=[];
     let completed=0;
     const retire=new Map<string,number>(),lastMesh=new Map<string,number>();
@@ -215,12 +215,11 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
       const tmp=temporary(out);
       try{
         for await(const packet of executor.frames([bundle],transfer,evalThrough([bundle]),()=>progress?.("render",1,1,"frames"))){
-          const bytes=await stillPixels(packet,size,signal);
-          await sharp(bytes,{raw:{width:size[0],height:size[1],channels:4}}).png({compressionLevel:4}).toFile(tmp);
+          checkPicture(packet,size);
+          const info=await sharp(packet,{raw:{width:size[0],height:size[1],channels:4}}).png({compressionLevel:2}).toFile(tmp);
+          if(info.width!==size[0]||info.height!==size[1]||info.channels!==4)
+            fail("png_invalid","PNG encoder returned unexpected dimensions or channels.",{},4);
         }
-        const decoded=await sharp(tmp).raw().toBuffer({resolveWithObject:true});
-        if(decoded.info.width!==size[0]||decoded.info.height!==size[1]||decoded.info.channels!==4)
-          fail("png_invalid","PNG decode failed size or color checks.",{},4);
         const digest=await fileDigest(tmp,signal);
         checkAbort(signal);fs.renameSync(tmp,out);
         return {result:{path:out,digest,at,transfer,size,samples:plan.samples,sources:provenance(p,plan.samples),frame:plan.index,
@@ -245,7 +244,7 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
         for(const sample of bundle.plan.samples)refs.set(sample.key,sample);
         counts.add(bundle.plan.exposures.length);
         const key=hash([v,fps,bundle.plan]);
-        const file=path.join(directory,key+".h264");
+        const file=path.join(directory,key+".yuv");
         const existing=(!req.cache||req.cache==="use")?validCache(file,key):undefined;
         const hit=existing&&existing.digest===await fileDigest(file,signal);
         const entry={key,digest:hit?existing.digest:"",start:i,end:i+1,cached:!!hit,path:file};
@@ -285,10 +284,10 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
           yield* executor.frames(batch,"bt709",through,j=>progress?.("video",reused+i+j+1,frames,"frames"));
         }
       }
-      const encoder=misses.length?await encodePictures({out:staging,size,fps,frames:misses.length,pictures:pictures(),signal}):undefined;
+      if(misses.length)await stagePictures({out:staging,size,fps,frames:misses.length,pictures:pictures(),signal});
       const closing=executor.close();
       for(const [i,{entry}] of misses.entries()){
-        entry.path=path.join(staging,String(i).padStart(8,"0")+".h264");
+        entry.path=path.join(staging,String(i).padStart(8,"0")+".yuv");
       }
       await closing;
       checkAbort(signal);
@@ -300,7 +299,7 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
       // mux and decode. Publishing a verified export has already succeeded.
       if(req.cache!=="off")try{
         for(const {entry} of misses){
-          const file=path.join(directory,entry.key+".h264");
+          const file=path.join(directory,entry.key+".yuv");
           fs.renameSync(entry.path,file);
           writeJSON(file+".json",{key:entry.key,digest:entry.digest});
         }
@@ -311,7 +310,7 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
       progress?.("published",1,1,"movie");
       return {result:{...result,fps,size,range,frames,indices:[start,end],audio:temporaryMix&&audio?{...audio,path:undefined}:audio,
         sources:provenance(p,[...refs.values()]),
-        subjectArtifacts:[...checked],device:executor.info,shutter:[...counts],versions:v,encoder,
+        subjectArtifacts:[...checked],device:executor.info,shutter:[...counts],versions:v,encoder:result.command,
         chunks:chunks.map(({path,...entry})=>entry),reused},diagnostics};
     }finally{fs.rmSync(staging,{recursive:true,force:true,maxRetries:5})}
   }finally{

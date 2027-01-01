@@ -9,7 +9,7 @@ export interface VideoSpec {
 }
 
 export interface ChunkRequest extends VideoSpec {
-  /** One lossless picture per presentation, already mapped to BT.709. */
+  /** One raw RGBA8 picture per presentation, already mapped to BT.709. */
   pictures: AsyncIterable<Buffer>;
   out: string;
 }
@@ -24,7 +24,7 @@ export interface MovieSpec extends VideoSpec {
 }
 
 export interface MuxRequest extends MovieSpec {
-  /** One Annex B IDR access unit per presentation in project order. */
+  /** One independent, limited-range BT.709 YUV420p frame per presentation. */
   chunks: readonly {path:string;digest?:string}[];
   out: string;
 }

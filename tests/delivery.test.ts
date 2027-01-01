@@ -4,9 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { auditMovie, stillPixels, encodePictures, mux, type ChunkRequest, type MovieSpec } from "../src/delivery/index.js";
-
-import { encodeQoi } from "../src/renderer/qoi.js";
+import { auditMovie, checkPicture, stagePictures, mux, type ChunkRequest, type MovieSpec } from "../src/delivery/index.js";
 
 const size: [number, number] = [64, 96];
 const fps: [number, number] = [30_000, 1_001];
@@ -22,32 +20,20 @@ async function* pictures(frames = 3) {
     for (let j = 0; j < bytes; j += 4) {
       frame[j] = j % 256; frame[j+1] = n*50; frame[j+2] = 255-n*50; frame[j+3] = 255;
     }
-    yield Buffer.from(encodeQoi(frame, ...size));
+    yield frame;
   }
 }
 async function part(dir: string, overrides: Partial<ChunkRequest> = {}) {
   const req = { size, fps, frames: 3, pictures: pictures(), out: dir, ...overrides };
-  await encodePictures(req);
-  return Array.from({length:req.frames}, (_,i)=>({path:join(req.out,String(i).padStart(8,"0")+".h264")}));
+  await stagePictures(req);
+  return Array.from({length:req.frames}, (_,i)=>({path:join(req.out,String(i).padStart(8,"0")+".yuv")}));
 }
 
-test("lossless picture packets preserve runs, all alpha bytes, index reuse and RGB residuals", () => temporary(async dir => {
-  const pixels = Buffer.alloc(bytes);
-  for (let i=0; i<bytes; i+=4) {
-    const p = i/4;
-    if (p<200) pixels[i+3]=255;
-    else if (p>=330) {
-      pixels[i]=(p*p+3*p)%256;
-      pixels[i+1]=(p+19)%251;
-      pixels[i+2]=(p*17)%239;
-      pixels[i+3]=p<600?p%256:255;
-    }
-  }
-  const packet = Buffer.from(encodeQoi(pixels, ...size, 4)).subarray(4);
-  assert.deepEqual(await stillPixels(packet,size),pixels);
-  const bad=async function*(){ yield packet.subarray(0,-1); };
+test("raw RGBA input rejects partial or surplus frames", () => temporary(async dir => {
+  const bad=async function*(){ yield Buffer.alloc(bytes-1); };
   await assert.rejects(part(dir,{pictures:bad()}),{code:"picture_invalid"});
-  await assert.rejects(stillPixels(packet,[96,64]),{code:"picture_invalid"});
+  assert.throws(()=>checkPicture(Buffer.alloc(bytes+1),size),{code:"picture_invalid"});
+  assert.doesNotThrow(()=>checkPicture(Buffer.alloc(bytes),size));
 }));
 function sound(dir: string, end: number, silence = false) {
   const path = join(dir, "mix.wav");
@@ -58,7 +44,7 @@ function sound(dir: string, end: number, silence = false) {
   return path;
 }
 
-test("independent H.264 pictures retain exact half-frame duration and AAC edit lists", () => temporary(async dir => {
+test("inter-predicted H.264 pictures retain exact half-frame duration and AAC edit lists", () => temporary(async dir => {
   const chunks = await part(dir);
   const samples = 8809;
   const spec: MovieSpec = { size, fps, frames: 6, duration: [11011, 60000], samples, audio: sound(dir, samples) };
@@ -71,7 +57,7 @@ test("independent H.264 pictures retain exact half-frame duration and AAC edit l
   assert.equal(video.stride, 2002);
   assert.equal(video.maxDriftTicks, 0);
   assert.equal(video.changedFrames, 5);
-  assert.equal(video.keyframes, 6);
+  assert.equal(video.keyframes, 1);
   assert.deepEqual(video.color.container, { primaries: 1, transfer: 1, matrix: 1, full_range: false });
   assert.deepEqual(video.color.container, video.color.vui);
   assert(audio);
@@ -115,9 +101,9 @@ test("an aborted producer, truncated input and incompatible soundtrack preserve 
   await assert.rejects(part(dir, { pictures: pictures(4) }), { code: "frame_overrun" });
   const cancel = new AbortController();
   async function* interrupted() {
-    yield Buffer.from(encodeQoi(Buffer.alloc(bytes),...size));
+    yield Buffer.alloc(bytes);
     cancel.abort();
-    yield Buffer.from(encodeQoi(Buffer.alloc(bytes),...size));
+    yield Buffer.alloc(bytes);
   }
   await assert.rejects(part(dir, { pictures: interrupted(), signal: cancel.signal }), { code: "cancelled" });
   const chunks = await part(dir);
@@ -125,7 +111,7 @@ test("an aborted producer, truncated input and incompatible soundtrack preserve 
     size, fps, frames: 3, duration: [3003, 30000], samples: 4805,
     audio: sound(dir, 4700), chunks, out,
   }), { code: "soundtrack_mismatch" });
-  const doubled=join(dir,"doubled.h264");
+  const doubled=join(dir,"doubled.yuv");
   const accessUnit=await readFile(chunks[0].path);
   await writeFile(doubled,Buffer.concat([accessUnit,accessUnit]));
   await assert.rejects(mux({
@@ -141,12 +127,12 @@ test("an aborted producer, truncated input and incompatible soundtrack preserve 
 test("individual display packets decode identically across revision boundaries and fractional tails",()=>temporary(async dir=>{
   const frames=3,duration:[number,number]=[1001,12000],samples=4004;
   const run=async(name:string,n:number,raw:AsyncIterable<Buffer>,span:[number,number],audio?:string)=>{
-    await encodePictures({size,fps,frames:n,out:dir,pictures:raw});
-    const chunks=Array.from({length:n},(_,i)=>({path:join(dir,String(i).padStart(8,"0")+".h264")}));
+    await stagePictures({size,fps,frames:n,out:dir,pictures:raw});
+    const chunks=Array.from({length:n},(_,i)=>({path:join(dir,String(i).padStart(8,"0")+".yuv")}));
     return mux({size,fps,frames:n,chunks,samples:audio?samples:0,audio,duration:span,out:join(dir,name+".mp4")});
   };
   const original=await run("full",frames,pictures(),duration,sound(dir,samples));
-  assert.equal(original.audit.video.keyframes,3);
+  assert.equal(original.audit.video.keyframes,1);
   assert.equal(original.audit.video.maxDriftTicks,0);
   assert.equal(original.audit.audio?.decoded,4004);
   async function* tail(){

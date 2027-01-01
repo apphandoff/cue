@@ -1,7 +1,6 @@
 import http from "node:http";
 import {once} from "node:events";
 import {randomUUID} from "node:crypto";
-import {basename} from "node:path";
 import {fileURLToPath} from "node:url";
 import type {Browser} from "playwright";
 import {WebSocketServer,type WebSocket} from "ws";
@@ -10,11 +9,11 @@ import {checkAbort,fail,CueError} from "../errors.js";
 import type {DeviceInfo,GpuCommand,Mesh,FramePlan} from "./plan.js";
 import type {Picture} from "../media/decode.js";
 
-let scripts:Promise<Map<string,string>>|undefined;
+let script:Promise<string>|undefined;
 function bundle(){
-  const entries=["device","packet"].map(k=>fileURLToPath(new URL("./"+k+".ts",import.meta.url)));
-  return scripts??=build({entryPoints:entries,outdir:".",bundle:true,write:false,target:"es2022",
-    platform:"browser",format:"iife"}).then(b=>new Map(b.outputFiles.map(f=>[basename(f.path),f.text])));
+  const entry=fileURLToPath(new URL("./device.ts",import.meta.url));
+  return script??=build({entryPoints:[entry],bundle:true,write:false,target:"es2022",
+    platform:"browser",format:"iife"}).then(b=>b.outputFiles[0].text);
 }
 function deferred<T>(){
   let resolve!:(v:T)=>void,reject!:(e:Error)=>void;
@@ -54,13 +53,9 @@ export class Gpu {
     const [source,{chromium}]=await Promise.all([bundle(),import("playwright")]);
     const token="/"+randomUUID();
     this.server=http.createServer((req,res)=>{
-      if(req.url===token+"/packet.js"){
-        res.writeHead(200,{"content-type":"text/javascript","cache-control":"no-store"});
-        res.end(source.get("packet.js"));return;
-      }
       if(req.url!==token){res.writeHead(404);res.end();return}
       res.writeHead(200,{"content-type":"text/html","cache-control":"no-store","referrer-policy":"no-referrer"});
-      res.end("<!doctype html><script>"+source.get("device.js")+"</script>");
+      res.end("<!doctype html><script>"+source+"</script>");
     });
     this.server.listen(0,"127.0.0.1");
     await once(this.server,"listening");

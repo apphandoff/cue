@@ -327,8 +327,9 @@ class Device {
     const out=this.target(plan.size,"out"),input=requireValue(pic??sum??null,"exposure");
     this.pass(out,transfer==="srgb"?1:2,input);
     this.release(input);
-    const bytes=new Uint8Array(plan.size[0]*plan.size[1]*4);
-    g.readPixels(0,0,...plan.size,g.RGBA,g.UNSIGNED_BYTE,bytes);
+    // Reserve the serial header in the readback allocation. No RGBA repack.
+    const bytes=new Uint8Array(4+plan.size[0]*plan.size[1]*4);
+    g.readPixels(0,0,...plan.size,g.RGBA,g.UNSIGNED_BYTE,bytes,4);
     this.check("frame "+plan.index);this.release(out);
     return bytes;
   }
@@ -355,20 +356,6 @@ let device:Device;
 const report=(e:unknown)=>socket.send(JSON.stringify({error:e instanceof Error?e.message:String(e)}));
 socket.onopen=()=>{try{device=new Device();socket.send(JSON.stringify(device.info))}catch(e){report(e)}};
 
-// Only the returned readback moves to a worker. All uploads, drawing and
-// releases stay in device command order, even if packets finish out of order.
-const encoders:Worker[]=[];
-function encoder(serial:number){
-  const slot=serial%2;
-  if(!encoders[slot]){
-    const worker=encoders[slot]=new Worker(location.pathname+"/packet.js");
-    worker.onerror=e=>report(e.message);
-    worker.onmessageerror=()=>report("Invalid picture worker response");
-    worker.onmessage=e=>socket.send(e.data);
-  }
-  return encoders[slot];
-}
-
 // The provider already compressed native residuals. Keep the packet compressed
 // over the socket and inflate into a single, bounded upload in command order.
 async function unpackResidual(input:ArrayBuffer,[w,h]:Pair){
@@ -394,7 +381,9 @@ socket.onmessage=({data})=>{
     if(cmd.op==="source"&&cmd.plane.compression==="zlib")bytes=await unpackResidual(bytes!,cmd.plane.size);
     pending=undefined;
     const out=device.run(cmd,bytes);
-    if(cmd.op==="frame"&&out)
-      encoder(cmd.serial).postMessage({serial:cmd.serial,size:cmd.plan.size,pixels:out},[out.buffer]);
+    if(cmd.op==="frame"&&out){
+      new DataView(out.buffer).setUint32(0,cmd.serial);
+      socket.send(out);
+    }
   }).catch(report);
 };
