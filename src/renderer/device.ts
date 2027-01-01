@@ -1,11 +1,28 @@
+import {inv3,mul3,plane} from "./mat.js";
 import type {Pair} from "../media/index.js";
 import type {DeviceInfo,Draw,FramePlan,GpuCommand,Layer,PlaneInfo,Scene,Stack} from "./plan.js";
-import {clipVertex,depthOnly,full,ink,meshVertex,post,unpack} from "./shaders.js";
+import {clipVertex,depthOnly,filteredCrossing,full,ink,meshVertex,post,unpack} from "./shaders.js";
 
 type GL=WebGL2RenderingContext;
 interface Target {
   clipped?:boolean;
-  fb:WebGLFramebuffer; texture?:WebGLTexture; rb?:WebGLRenderbuffer; depth?:WebGLRenderbuffer; size:Pair; mode:"float"|"ms"|"out"|"alpha"; bytes:number;
+  fb:WebGLFramebuffer; texture?:WebGLTexture; rb?:WebGLRenderbuffer; depth?:WebGLRenderbuffer; size:Pair; mode:"float"|"ms"|"out"|"alpha"|"depth"; bytes:number;
+}
+interface Gate {
+  source:Target; matte:Target; z:Target; band:number; toSource:number[];
+}
+// gl_FragCoord (output pixel centers) -> upright source UV. Keep the crop,
+// animated camera lock and preview scale on exactly the same ray as the video.
+function screenToUV(d:Draw,scale:number){
+  const [l,t,w,h]=d.bounds,[x,y,u,v]=d.paint.uv??[0,0,1,1];
+  const uv=[u/w,0,x-l*u/w,0,v/h,y-t*v/h,0,0,1];
+  const h3=mul3(uv,mul3(inv3(plane(d.matrix)),[scale,0,0,0,scale,0,0,0,1]));
+  return [h3[0],h3[3],h3[6],h3[1],h3[4],h3[7],h3[2],h3[5],h3[8]];
+}
+function firstPlane(layer:Layer):Draw|undefined {
+  if(layer.op==="draw")return layer;
+  if(layer.op==="clip")return firstPlane(layer.layer);
+  for(const item of layer.layers){const draw=firstPlane(item);if(draw)return draw}
 }
 interface MeshBuffer {vao:WebGLVertexArrayObject;buffer:WebGLBuffer;vertices:number}
 interface Program {handle:WebGLProgram;locations:Map<string,WebGLUniformLocation>}
@@ -87,7 +104,7 @@ class Device {
     g.texStorage2D(g.TEXTURE_2D,levels,format,w,h);
     g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE);
     g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE);
-    const filter=format===g.R16UI||format===g.RGBA16UI||format===g.RG32F?g.NEAREST:g.LINEAR;
+    const filter=format===g.R16UI||format===g.RGBA16UI||format===g.R32F?g.NEAREST:g.LINEAR;
     g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,levels>1?g.LINEAR_MIPMAP_LINEAR:filter);
     g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MAG_FILTER,filter);
     return tex;
@@ -98,7 +115,7 @@ class Device {
     const i=this.pool.findIndex(t=>t.mode===mode&&t.size[0]===w&&t.size[1]===h);
     if(i>=0){const t=this.pool.splice(i,1)[0];this.poolBytes-=t.bytes;return t}
     const fb=requireValue(g.createFramebuffer(),"framebuffer"),samples=mode==="ms"?this.info.samples:1;
-    const target:Target={size,mode,fb,bytes:w*h*(mode==="alpha"?1:mode==="out"?4:8)*samples};
+    const target:Target={size,mode,fb,bytes:w*h*(mode==="alpha"?1:mode==="out"||mode==="depth"?4:8)*samples};
     g.bindFramebuffer(g.FRAMEBUFFER,fb);
     if(mode==="ms"){
       const rb=target.rb=requireValue(g.createRenderbuffer(),"multisample buffer");
@@ -106,7 +123,7 @@ class Device {
       g.renderbufferStorageMultisample(g.RENDERBUFFER,samples,g.RGBA16F,w,h);
       g.framebufferRenderbuffer(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0,g.RENDERBUFFER,rb);
     }else{
-      target.texture=this.texture(size,mode==="alpha"?g.R8:mode==="out"?g.RGBA8:g.RGBA16F);
+      target.texture=this.texture(size,mode==="alpha"?g.R8:mode==="depth"?g.R32F:mode==="out"?g.RGBA8:g.RGBA16F);
       g.framebufferTexture2D(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0,g.TEXTURE_2D,target.texture,0);
     }
     if(g.checkFramebufferStatus(g.FRAMEBUFFER)!==g.FRAMEBUFFER_COMPLETE)throw Error("Incomplete "+mode+" framebuffer");
@@ -147,13 +164,15 @@ class Device {
     const [w,h]=plane.size,[sx,sy]=plane.subsample??[1,1];
     const turn=((-plane.rotation/90)%4+4)%4;
     const size:Pair=turn%2?[h,w]:[w,h];
-    const out=this.target(size,plane.format==="alpha"?"alpha":"float");
-    if(plane.format==="alpha"){
-      if(raw.byteLength!==w*h)throw Error("Invalid native subject plane");
+    if(plane.format==="alpha"||plane.format==="depth"){
+      const depth=plane.format==="depth";
+      if(raw.byteLength!==w*h*(depth?4:1))throw Error("Invalid "+plane.format+" plane");
+      const out=this.target(size,plane.format);
       g.bindTexture(g.TEXTURE_2D,out.texture!);
-      g.texSubImage2D(g.TEXTURE_2D,0,0,0,w,h,g.RED,g.UNSIGNED_BYTE,new Uint8Array(raw));
+      g.texSubImage2D(g.TEXTURE_2D,0,0,0,w,h,g.RED,depth?g.FLOAT:g.UNSIGNED_BYTE,depth?new Float32Array(raw):new Uint8Array(raw));
       this.check("subject upload");this.images.set(plane.key,out);return;
     }
+    const out=this.target(size);
     this.begin(out);
     this.use("unpack/"+high+"/"+rgba,full,unpack(high,rgba));
     const planes:WebGLTexture[]=[];
@@ -198,7 +217,15 @@ class Device {
     }
     this.meshes.set(key,{vao,buffer,vertices});
   }
-  private draw(dst:Target,design:Pair,d:Draw){
+  private bindGate(gate?:Gate){
+    this.bind("sourceRGB",4,gate?.source.texture);
+    this.bind("subjectAlpha",5,gate?.matte.texture);
+    this.bind("sceneZ",6,gate?.z.texture);
+    if(!gate)return;
+    this.gl.uniform1f(this.u("band"),gate.band);
+    this.gl.uniformMatrix3fv(this.u("toSource"),false,gate.toSource);
+  }
+  private draw(dst:Target,design:Pair,d:Draw,gate?:Gate){
     const g=this.gl,mesh=this.meshes.get(d.mesh);
     if(!mesh)throw Error("Mesh not resident for "+d.id);
     const plate=d.plate&&this.scene(d.plate,d.plate.size,transparent);
@@ -207,6 +234,14 @@ class Device {
     const split=d.split&&this.images.get(d.split.key);
     if(d.split&&(!split||!tex))throw Error("Missing subject or source for "+d.id);
     const art=d.split?.behind&&this.scene({layers:d.split.behind,size:design},dst.size,transparent);
+    let overlay:Target|undefined;
+    const crossing=d.split?.crossing;
+    if(crossing&&split&&tex){
+      const z=this.images.get(crossing.depth);
+      if(z?.mode!=="depth")throw Error("Missing optical depth for "+d.id);
+      overlay=this.scene({layers:crossing.layers,size:design},dst.size,transparent,{
+        source:tex,matte:split,z,band:crossing.band,toSource:screenToUV(d,design[0]/dst.size[0])});
+    }
     this.begin(dst,undefined,"over");
     this.use("ink",meshVertex,ink);
     g.uniformMatrix4fv(this.u("matrix"),false,d.matrix);
@@ -222,10 +257,15 @@ class Device {
     this.bind("src",0,tex?.texture);
     this.bind("splitPlane",1,split?.texture);
     this.bind("artwork",2,art?.texture);
-    g.uniform1i(this.u("splitMode"),split?art?2:1:0);
+    this.bind("overlay",3,overlay?.texture);
+    g.uniform1i(this.u("splitMode"),art?2:split&&!overlay?1:0);
+    g.uniform1i(this.u("hasOverlay"),overlay?1:0);
+    g.uniform1i(this.u("gated"),gate?1:0);
+    this.bindGate(gate);
     g.bindVertexArray(mesh.vao);g.drawArrays(g.TRIANGLES,0,mesh.vertices);
     if(plate)this.release(plate);
     if(art)this.release(art);
+    if(overlay)this.release(overlay);
   }
   private pass(out:Target,op:number,a:Target,args:number[]=transparent,b?:Target,tint=white,blend:"over"|"sum"|"off"="off",seed=0){
     const g=this.gl;
@@ -270,8 +310,8 @@ class Device {
     }
     return a;
   }
-  private paint(dst:Target,design:Pair,layer:Layer){
-    if(layer.op==="draw"){this.draw(dst,design,layer);return}
+  private paint(dst:Target,design:Pair,layer:Layer,gate?:Gate){
+    if(layer.op==="draw"){this.draw(dst,design,layer,gate);return}
     if(layer.op==="clip"){
       // Rasterize the split at MSAA sample positions. Depth is 1 inside and
       // 0 outside. Meshes and filtered composites both draw at depth 0.5.
@@ -295,21 +335,33 @@ class Device {
       g.drawArrays(g.TRIANGLE_FAN,0,layer.polygon.length);
       g.colorMask(true,true,true,true);g.disableVertexAttribArray(0);
       dst.clipped=true;
-      this.paint(dst,design,layer.layer);
+      this.paint(dst,design,layer.layer,gate);
       dst.clipped=false;
       return;
     }
-    const isolate=(layers:Layer[])=>this.scene({size:design,layers},dst.size,transparent);
-    if(layer.op==="stack"){
-      if(!layer.filters.length&&layer.opacity===1){for(const child of layer.layers)this.paint(dst,design,child);return}
-      const t=this.filter(isolate(layer.layers),layer,design);
-      this.pass(dst,0,t,[layer.opacity,0,0,0],undefined,white,"over");this.release(t);return;
+    if(!layer.filters.length&&layer.opacity===1){
+      for(const child of layer.layers)this.paint(dst,design,child,gate);
+      return;
     }
+    // Opacity applies after sorting. Filtered, coplanar surfaces must instead
+    // be filtered before occlusion so grade and blur do not change the person.
+    const filtered=gate&&layer.filters.length?firstPlane(layer):undefined;
+    const isolated=this.scene({size:design,layers:layer.layers},dst.size,transparent,filtered?undefined:gate);
+    const t=this.filter(isolated,layer,design);
+    if(filtered&&gate){
+      const g=this.gl,q=inv3(plane(filtered.matrix));
+      this.begin(dst,undefined,"over");this.use("filteredCrossing",full,filteredCrossing);
+      this.bind("a",0,t.texture);this.bindGate(gate);
+      g.uniform1f(this.u("opacity"),layer.opacity);
+      g.uniform3f(this.u("inverseZ"),q[6]*design[0],q[7]*design[1],q[8]);
+      this.screen();
+    }else this.pass(dst,0,t,[layer.opacity,0,0,0],undefined,white,"over");
+    this.release(t);
   }
-  private scene(scene:Scene,size:Pair,bg:number[]){
+  private scene(scene:Scene,size:Pair,bg:number[],gate?:Gate){
     const ms=this.target(size,"ms");
     this.begin(ms,bg);
-    for(const l of scene.layers)this.paint(ms,scene.size,l);
+    for(const l of scene.layers)this.paint(ms,scene.size,l,gate);
     return this.resolve(ms);
   }
   private frame(plan:FramePlan,transfer:"bt709"|"srgb"){
@@ -355,20 +407,20 @@ let device:Device;
 const report=(e:unknown)=>socket.send(JSON.stringify({error:e instanceof Error?e.message:String(e)}));
 socket.onopen=()=>{try{device=new Device();socket.send(JSON.stringify(device.info))}catch(e){report(e)}};
 
-// The provider already compressed the alpha plane. Keep the packet compressed
+// The provider already compressed the evidence plane. Keep the packet compressed
 // over the socket and inflate into a single, bounded upload in command order.
-async function unpackAlpha(input:ArrayBuffer,[w,h]:Pair){
-  const data=new Uint8Array(w*h);
+async function unpackPlane(input:ArrayBuffer,{size:[w,h],format}:PlaneInfo){
+  const data=new Uint8Array(w*h*(format==="depth"?4:1));
   const stream=new Blob([input]).stream().pipeThrough(new DecompressionStream("deflate"));
   const reader=stream.getReader();
   let offset=0;
   for(;;){
     const {value,done}=await reader.read();
     if(done)break;
-    if(offset+value.length>data.length){await reader.cancel();throw Error("Oversized alpha plane")}
+    if(offset+value.length>data.length){await reader.cancel();throw Error("Oversized vision plane")}
     data.set(value,offset);offset+=value.length;
   }
-  if(offset!==data.length)throw Error("Truncated alpha plane");
+  if(offset!==data.length)throw Error("Truncated vision plane");
   return data.buffer;
 }
 let queue=Promise.resolve();
@@ -377,7 +429,7 @@ socket.onmessage=({data})=>{
     const cmd=pending??JSON.parse(data) as GpuCommand;
     if(!pending&&(cmd.op==="source"||cmd.op==="mesh")){pending=cmd;return}
     let bytes:ArrayBuffer|undefined=pending?data:undefined;
-    if(cmd.op==="source"&&cmd.plane.compression==="zlib")bytes=await unpackAlpha(bytes!,cmd.plane.size);
+    if(cmd.op==="source"&&cmd.plane.compression==="zlib")bytes=await unpackPlane(bytes!,cmd.plane);
     pending=undefined;
     const out=device.run(cmd,bytes);
     if(cmd.op==="frame"&&out){

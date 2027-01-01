@@ -53,6 +53,12 @@ export function validateFilterWork(s:Session,size:Pair):FilterWork[] {
 
 function structure(s:Session,n:Node) {
   const {p}=s;
+  if(visible(n)){
+    const scene=n.depth_occlusion?.scene??n.at_depth?.scene;
+    if(scene&&p.nodes[scene]?.type!=="reconstruct")fail("depth_required","Name a reconstructed scene.",{node:n.id,observed:scene});
+    if(n.depth_occlusion&&p.nodes[n.depth_occlusion.subject]?.type!=="matte")
+      fail("matte_required","Depth occlusion requires a subject matte.",{node:n.id});
+  }
   for(const id of links(n))getNode(p,id);
   if(mediaNode(n)||n.type==="image") {
     const a=p.assets[n.asset];
@@ -71,14 +77,15 @@ function structure(s:Session,n:Node) {
   if(!visible(n))return;
   const e=s.at(p.format.range[0]);
   if(n.parent&&getNode(p,n.parent).type!=="group")fail("group_required","Only a group can have children.",{node:n.id});
-  if(n.camera&&getNode(p,n.camera).type!=="camera")fail("camera_required","Unknown authored camera.",{node:n.id});
+  if(n.camera&&!(["camera","reconstruct"].includes(getNode(p,n.camera).type)))fail("camera_required","Unknown authored camera.",{node:n.id});
   const parent=n.parent&&getNode(p,n.parent);
   if(n.camera&&parent&&parent.type==="group"&&(parent.mode==="plate"||cameraID(e,parent)))
     fail("camera_conflict","Place this camera at the root of its camera space.",{node:n.id});
   const camera=cameraID(e,n);
   const driven=(k:string)=>s.writers.get(n.id)?.some(w=>w.target===n.id+"."+k);
   if(!camera&&[n,...(s.parts.get(n.id)??[]).map(p=>p.style)].some(x=>("z" in x&&x.z!=null)||x.yaw!=null||x.tilt!=null)||
-    !camera&&s.list.some(w=>w.type==="motion"&&w.target.startsWith(n.id+".")&&/\.(yaw|tilt|z)$/.test(w.target)))
+    !camera&&(s.writers.get(n.id)?.some(w=>/\.(yaw|tilt|z)$/.test(w.target))||
+      s.parts.get(n.id)?.some(part=>s.writers.get("@"+part.id)?.some(w=>/\.(yaw|tilt)$/.test(w.target)))))
     fail("camera_required","Author a camera to use z, yaw or tilt.",{node:n.id});
   if(n.type==="group") {
     if(!s.children.get(n.id)?.length)fail("empty_group","Include a live child in this group.",{node:n.id});
@@ -109,6 +116,30 @@ function structure(s:Session,n:Node) {
     if(track.type!=="track"||track.part==="plane")fail("track_required","Use a face, hand, body or point track.",{node:id});
     return track;
   };
+  if(n.at_depth){
+    const {track,scene}=n.at_depth,depth=getNode(p,scene);
+    if(n.follow||s.distributions.has(n.id))fail("placement_conflict","Lift the parent of a distribution or follow one anchor.",{node:n.id});
+    if(camera!==scene||depth.type!=="reconstruct"||checkTrack(track).clip!==depth.clip)
+      fail("basis_mismatch","Lift the track in its own reconstructed view.",{node:n.id});
+  }
+  const view=camera&&getNode(p,camera);
+  if(view&&view.type==="reconstruct"){
+    const base=getNode(p,view.clip);
+    if(base.type!=="video"||base.parent||base.id===n.id||base.camera||base.at_depth||base.follow||base.depth_occlusion)
+      fail("depth_layout","Use a flat source video for the captured view.",{node:n.id});
+    if(n.type==="group"&&n.mode==="plate")fail("depth_layout","A flattened plate cannot preserve independent depths.",{node:n.id});
+  }
+  if(n.depth_occlusion){
+    const {subject,scene}=n.depth_occlusion,depth=getNode(p,scene),matte=getNode(p,subject);
+    if(n.parent||n.behind||n.type==="video"&&n.cutout)
+      fail("depth_layout","Bind depth occlusion to the outermost spatial group or a sibling graphic.",{node:n.id});
+    if(camera!==scene||depth.type!=="reconstruct"||matte.type!=="matte"||matte.clip!==depth.clip||
+       (depth.subject&&depth.subject!==subject))
+      fail("basis_mismatch","Use the same video, subject and reconstructed view.",{node:n.id});
+    const base=getNode(p,matte.clip);
+    if(base.type!=="video"||base.cutout||base.behind)
+      fail("depth_layout","The captured video must be an intact plate.",{node:n.id});
+  }
   if(n.follow) {
     const track=checkTrack(n.follow.track);
     if((n.follow.offset||driven("follow.offset"))&&(n.position||driven("position")))fail("placement_conflict","Choose position or follow.offset for the offset.",{node:n.id});
@@ -131,9 +162,16 @@ function structure(s:Session,n:Node) {
     const base=getNode(p,m.clip);
     if(n.parent||base.type!=="video"||base.parent||base.id===n.id||base.behind||base.cutout||base.camera||base.follow)
       fail("behind_layout","Use sibling artwork and a flat source video.",{node:n.id});
-    if(s.list.some(x=>visible(x)&&x.behind&&x.behind!==n.behind&&
-      (getNode(p,x.behind) as {clip:string}).clip===base.id))
-      fail("matte_conflict","Use one principal subject per source.",{node:n.id});
+  }
+  const subject=n.behind??n.depth_occlusion?.subject;
+  if(subject){
+    const m=getNode(p,subject);
+    if(m.type==="matte"&&s.list.some(x=>{
+      const other=visible(x)&&(x.behind??x.depth_occlusion?.subject);
+      if(!other||other===subject)return false;
+      const candidate=getNode(p,other);
+      return candidate.type==="matte"&&candidate.clip===m.clip;
+    }))fail("matte_conflict","Use one principal subject per source.",{node:n.id});
   }
 }
 function cycles(s:Session) {
@@ -163,7 +201,7 @@ function cycles(s:Session) {
   };
   s.list.forEach(paint);
 }
-const partialCodes=new Set(["track_gap","matte_gap","word_ambiguous","word_missing","speech_ambiguous",
+const partialCodes=new Set(["track_gap","matte_gap","depth_gap","depth_ambiguous","word_ambiguous","word_missing","speech_ambiguous",
   "speech_silent","transient_missing","pause_missing"]);
 export function validate(s:Session,preparing=false):Diagnostic[] {
   const {p}=s,issues=new Map<string,Diagnostic>();
@@ -191,7 +229,8 @@ export function validate(s:Session,preparing=false):Diagnostic[] {
         identity(s,n);
         if(!p.bindings[n.id]?.length)issues.set("evidence_pending/"+n.id,{code:"evidence_pending",severity:"info",
           node:n.id,requestId:n.id,message:"Prepare this named source observation."});
-      }else if(n.type==="motion")s.driver(n);
+      }else if(n.type==="event")s.event(n.id);
+      else if(n.type==="motion")s.driver(n);
       else if(visible(n)||n.type==="audio") {
         const range=visible(n)?s.live(n):intersect(p.format.range,s.window(n.id));
         if(!range)fail("outside_project","The object never contributes in its parent interval.",{node:n.id});

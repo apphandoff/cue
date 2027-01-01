@@ -48,7 +48,7 @@ function split(polygon:Pair[],delta:Depth) {
 
 /** Order one contiguous camera space. Pass-through stacks can interleave.
  * Effects and group opacity require a single composited input. */
-export function orderPlanes(layers:Layer[],[w,h]:Pair,time:Rat):Layer[] {
+export function orderPlanes(layers:Layer[],[w,h]:Pair,time:Rat,crossing=false):Layer[] {
   if(layers.length===1&&layers[0].op==="draw")return layers;
   let cuts=0;
   function collect(layer:Layer):Surface[] {
@@ -72,6 +72,8 @@ export function orderPlanes(layers:Layer[],[w,h]:Pair,time:Rat):Layer[] {
     const polygon=layer.filters.some(f=>["blur","glow","shadow"].includes(f.op))
       ?viewport:envelope(children.flatMap(s=>s.polygon));
     if(depths.every(d=>same(d,depths[0])))return [{layer,depths:[depths[0]],polygon}];
+    if(crossing&&layer.filters.length)
+      fail("depth_isolation","Apply filters to individual surfaces before depth occlusion.",{node:layer.id,project:[time,time]});
     if(!layer.filters.length&&layer.opacity===1)return children;
     return [{layer:{...layer,layers:order(children)},depths,polygon}];
   }

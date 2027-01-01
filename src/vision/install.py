@@ -5,12 +5,16 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import urllib.request
 
 catalog = json.loads(Path(__file__).with_name("models.json").read_text("utf8"))
 parser = argparse.ArgumentParser()
 parser.add_argument("model", choices=list(catalog), nargs="+")
+parser.add_argument("--directml", action="store_true",
+                    help="Install a separate Windows GPU runtime for FP32 depth only.")
 parser.add_argument("--dir", type=Path, default=Path(".models/vision"))
 
 
@@ -21,6 +25,13 @@ def checksum(file):
 
 if __name__ == "__main__":
     args = parser.parse_args()
+    if args.directml:
+        if sys.platform != "win32" or "depth" not in args.model:
+            parser.error("--directml requires Windows and the depth model")
+        runtime = args.dir / ".depth-runtime"
+        subprocess.run([sys.executable, "-m", "venv", "--system-site-packages", runtime], check=True)
+        python = runtime / "Scripts/python.exe"
+        subprocess.run([python, "-m", "pip", "install", "onnxruntime-directml==1.24.4"], check=True)
     args.dir.mkdir(exist_ok=True, parents=True)
     for key in dict.fromkeys(args.model):
         entry = catalog[key]

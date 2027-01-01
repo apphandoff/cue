@@ -80,13 +80,14 @@ class Job:
                     provenance=self.provenance, **extra)
         (self.temp / "result.json").write_text(json.dumps(data, default=serial, allow_nan=False), "utf8")
 
-    def write_alpha(self, i, data):
-        arr = np.ascontiguousarray(data, dtype=np.uint8)
-        name = f"{i}-alpha.z"
+    def write_plane(self, i, data, kind):
+        is_depth = kind == "z"
+        arr = np.ascontiguousarray(data, dtype="<f4" if is_depth else np.uint8)
+        name = f"{i}-{kind}.z"
         payload = zlib.compress(memoryview(arr), 3)
         (self.temp / name).write_bytes(payload)
         return dict(path=f"{self.key}/{name}", width=arr.shape[1], height=arr.shape[0],
-                    channels=1, dtype="u8",
+                    channels=1, dtype="f32" if is_depth else "u8",
                     compression="zlib", digest=hashlib.sha256(payload).hexdigest())
 
 

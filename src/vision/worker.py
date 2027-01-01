@@ -13,6 +13,8 @@ def run():
         from patch import prepare
     elif kind == "isolate_subject":
         from matte import prepare
+    elif kind == "reconstruct":
+        from depth import prepare
     elif kind == "track_person":
         from person import prepare
     else:

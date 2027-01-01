@@ -7,7 +7,7 @@ import {readBlob,type Project,type Artifact} from "./project.js";
 import {HZ,normalizeWord,type AudioEvidence} from "./sound/index.js";
 import {hash} from "./io.js";
 
-export type Timing = {p:Project;dir:string;occurrence:(id:string)=>Occurrence;window:(id:string)=>Range};
+export type Timing = {p:Project;dir:string;occurrence:(id:string)=>Occurrence;window:(id:string)=>Range;event:(id:string)=>{start:Rat;peak:Rat;release:Rat}};
 export function dialogue(p:Project,clip?:string) {
   if(clip) {
     const n=getNode(p,clip);
@@ -119,13 +119,17 @@ export function selector(t:Instant):AnchorSelector|undefined {
 }
 export function endpoint(t:Instant) {
   if(typeof t!=="string")return;
-  const m=/^([A-Za-z_][\w-]*)\.(start|end)([+-].+)?$/.exec(t);
-  if(m)return {id:m[1],end:m[2]==="end",offset:m[3]};
+  const m=/^([A-Za-z_][\w-]*)\.(start|end|peak|release)([+-].+)?$/.exec(t);
+  if(m)return {id:m[1],phase:m[2],offset:m[3]};
 }
 export function resolve(ctx:Timing,raw:Instant):Rat {
   const t=checked(instant,raw,"time_invalid"), fps=ctx.p.format.fps;
   const ref=endpoint(t);
-  if(ref)return add(ctx.window(ref.id)[+ref.end],literal(ref.offset??"0s",fps));
+  if(ref){
+    const dt=literal(ref.offset??"0s",fps);
+    if(ref.phase==="peak"||ref.phase==="release")return add(ctx.event(ref.id)[ref.phase],dt);
+    return add(ctx.window(ref.id)[+(ref.phase==="end")],dt);
+  }
   const a=selector(t);
   if(!a)return literal(t,fps);
   const clip=dialogue(ctx.p,a.clip),offset=literal(a.offset??"0s",fps);

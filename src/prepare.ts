@@ -2,9 +2,9 @@ import path from "node:path";
 import {hash} from "./io.js";
 import {checkAbort,fail,CueError,type Diagnostic,type Progress} from "./errors.js";
 import {type Artifact,writeBlob,checkBase,publish,verifyAssets} from "./project.js";
-import {cmp,contains,intersect,literal,rat,tick,type Rat,type Range} from "./clock.js";
+import {add,frame,cmp,contains,intersect,literal,rat,tick,type Rat,type Range} from "./clock.js";
 import {Session} from "./evaluation.js";
-import {audioKey,inputsFor} from "./inputs.js";
+import {audioKey,inputsFor,type Input} from "./inputs.js";
 import {audioArtifact,audioDomain,coverage} from "./anchors.js";
 import {identity,visionTask,dataFor,description,compatible,visionSlices} from "./observations.js";
 import {evidence,mediaNode} from "./graph.js";
@@ -30,7 +30,9 @@ export function invalidate(s:Session) {
     if(!a||!asset||a.assetDigest!==asset.digest||a.stream!==asset.audio?.index||a.kind!==match[1]||
       p.assets[a.source]?.audio?.origin!==asset.audio.origin)delete p.bindings[key];
   }
-  for(const [key,refs] of Object.entries(p.bindings)){
+  // A subject-scaled scene reads the current matte at its reference PTS.
+  const scene=(id:string)=>Number(p.nodes[id]?.type==="reconstruct");
+  for(const [key,refs] of Object.entries(p.bindings).sort(([a],[b])=>scene(a)-scene(b))){
     const match=audioKey.exec(key),n=p.nodes[match?.[2]??key];
     if(!n){delete p.bindings[key];continue}
     try{
@@ -55,9 +57,21 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
   const range=r.range.map(t=>literal(t,p.format.fps)) as Range;
   if(cmp(range[0],range[1])>=0||cmp(range[0],p.format.range[0])<0||cmp(range[1],p.format.range[1])>0)
     fail("evidence_range","Choose an increasing interval inside the project.",{project:range});
-  const consumers=new Set<string>(),plan=inputsFor(s,r.targets,consumers);
-  if(!plan.length)fail("targets_required","Choose a track, matte, speech:clip, transient:clip or a consumer of evidence.");
-  if(r.language&&!plan.some(t=>t.kind==="speech"))fail("language_invalid","Only speech preparation accepts language.");
+  const consumers=new Set<string>(),inputs=inputsFor(s,r.targets,consumers);
+  const plan:{task:Input;window:Range}[]=[];
+  for(const task of inputs){
+    if(task.kind==="vision"&&task.n.type==="reconstruct"&&task.n.subject){
+      const n=task.n,ref=n.ref===undefined?s.occurrence(n.clip).at:literal(n.ref,p.format.fps);
+      // Only the reference presentation is needed outside the requested window.
+      if(!contains(range,ref)){
+        const matte=inputs.find(t=>t.key===n.subject)!;
+        plan.push({task:matte,window:[ref,add(ref,frame(1,p.format.fps))]});
+      }
+    }
+    plan.push({task,window:range});
+  }
+  if(!plan.length)fail("targets_required","Choose a track, matte, reconstruction, speech:clip, transient:clip or a consumer of evidence.");
+  if(r.language&&!inputs.some(t=>t.kind==="speech"))fail("language_invalid","Only speech preparation accepts language.");
   const diagnostics:Diagnostic[]=[],done:Record<string,unknown>[]=[],deps:string[]=[];
   const changed:string[]=[],domains=new Map<string,Range>();
   function report(key:string,a:Artifact,cached:boolean) {
@@ -67,14 +81,14 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
     if(state!=="ready")diagnostics.push({code:state==="silent"?"speech_silent":"evidence_partial",severity:"warning",
       node:key,message:"Only the reported intervals have evidence.",observed:gaps});
   }
-  for(const [i,task] of plan.entries()) {
+  for(const [i,{task,window}] of plan.entries()) {
     checkAbort(signal);
     const key=task.key,clip=task.kind==="vision"?task.n.clip:task.clip,occ=s.occurrence(clip),asset=occ.asset;
     await verifyAssets(p,signal,new Set([asset.id]));
     const prior=p.bindings[key]??[];
     let a:Artifact|undefined,cached=true,domain:Range;
     if(task.kind==="vision") {
-      const target=visionTask(s,task.n,range);
+      const target=visionTask(s,task.n,window);
       domain=target.domain;
       const folder=path.join(dir,"vision");
       const slices=visionSlices(s,task.n,domain);
@@ -131,7 +145,7 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
     if(p.bindings[key].length!==prior.length||prior.some((ref,i)=>ref!==p.bindings[key][i]))changed.push(key);
     domains.set(key,domain);
     report(key,{...a,...coverage(a,domain),source:asset.id},cached);
-    if(task.kind!=="vision"&&a.digest!==prior[0]) {
+    if((task.kind!=="vision"||task.n.type==="matte")&&!prior.includes(a.digest)) {
       s=new Session(dir,p);
       invalidate(s);
     }

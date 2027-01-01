@@ -20,9 +20,23 @@ export function identity(s:Session,n:Evidence) {
     const reference=sampleAt(s.dir,asset,sourceAt(occ,ref).source);
     const source={path:asset.path,digest:asset.digest,stream:v.index,timeBase:v.timeBase,width:v.size[0],height:v.size[1],
       rotation:v.rotation,color:v.color};
-    const common={ref:reference.pts,source,seed:n.seed};
+    const common={ref:reference.pts,source,seed:n.type==="reconstruct"?undefined:n.seed};
     let spec:Omit<VisionRequest,"samples">;
-    if(n.type==="matte") {
+    if(n.type==="reconstruct"){
+      let region=n.region;
+      if(n.subject){
+        const matte=getNode(s.p,n.subject);
+        if(matte.type!=="matte"||matte.clip!==n.clip)
+          fail("matte_required","Use a matte from the reconstructed clip.",{node:n.id});
+        if(region)fail("scale_conflict","Choose a subject or a reference region.",{node:n.id});
+        const {sample,artifact}=observation(s.at(ref),n.subject);
+        if(!sample.core)fail("matte_gap","Missing reference silhouette.",{node:n.id,requestId:n.subject},3);
+        const [x,y,w,h]=sample.core,[W,H]=artifact.size;
+        // Inner torso region in the reference silhouette, fixed for the entire shot.
+        region=[(x+.35*w)/W,(y+.4*h)/H,.3*w/W,.25*h/H];
+      }
+      spec={kind:"reconstruct",source,ref:reference.pts,region};
+    } else if(n.type==="matte") {
       spec={...common,kind:"isolate_subject",provider:"rvm"};
     } else if(n.part==="point"||n.part==="plane") {
       if(n.mirrored!==undefined||n.part==="point"&&(!n.seed||n.corners)||n.part==="plane"&&(!n.corners||n.seed))
@@ -35,7 +49,7 @@ export function identity(s:Session,n:Evidence) {
     // A prompt has a particular source presentation. Without a pinned
     // reference the caller can start an independent observation at each cut.
     // Store the actual reference PTS in every interval's artifact.
-    const referenceMode=n.ref===undefined?"interval-start":"pinned";
+    const referenceMode=n.ref===undefined&&n.type!=="reconstruct"?"interval-start":"pinned";
     const fingerprintAt=(ref:number|"interval-start")=>hash({...spec,ref,source:{...source,path:undefined}});
     const fingerprint=fingerprintAt(referenceMode==="pinned"?spec.ref:referenceMode);
     return {occ,asset,v,spec,referenceMode,fingerprint,fingerprintAt};
@@ -52,7 +66,7 @@ export function visionTask(s:Session,n:Evidence,range:Range) {
     samples.push({pts:frames[i].pts,displayID:i});
   }
   if(!samples.length)fail("evidence_range","No source presentations in this range.",{node:n.id});
-  const request:VisionRequest={...spec,ref:n.ref===undefined?samples[0].pts:spec.ref,samples};
+  const request:VisionRequest={...spec,ref:n.ref===undefined&&n.type!=="reconstruct"?samples[0].pts:spec.ref,samples};
   return {request,domain,source:asset.id,fingerprint};
 }
 export function description(s:Session,n:Evidence,data:VisionArtifact,blob:string):Artifact {
@@ -86,6 +100,7 @@ export function compatible(s:Session,n:Evidence,a:Artifact) {
   const {asset,v,fingerprint,fingerprintAt,spec}=identity(s,n);
   if(a.assetDigest!==asset.digest||a.stream!==v.index)return false;
   if(a.fingerprint===fingerprint)return true;
+  if(n.type==="reconstruct")return false;
   const first=sampleAt(s.dir,asset,a.domain[0]).pts;
   return n.ref===undefined?a.fingerprint===fingerprintAt(first):
     first===spec.ref&&a.fingerprint===fingerprintAt("interval-start");
@@ -120,13 +135,13 @@ function index(s:Session,n:Evidence) {
 export function observation(e:Evaluation,id:string) {
   return e.memo("observation/"+id,()=>{
     const s=e.session,n=getNode(e.p,id);
-    if(!evidence(n))fail("track_required","Name a track or matte.",{node:id});
+    if(!evidence(n))fail("track_required","Name a track, matte or reconstructed scene.",{node:id});
     const clip=n.clip, {occ,v,asset}=identity(s,n), ref=e.source(clip);
     const samples=index(s,n);
     const {frames}=getIndex(s.dir,v);
     const stop=frames[ref.displayID].endPTS;
     const range:Range=[sub(instant(v,ref.pts),asset.origin),sub(instant(v,stop),asset.origin)];
-    const err=(reason:string):never=>fail(n.type==="matte"?"matte_gap":"track_gap","The selected frame has insufficient evidence.",
+    const err=(reason:string):never=>fail(n.type==="matte"?"matte_gap":n.type==="reconstruct"?"depth_gap":"track_gap","The selected frame has insufficient evidence.",
       {node:id,requestId:id,source:{asset:asset.id,ticks:[ref.pts,stop],timeBase:v.timeBase},project:[e.t,e.t],observed:reason,
        repair:"Prepare this presentation or move the edit to a supported interval."},3);
     const entry=samples.get(ref.displayID);

@@ -45,6 +45,11 @@ export function address(p:Project,path:string,create=false,base=p):Address {
   const match=pathPattern.exec(path);
   if(!match)fail("path_invalid","Choose an object, text selection or direct property.",{address:path});
   const [,owner,kind,index,field=""]=match,n=getNode(p,owner);
+  if(!kind&&n.type==="collection"&&field) {
+    const [slot,...rest]=field.split(".");
+    const member=n.slots.find(s=>s.key===slot);
+    if(member)return {owner:member.ref,field:rest.join(".")};
+  }
   if(!kind)return {owner,field};
   if(n.type!=="text")fail("text_required","Only text supports glyph, character and word selections.",{address:path});
   if(kind==="part") {
@@ -62,21 +67,26 @@ export function address(p:Project,path:string,create=false,base=p):Address {
   if(create)p.parts[part.id]=part;
   return {owner,part,field};
 }
-export const controls=(n:Node)=>n.type==="motion"?n.keys.map(k=>k.at):
+export const controls=(n:Node)=>n.type==="event"?[n.at]:
+  n.type==="motion"?n.event?[n.event+".start"]:n.at!==undefined?[n.at]:n.keys.map(k=>k.at):
   visible(n)||n.type==="audio"?[n.at,n.until].filter(t=>t!=null):[];
 
 export function links(n:Node) {
   const out=new Set<string>();
   if(n.type==="motion")out.add(n.target.split(".")[0]);
-  if(n.type==="matte"||n.type==="track")out.add(n.clip);
+  if(n.type==="collection")for(const slot of n.slots)out.add(slot.ref);
+  if(n.type==="distribute_collection")out.add(n.items);
+  if(n.type==="matte"||n.type==="track"||n.type==="reconstruct")out.add(n.clip);
+  if(n.type==="reconstruct"&&n.subject)out.add(n.subject);
   if((n.type==="video"||n.type==="audio")&&n.duck)out.add(n.duck);
   if(visible(n)) {
-    for(const value of [n.parent,n.camera,n.behind,n.follow?.track,n.mask?.source.split(".")[0],
+    for(const value of [n.parent,n.camera,n.behind,n.at_depth?.track,n.at_depth?.scene,
+      n.depth_occlusion?.scene,n.depth_occlusion?.subject,n.follow?.track,n.mask?.source.split(".")[0],
       n.type==="video"?n.lock?.track:undefined,n.type==="video"?n.cutout:undefined])if(value)out.add(value);
   }
   for(const t of controls(n)) {
     if(typeof t==="string") {
-      const match=/^([A-Za-z_][\w-]*)\.(?:start|end)/.exec(t);
+      const match=/^([A-Za-z_][\w-]*)\.(?:start|end|peak|release)/.exec(t);
       if(match)out.add(match[1]);
     } else if(!Array.isArray(t)&&t.clip)out.add(t.clip);
   }
@@ -100,9 +110,63 @@ function mutate(source:object,field:string,value:unknown,path:string) {
     }
   }
 }
+// Each constructor expands once. Its slots are ordered before canonical JSON
+// serialization, which sorts object keys. Generated members are ordinary IDs.
+function expand(object:Record<string,unknown>){
+  const {id:name,type,...defaults}=object;
+  const each=new Map<string,Record<string,unknown>>();
+  for(const [key,x] of Object.entries(defaults)){
+    if(!x||typeof x!=="object"||!Object.hasOwn(x,"each"))continue;
+    each.set(key,checked(z.strictObject({each:z.record(id,z.json())}),x,"each_invalid").each);
+    delete defaults[key];
+  }
+  if(!each.size)return [object];
+  const keys=Object.keys(each.values().next().value!);
+  for(const map of each.values())if(!keys.length||keys.length!==Object.keys(map).length||keys.some(k=>!Object.hasOwn(map,k)))
+    fail("each_mismatch","Each input needs the same nonempty set of slot names.",{observed:keys});
+  const slots=keys.map(key=>({key,ref:name+"__"+key,inherited:Object.keys(defaults)}));
+  return [{type:"collection",id:name,slots,defaults},...slots.map(({key,ref})=>({
+    type,id:ref,...defaults,...Object.fromEntries([...each].map(([k,map])=>[k,map[key]]))
+  }))];
+}
+
+// Maintain the authored source of a shared value. An explicit write to a
+// member, even one equal to its current default, takes ownership of that field.
+function inherit(p:Project,old:Project,touched:Set<string>,writes:Set<string>){
+  for(const n of Object.values(p.nodes)){
+    if(n.type!=="collection")continue;
+    const keys=new Set<string>(),refs=new Set<string>();
+    const prior=old.nodes[n.id];
+    const previous=new Map(prior?.type==="collection"?prior.slots.map(s=>[s.ref,s]):[]);
+    for(const slot of n.slots){
+      if(keys.has(slot.key)||refs.has(slot.ref)||["slots","defaults"].includes(slot.key))
+        fail("slot_conflict","Slot keys and references must be unique. slots and defaults are reserved.",{node:n.id,observed:slot});
+      keys.add(slot.key);refs.add(slot.ref);
+      const member=getNode(p,slot.ref);
+      if(!visible(member))fail("picture_required","A slot must reference a visual object.",{node:slot.ref});
+      if(!touched.has(n.id)&&!touched.has(slot.ref))continue;
+      const inherited=new Set(previous.get(slot.ref)?.inherited??slot.inherited);
+      const raw=member as Record<string,unknown>;
+      for(const path of writes)if(path.startsWith(slot.ref+"."))inherited.delete(path.slice(slot.ref.length+1).split(/[.\[]/)[0]);
+      for(const field of inherited)if(!Object.hasOwn(n.defaults,field)){
+        delete raw[field];inherited.delete(field);touched.add(slot.ref);
+      }
+      for(const [field,value] of Object.entries(n.defaults)){
+        if(!fields(member).includes(field))fail("unknown_field","Unknown collection default.",{node:n.id,address:slot.ref+"."+field});
+        if(!Object.hasOwn(raw,field)||inherited.has(field)){
+          raw[field]=structuredClone(value);
+          inherited.add(field);
+          if(touched.has(n.id))touched.add(slot.ref);
+        }
+      }
+      slot.inherited=[...inherited];
+    }
+  }
+}
 export function applyDirect(old:Project,input:GraphMutation) {
   const mutation=checked(mutationSchema,input,"mutation_invalid"), p=structuredClone(old);
   const changed=new Set<string>(),touched=new Set<string>(),writes=new Set<string>();
+  if(mutation.add)mutation.add=mutation.add.flatMap(expand);
   for(const object of mutation.add??[]) {
     const name=checked(id,object.id,"invalid_name");
     if(Object.hasOwn(p.nodes,name))fail("duplicate_id","A graph ID is already in use.",{node:name});
@@ -111,7 +175,9 @@ export function applyDirect(old:Project,input:GraphMutation) {
     p.order.push(name);changed.add(name);touched.add(name);
   }
   for(const {path,value} of mutation.set??[]) {
-    const a=address(p,path,true,old), n=getNode(p,a.owner), full=pathOf(a);
+    const a=address(p,path,true,old),n=getNode(p,a.owner);
+    if(n.type==="collection"&&a.field&&!/^(slots|defaults)\b/.test(a.field))a.field="defaults."+a.field;
+    const full=pathOf(a);
     if(!a.field||!fields(n,!!a.part).includes(a.field.split(/[.\[]/)[0]))
       fail("unknown_field","This property is not writable.",{address:path,required:fields(n,!!a.part)});
     if([...writes].some(k=>k===full||k.startsWith(full+".")||full.startsWith(k+".")||k.startsWith(full+"[")||full.startsWith(k+"[")))
@@ -128,13 +194,16 @@ export function applyDirect(old:Project,input:GraphMutation) {
       if(!p.parts[a.part.id])fail("part_orphaned","No such authored selection.",{address:key});
       delete p.parts[a.part.id];
     } else {
-      if(touched.has(key))fail("write_conflict","Cannot change and remove the same node.",{node:key});
-      delete p.nodes[key]; p.order=p.order.filter(id=>id!==key);
-      for(const part of Object.values(p.parts))if(part.owner===key)delete p.parts[part.id];
+      if(touched.has(a.owner))fail("write_conflict","Cannot change and remove the same node.",{node:key});
+      delete p.nodes[a.owner]; p.order=p.order.filter(id=>id!==a.owner);
+      for(const part of Object.values(p.parts))if(part.owner===a.owner)delete p.parts[part.id];
     }
     changed.add(pathOf(a));
   }
   if(!changed.size)fail("mutation_empty","Add, set or remove an object or property.");
+  for(const name of touched)if(p.nodes[name].type==="collection")
+    p.nodes[name]=checked(nodeSchema,p.nodes[name],"object_invalid",name);
+  inherit(p,old,touched,writes);
   for(const name of touched) {
     const n=p.nodes[name]=checked(nodeSchema,p.nodes[name],"object_invalid",name);
     if(n.type==="motion")n.target=pathOf(address(p,n.target,true,old));
@@ -148,8 +217,10 @@ export function applyDirect(old:Project,input:GraphMutation) {
     if(!link)continue;
     const a=address(p,link);
     if(a.part)referenced.add(a.part.id);
+    const owner=getNode(p,a.owner);
+    const targets=owner.type==="collection"?[owner.id+".defaults."+a.field,...owner.slots.map(slot=>slot.ref+"."+a.field)]:[link];
     if(n.type==="motion")for(const key of writes) {
-      if(key===link||key.startsWith(link+"[")||old.nodes[n.id]&&link.startsWith(key+"."))
+      if(targets.some(target=>key===target||key.startsWith(target+"[")||old.nodes[n.id]&&target.startsWith(key+".")))
         fail("driven_field","The channel owns this property.",{node:n.id,address:key,
           repair:"Change "+n.id+".keys or remove that channel in the transaction."});
     }

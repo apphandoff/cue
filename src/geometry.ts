@@ -1,3 +1,5 @@
+import {atDepth,depthView,type XYZ} from "./depth.js";
+import {distribution} from "./distribution.js";
 import {type Evaluation} from "./evaluation.js";
 import type {Visual,NodeOf,Style} from "./graph.js";
 import type {Part} from "./project.js";
@@ -38,6 +40,13 @@ function projectedBounds(m:M4,outline:Outline) {
 export function camera(e:Evaluation,id:string) {
   return e.memo("camera/"+id,()=>{
     const c=e.node(id);
+    if(c.type==="reconstruct"){
+      const {w,h,f,basisID}=depthView(e,id),source=e.node(c.clip);
+      if(source.type!=="video")fail("video_required","A view needs a video.",{node:id});
+      // K projects into upright source UV, then inherit the plate crop and lock.
+      const matrix=mul(sourceMatrix(e,source),perspective(f/w,f/h,.5,.5));
+      return {id,focal:f,pose:ident(),matrix,shutter:0,basisID};
+    }
     if(c.type!=="camera")fail("camera_required","Expected an authored camera.",{node:id});
     const f=c.focal??e.format.size[0], [w,h]=e.format.size;
     const pose=chain(translate(...(c.position??[0,0,0] as [number,number,number])),rotZ(c.rotation??0),rotY(c.yaw??0),rotX(c.tilt??0));
@@ -58,7 +67,7 @@ function parent(e:Evaluation,n:Visual) {
 export function cameraID(e:Evaluation,n:Visual):string|undefined {
   return e.memo("cameraID/"+n.id,()=>{
     const p=parent(e,n);
-    return n.camera??(p&&p.mode!=="plate"?cameraID(e,p):undefined);
+    return n.camera??(p&&p.mode!=="plate"?cameraID(e,p):undefined)??n.at_depth?.scene??n.depth_occlusion?.scene;
   });
 }
 function parentSize(e:Evaluation,n:Visual):Pair {
@@ -98,26 +107,63 @@ export function placement(e:Evaluation,n:Visual) {
     const pivot:Pair=n.pivot??(canvas&&!cam?[(n.size??size)[0]/2,(n.size??size)[1]/2]:[0,0]);
     const p=parent(e,n);
     const basis=p&&p.mode!=="plate"?world(e,p):ident();
-    let position:Pair=n.position??(cam?[0,0]:[size[0]/2,size[1]/2]);
+    const rule=distribution(e,n);
+    let position:Pair=n.position??(cam||rule?[0,0]:[size[0]/2,size[1]/2]),z=n.z??0;
+    if(rule){
+      if(!cam&&(rule.position[2]!==0||rule.rule==="orbit"))
+        fail("camera_required","Spatial distributions need a camera.",{node:n.id});
+      let [x,y,d]=rule.position;
+      if(rule.rule==="orbit"&&cam){
+        const [cx,cy,cz]=rule.center;
+        const toParent=mul(inverse(basis),camera(e,cam).pose);
+        const [dx,dy,dz]=point4(toParent,x-cx,y-cy,d-cz,0);
+        x=cx+dx;y=cy+dy;d=cz+dz;
+      }
+      position=[position[0]+x,position[1]+y];z+=d;
+    }
+    if(n.at_depth){
+      const anchor=atDepth(e,n.at_depth.track,n.at_depth.scene);
+      const [x,y,depth]=point4(inverse(basis),...anchor.position);
+      position=[position[0]+x,position[1]+y];z+=depth;
+    }
     if(n.follow) {
       const {xy}=tracked(e,n.follow.track),offset=n.follow.offset??n.position??[0,0];
       const toScreen=chain(cam?camera(e,cam).matrix:ident(),basis,translate(0,0,n.z??0));
       try {position=project(projective(inv3(plane(toScreen))),xy[0]+offset[0],xy[1]+offset[1])}
       catch {fail("follow_projection","Cannot project this track onto the authored plane.",{node:n.id})}
     }
-    return {basis,pivot,position};
+    return {basis,pivot,position,z,rule};
   });
 }
 function world(e:Evaluation,n:Visual):M4 {
   return e.memo("world/"+n.id,()=>{
-    const {basis,pivot,position}=placement(e,n);
-    return chain(basis,translate(...position,n.z??0),pose(n),shift(pivot,-1));
+    const {basis,pivot,position,z,rule}=placement(e,n);
+    let local=mul(basis,translate(...position,z));
+    if(rule){
+      const cam=cameraID(e,n);
+      if(cam&&(rule.facing==="camera"||rule.facing==="tangent"&&rule.rule==="orbit")){
+        // Billboarding changes axes only. Preserve the distributed center and
+        // inherited scale, including the optical depth of each member.
+        const axes=camera(e,cam).pose;
+        for(const k of [0,4,8]){
+          const length=Math.hypot(local[k],local[k+1],local[k+2]);
+          for(let j=0;j<3;j++)local[k+j]=axes[k+j]*length;
+        }
+      }
+      if(rule.facing==="tangent"){
+        const [x,y,d]=rule.tangent;
+        local=chain(local,rotZ(rule.angle),rotY(-Math.atan2(d,Math.hypot(x,y))*180/Math.PI));
+      }
+    }
+    return chain(local,pose(n),shift(pivot,-1));
   });
 }
 export function matrix(e:Evaluation,n:Visual,locked=true):M4 {
   return e.memo("matrix/"+n.id+"/"+locked,()=>{
     const cam=cameraID(e,n);
     let m=world(e,n);
+    // P * inverse(C) * G = P * inverse(inverse(G) * C). Keep the
+    // homogeneous optical Z of every child all the way to rasterization.
     if(cam)m=mul(camera(e,cam).matrix,m);
     if(n.type==="video"&&n.lock&&locked)m=mul(lock(e,n),m);
     return m;

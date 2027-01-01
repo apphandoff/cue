@@ -1,6 +1,6 @@
 # Local vision
 
-Coordinates are normalized upright source UVs. Observations use presentation timestamps. `prepare` only computes requested tracks and mattes. `inspect` reads their coverage without running a model. A reference defaults to the first requested presentation. Pin `ref` to a project time to follow a specific reference across windows.
+Coordinates are normalized upright source UVs. Observations use presentation timestamps. `prepare` only computes requested tracks, mattes and depth maps. `inspect` reads their coverage without running a model. A track or matte reference defaults to the first requested presentation. Pin `ref` to a project time to follow a specific reference across windows.
 
 - A `point` takes a `seed`. OpenCV tracks nearby corners in both directions and fits a similarity transform. A `plane` takes four cyclic `corners` and returns a homography.
 - Person tracks use MediaPipe detections, local feature tracking and smoothing on observed intervals. `face` and `head` follow the eye midpoint. `person` and `chest` use the shoulders. `waist` uses the hips. `left_hand` and `right_hand` follow the center of the palm. Other choices include named pose joints, `face.0` through `face.477`, `pose.0` through `pose.32` and hand landmarks 0 through 20. For example, `right_hand.8` and `right_index` both follow the right index tip.
@@ -8,3 +8,23 @@ Coordinates are normalized upright source UVs. Observations use presentation tim
 - WebGL samples alpha and the original video at the same UV. On mixed pixels the alpha gradient guides an interior foreground color estimate. A transparent graphic preserves the original plate exactly. Lost subjects and unavailable evidence are reported.
 
 Model files are local and digest checked. Use the [installation instructions](../README.md#install-in-a-new-checkout) before preparing observations.
+
+## Relative view depth
+
+Add these nodes to a project with a flat video named `host`. Prepare `stage` for the desired interval to bind all required observations.
+
+```json
+[
+  {"type":"track","id":"head","clip":"host","part":"face"},
+  {"type":"matte","id":"person","clip":"host"},
+  {"type":"reconstruct","id":"room","clip":"host","subject":"person","ref":"0f"},
+  {"type":"group","id":"stage","mode":"unbound","at_depth":{"track":"head","scene":"room"},"depth_occlusion":{"subject":"person","scene":"room","band":0.045}},
+  {"type":"shape","id":"card","parent":"stage","geometry":"rect","size":[0.8,0.4],"yaw":-60,"fill":"#ffffff"}
+]
+```
+
+Depth Anything V2 Small runs in FP32 on a patch grid near 294 pixels on the long side. Inverse depth is stabilized using bidirectional flow and local expansion. One reference presentation fixes the scale across prepared windows, defaulting to the clip start. Use a subject's interior, a normalized `region` of `[x,y,width,height]`, or the central half by default. The median reference disparity corresponds to Z = 1. Far Z saturates at 100. The view provides relative distances only. Metric scale and world camera motion are unknown.
+
+Inspect `room` at a prepared time for the device, intrinsics and basis ID. The optional `focal` is in upright source pixels and defaults to the longer source dimension. Use `{"op":"measure","what":"at_depth","id":"head","scene":"room","at":"15f"}` to lift a tracked ray and check its spread and output projection. Crop and lock apply to both the video and the projected geometry.
+
+Bind `depth_occlusion` to a sibling graphic or the outermost unbound group. Nested transforms preserve each child's optical Z. WebGL compares that Z against the subject at each fragment. The band is the half-width of the smooth crossing in relative units. Zero resolves a tie in favor of the subject. Overlapping graphics on one subject share a scene and band. Apply filters to individual planes when a group spans several depths.

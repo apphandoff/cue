@@ -70,7 +70,7 @@ const requests=z.discriminatedUnion("op",[
   z.strictObject({...fields,op:z.literal("prepare"),base:integer,targets:z.array(str).min(1),range:interval,
     language:str.optional(),allowRemote:z.array(z.literal("speech")).optional()}),
   z.strictObject({...query,op:z.literal("inspect")}),
-  z.strictObject({...query,op:z.literal("measure"),range:interval.optional(),what:z.enum(["context","legibility","box","words","pauses","transients","track","projection",
+  z.strictObject({...query,op:z.literal("measure"),range:interval.optional(),scene:id.optional(),what:z.enum(["at_depth","context","legibility","box","words","pauses","transients","track","projection",
     "plan","time","outline","coverage","source","value"]).optional(),point:z.tuple([scalar,scalar,scalar]).optional()}),
   z.discriminatedUnion("kind",[
     z.strictObject({...delivery,cache,kind:z.literal("mp4"),size:size.optional(),range:interval.optional(),transfer:z.literal("bt709").optional()}),
@@ -85,6 +85,8 @@ function affected(dir:string,old:Project,p:Project,paths:string[]) {
     for(const key of ids) {
       const n=project.nodes[key];
       if(n?.type==="motion")ids.add(n.target.split(".")[0]);
+      if(n?.type==="distribute_collection")ids.add(n.items);
+      if(n?.type==="collection")for(const {ref} of n.slots)ids.add(ref);
       for(const dep of s.list) {
         if(links(dep).has(key))ids.add(dep.id);
         if(n&&mediaNode(n)&&controls(dep).some(t=>{const a=selector(t);return a&&dialogue(project,a.clip)===key}))ids.add(dep.id);

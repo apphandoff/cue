@@ -16,16 +16,13 @@ export type Filter =
 export interface Draw {
   op:"draw";id:string;part?:string;matrix:M4;mesh:string;bounds:[number,number,number,number];
   paint:Paint; opacity:number; plate?:Scene;
-  split?:{key:string;behind?:Layer[]};
+  split?:{key:string;behind?:Layer[];crossing?:{layers:Layer[];depth:string;band:number}};
 }
 export interface Stack {op:"stack";id:string;layers:Layer[];opacity:number;filters:Filter[]}
 /** Convex polygon in normalized output coordinates, applied after all layer effects. */
 export interface Clip {op:"clip";id:string;polygon:Pair[];layer:Layer}
 export type Layer=Draw|Stack|Clip;
-export interface Subject {
-  key:string;artifact:string;pts:number;
-  matte:VisionPlane;
-}
+export type Subject={key:string;artifact:string;pts:number}&({matte:VisionPlane}|{z:VisionPlane});
 export interface Scene { size:Pair;layers:Layer[] }
 export interface Exposure extends Scene {time:Rat;weight:number}
 export interface FramePlan {
@@ -33,7 +30,7 @@ export interface FramePlan {
 }
 export interface Mesh {positions:Float32Array;normals:Float32Array}
 export interface PlaneInfo {
-  key:string;size:Pair;rotation:number;format:"yuv"|"rgba"|"alpha";depth:number;
+  key:string;size:Pair;rotation:number;format:"yuv"|"rgba"|"alpha"|"depth";depth:number;
   subsample?:Pair;color?:Color;compression?:"zlib";
 }
 export type GpuCommand=

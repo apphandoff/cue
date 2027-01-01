@@ -1,6 +1,6 @@
 /** Public boundary for source-space preparation. All sample keys are presentation ticks. */
 export type XY = [number, number]
-export type VisionKind = 'track_person' | 'track_point' | 'track_surface' | 'isolate_subject'
+export type VisionKind = 'track_person' | 'track_point' | 'track_surface' | 'isolate_subject' | 'reconstruct'
 export interface VisionSource {
   path: string
   digest: string
@@ -21,6 +21,8 @@ export interface VisionRequest {
   ref: number
   /** Coordinates throughout are oriented uncropped source UV, top left (0,0). */
   seed?: XY
+  /** Reference scale region in upright source UV, [x,y,width,height]. */
+  region?: [number,number,number,number]
   part?: string
   mirrored?: boolean
   corners?: XY[]
@@ -61,7 +63,7 @@ export interface VisionSample extends Presentation {
   support?: Record<string, unknown>
   /** Row-major unit-square to source-UV homography. */
   H?: number[]
-  planes?: {matte:VisionPlane}
+  planes?: {matte?:VisionPlane, z?:VisionPlane}
 }
 export interface VisionArtifact {
   digest: string

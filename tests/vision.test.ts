@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
-import { prepareVision, readVisionArtifact, readVisionPlane, type VisionPlane, type VisionRequest } from '../src/vision/index.js'
+import { prepareVision, readVisionArtifact, readVisionPlane, readVisionPlaneSync, type VisionPlane, type VisionRequest } from '../src/vision/index.js'
 
 const digest = (v: string | Buffer) => createHash('sha256').update(v).digest('hex')
 
@@ -19,10 +19,14 @@ test('plane decoder preserves signed linear values and refuses partial or stale 
   await mkdir(join(dir,key))
   await writeFile(join(dir,plane.path),data)
   assert.deepEqual(await readVisionPlane(dir,plane),source)
+  assert.deepEqual(readVisionPlaneSync(dir,plane),source)
+  assert.throws(()=>readVisionPlaneSync(dir,{...plane,width:1}),{code:'evidence_invalid'})
+  assert.throws(()=>readVisionPlaneSync(dir,{...plane,path:'../outside'}),{code:'evidence_invalid'})
   await assert.rejects(readVisionPlane(dir,{...plane,width:1}),{code:'evidence_invalid'})
   await assert.rejects(readVisionPlane(dir,{...plane,path:'../outside'}),{code:'evidence_invalid'})
   await writeFile(join(dir,plane.path),data.subarray(0,4))
   await assert.rejects(readVisionPlane(dir,plane),{code:'evidence_stale'})
+  assert.throws(()=>readVisionPlaneSync(dir,plane),{code:'evidence_stale'})
   await writeFile(join(dir,key,'manifest.json'),'{')
   await assert.rejects(readVisionArtifact(dir,key),{code:'evidence_stale'})
 })
@@ -33,6 +37,7 @@ test('rejects invalid source grids, prompts and unpublished providers before inf
   const opts = {dir:tmpdir()}
   await assert.rejects(prepareVision({...req,seed:[1.5,.1]},opts),{code:'seed_invalid'})
   await assert.rejects(prepareVision({...req,samples:[...req.samples,...req.samples]},opts),{code:'vision_samples_invalid'})
+  await assert.rejects(prepareVision({...req,kind:'reconstruct',region:[.7,.2,.5,.1]},opts),{code:'region_invalid'})
   await assert.rejects(prepareVision({...req,kind:'track_surface'},opts),{code:'surface_invalid'})
   await assert.rejects(prepareVision({...req,provider:'unavailable'},opts),{code:'vision_provider_unavailable'})
   await assert.rejects(prepareVision(req,{...opts,signal:AbortSignal.abort()}),{name:'AbortError'})

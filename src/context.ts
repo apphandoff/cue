@@ -153,7 +153,7 @@ function observationWindow(s:Session,o:Occurrence,n:Evidence,source:Range,media:
     let obs;
     try{obs=observation(s.at(at),n.id)}
     catch(err){
-      if(!(err instanceof CueError&&["track_gap","matte_gap","evidence_pending"].includes(err.code)))throw err;
+      if(!(err instanceof CueError&&["track_gap","matte_gap","depth_gap","evidence_pending"].includes(err.code)))throw err;
       if(detail)samples.push({...point,code:err.code});
       continue;
     }
@@ -166,6 +166,10 @@ function observationWindow(s:Session,o:Occurrence,n:Evidence,source:Range,media:
       const xy=uv&&m&&project(m,...uv);
       samples.push({...base,H,uv:detail?uv:uv?.map(x=>+x.toFixed(5)),
         sourcePoint:detail?sourcePoint:undefined,output:detail?xy:xy?.map(x=>+x.toFixed(2))});
+      continue;
+    }
+    if(n.type==="reconstruct"){
+      samples.push({...base,grid:artifact.provenance.grid});
       continue;
     }
     const box=sample.core,[w,h]=artifact.size;
@@ -201,18 +205,18 @@ export async function context(s:Session,id:string,range:[string|Rat,string|Rat]|
     [{at,source:source[i],anchor:id+(i?".end":".start")}]:[]);
   const spoken=speech(s,o,source);
   type EvidenceMap=Record<string,Awaited<ReturnType<typeof observationWindow>>>;
-  const tracks:EvidenceMap={},subjects:EvidenceMap={};
+  const tracks:EvidenceMap={},subjects:EvidenceMap={},scenes:EvidenceMap={};
   for(const item of s.list)if(evidence(item)&&item.clip===id){
-    const target=item.type==="track"?tracks:subjects;
+    const target=item.type==="track"?tracks:item.type==="reconstruct"?scenes:subjects;
     target[item.id]=observationWindow(s,o,item,source,media,detail,signal);
   }
-  const gaps=[spoken,...Object.values(tracks),...Object.values(subjects)].flatMap(x=>
+  const gaps=[spoken,...Object.values(tracks),...Object.values(subjects),...Object.values(scenes)].flatMap(x=>
     x.gaps.map(g=>({id:x.id,...g})));
   const interpolation=Object.values(tracks).flatMap(x=>x.interpolationGaps?x.interpolationGaps.map(g=>({id:x.id,...g,use:"interpolation"})):[]);
   const unrequested=Object.entries({tracks,subjects}).filter(([,items])=>!Object.keys(items).length).map(([kind])=>kind);
   return {id,asset:a.id,digest:a.digest,size,fps,sourceSize:v.displaySize,timeBase:v.timeBase,origin:a.origin,unrequested,
     source,output,rate:o.pieces[0].rate,cuts,shots:media.shots,sheet:media.sheet,views:media.views,uvToOutput:media.uvToOutput,
-    speech:spoken,tracks,subjects,next,
+    speech:spoken,tracks,subjects,scenes,next,
     state:gaps.length||interpolation.length?"partial":"ready",
     gaps:[...new Set([...gaps,...interpolation].map(g=>g.id+" "+g.code))]};
 }
@@ -258,6 +262,7 @@ export async function legibility(s:Session,id:string,range:[string|Rat,string|Ra
       words:page.speech.words.map((w:any)=>({word:w.word,source:w.source,output:w.output,anchor:w.anchor,peak:w.peak})),
       pauses:page.speech.pauses.map((p:any)=>({source:p.source,output:p.output,anchor:p.anchor,peak:p.peak}))},
     tracks:Object.fromEntries(Object.entries(page.tracks).map(([key,value])=>[key,compactEvidence(value)])),
+    scenes:page.scenes,
     subjects:Object.fromEntries(Object.entries(page.subjects).map(([key,value])=>[key,compactEvidence(value)])),
     next:page.next,state:page.state,gaps:page.gaps
   };

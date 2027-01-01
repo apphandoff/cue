@@ -1,7 +1,8 @@
+import {depthView} from "./depth.js";
 import {Session,type Evaluation} from "./evaluation.js";
 import {cameraID,camera,pieces,pigment,fit,magnification,type Piece} from "./geometry.js";
 import {address} from "./direct.js";
-import {linear,type Visual,type Style,type NodeOf} from "./graph.js";
+import {linear,visible,type Visual,type Style,type NodeOf} from "./graph.js";
 import {mesh} from "./ink/index.js";
 import {type Layer,type Draw,type Mesh,type Paint,type Filter,type FramePlan,type Exposure,type Subject} from "./renderer/plan.js";
 import {type Pair,type SampleRef,sampleAt} from "./media/index.js";
@@ -49,9 +50,19 @@ export class Picture {
     if(clip!==v.id||!matte||matte.dtype!=="u8"||matte.channels!==1)
       fail("matte_gap","Prepare a subject alpha for this frame.",{node:id,requestId:id,project:[e.t,e.t],observed:ref.pts},3);
     const key="subject/"+matte.digest;
-    const behind=art.length?this.compose(e,art):undefined;
     this.subjects.set(key,{key,artifact:artifact.digest,pts:ref.pts,matte});
-    return {key,behind};
+    const flat=art.filter(n=>n.behind),cards=art.filter(n=>n.depth_occlusion);
+    const behind=flat.length?this.compose(e,flat):undefined;
+    if(!cards.length)return {key,behind};
+    const {scene,band}=cards[0].depth_occlusion!,view=depthView(e,scene);
+    if(view.clip!==clip||view.ref.pts!==ref.pts)
+      fail("basis_mismatch","Subject and scene must share one source presentation.",{node:scene});
+    if(cards.some(n=>n.depth_occlusion!.scene!==scene||n.depth_occlusion!.band!==band))
+      fail("depth_conflict","Use a common scene and crossing band for overlapping artwork on a subject.",{node:id});
+    const depth="depth/"+view.z.digest;
+    this.subjects.set(depth,{key:depth,artifact:view.artifact.digest,pts:ref.pts,z:view.z});
+    const layers=orderPlanes(cards.map(n=>this.object(e,n)),e.format.size,e.t,true);
+    return {key,behind,crossing:{layers,depth,band}};
   }
   private draw(e:Evaluation,n:Visual,p:Piece,paint:Paint,weight=0):Draw|undefined {
     const m=p.matrix,b=p.box,r=weight/2;
@@ -108,7 +119,7 @@ export class Picture {
         const ref=n.type==="video"?e.source(n.id):sampleAt(e.session.dir,e.p.assets[n.asset],e.t);
         this.sources.set(ref.key,ref);
         draw.paint={...draw.paint,image:ref.key,uv:fit(e,n).uv};
-        if(n.type==="video"&&(n.cutout||art.length))draw.split=this.subject(e,n,n.cutout??art[0].behind!,art);
+        if(n.type==="video"&&(n.cutout||art.length))draw.split=this.subject(e,n,n.cutout??art[0].behind??art[0].depth_occlusion!.subject,art);
       }
       layers=[draw];
     }
@@ -138,14 +149,14 @@ export class Picture {
     // Unbound descendants share the outer camera's ordering pass.
     if(inCamera)return nodes.map(n=>this.object(e,n));
     const behind=new Map<string,Visual[]>();
-    for(const n of nodes)if(n.behind) {
-      const matte=e.node(n.behind);
+    for(const n of nodes)if(n.behind||n.depth_occlusion) {
+      const matte=e.node(n.behind??n.depth_occlusion!.subject);
       if(matte.type!=="matte")fail("matte_required","Behind needs a subject.",{node:n.id});
       if(!nodes.some(x=>x.id===matte.clip))fail("matte_gap","The subject video is inactive.",{node:n.id,project:[e.t,e.t]},3);
       if(!behind.has(matte.clip))behind.set(matte.clip,[]);
       behind.get(matte.clip)!.push(n);
     }
-    return this.compose(e,nodes.filter(n=>!n.behind),behind);
+    return this.compose(e,nodes.filter(n=>!n.behind&&!n.depth_occlusion),behind);
   }
   schedule(t:Rat):{time:Rat;weight:number}[] {
     const e=this.session.at(t);
@@ -161,8 +172,9 @@ export class Picture {
     const duration=sub(right,left),edges=[left,right];
     const split=(x:Rat)=>{if(cmp(x,left)>0&&cmp(x,right)<0)edges.push(x)};
     for(const n of this.session.list) {
-      if(n.type==="motion"&&n.ease==="step")this.session.driver(n).keys.forEach(k=>split(k.at));
-      if("at" in n||"until" in n)this.session.window(n.id).forEach(split);
+      if(n.type==="motion"&&n.ease==="step")
+        for(const channel of this.session.channels(n))this.session.driver(channel).keys.forEach(k=>split(k.at));
+      if(visible(n)||n.type==="audio")this.session.window(n.id).forEach(split);
     }
     edges.sort(cmp);
     const samples:{time:Rat;weight:number}[]=[];

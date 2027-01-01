@@ -68,35 +68,77 @@ void main(){
   local=(vertex.xy-bounds.xy)/bounds.zw;
   n=normal;
 }`;
-export const ink=header+`
+// Mixed pixels use color slightly inside the silhouette. This same direction
+// samples foreground Z, avoiding interpolation with a wall at wispy edges.
+const subject=`
+vec2 interior(sampler2D matte,vec2 pos,float alpha){
+  vec2 stepUV=1./vec2(textureSize(matte,0));
+  vec2 dx=vec2(stepUV.x,0.),dy=vec2(0.,stepUV.y);
+  vec2 grad=vec2(texture(matte,pos+dx).r-texture(matte,pos-dx).r,
+                 texture(matte,pos+dy).r-texture(matte,pos-dy).r);
+  return pos+stepUV*grad/max(length(grad),.001)*(1.+3.*(1.-alpha));
+}
+vec3 foreground(sampler2D rgb,sampler2D matte,vec2 pos,vec2 inside,float alpha){
+  float strength=max(0.,texture(matte,inside).r-alpha);
+  return mix(texture(rgb,pos).rgb,texture(rgb,inside).rgb,strength);
+}
+`;
+const crossing=`
+uniform sampler2D sceneZ,subjectAlpha,sourceRGB;
+uniform mat3 toSource;
+uniform float band;
+float personZ(vec2 pos){
+  ivec2 n=textureSize(sceneZ,0);
+  vec2 q=clamp(pos*vec2(n)-.5,vec2(0.),vec2(n-1));
+  ivec2 a=ivec2(q),b=min(a+1,n-1);
+  vec2 t=fract(q);
+  return mix(mix(texelFetch(sceneZ,a,0).r,texelFetch(sceneZ,ivec2(b.x,a.y),0).r,t.x),
+             mix(texelFetch(sceneZ,ivec2(a.x,b.y),0).r,texelFetch(sceneZ,b,0).r,t.x),t.y);
+}
+vec4 occlude(vec4 art,float inverseDepth){
+  if(art.a==0.)return art;
+  vec3 p=toSource*vec3(gl_FragCoord.xy,1.);
+  vec2 pos=p.xy/p.z;
+  float a=texture(subjectAlpha,pos).r;
+  if(a==0.)return art;
+  vec2 inside=a==1.?pos:interior(subjectAlpha,pos,a);
+  float d=1./inverseDepth-personZ(inside);
+  float w=band>0.?smoothstep(-band,band,d):step(0.,d);
+  if(w==0.)return art;
+  if(a*w==1.)return vec4(0.);
+  // For ordered fragments, if this one is hidden so are all farther ones.
+  // Integrate the shared threshold in one back-to-front pass. Keep the full
+  // transmittance for earlier fragments, replacing only hidden color by F.
+  vec3 fg=foreground(sourceRGB,subjectAlpha,pos,inside,a);
+  return vec4(mix(art.rgb,art.a*fg,a*w),art.a);
+}
+`;
+export const filteredCrossing=header+subject+crossing+`
+in vec2 uv;
+uniform sampler2D a;
+uniform vec3 inverseZ;
+uniform float opacity;
+out vec4 result;
+void main(){result=occlude(texture(a,uv)*opacity,dot(inverseZ,vec3(uv,1.)));}
+`;
+export const ink=header+subject+crossing+`
 in vec2 local;
 in vec3 n;
 uniform vec4 top,bottom,crop;
 uniform float opacity;
-uniform bool screen,textured;
+uniform bool screen,textured,gated,hasOverlay;
 uniform vec2 extent;
 uniform sampler2D src;
-uniform sampler2D splitPlane,artwork;
+uniform sampler2D splitPlane,artwork,overlay;
 uniform int splitMode;
 out vec4 result;
-// Estimate foreground color slightly inside the silhouette. Keep the measured
-// plate wherever the graphic is transparent, even across a mixed pixel.
 vec4 composeSubject(vec2 pos){
   vec4 original=texture(src,pos);
   vec4 art=splitMode==2?texture(artwork,gl_FragCoord.xy/extent):vec4(0.);
   if(splitMode==2&&art.a==0.)return original;
   float alpha=texture(splitPlane,pos).r;
   if(alpha==1.)return original;
-  vec3 fg=original.rgb;
-  if(alpha>0.){
-    vec2 stepUV=1./vec2(textureSize(splitPlane,0));
-    vec2 dx=vec2(stepUV.x,0.),dy=vec2(0.,stepUV.y);
-    vec2 grad=vec2(texture(splitPlane,pos+dx).r-texture(splitPlane,pos-dx).r,
-                   texture(splitPlane,pos+dy).r-texture(splitPlane,pos-dy).r);
-    vec2 inside=pos+stepUV*grad/max(length(grad),.001)*(1.+3.*(1.-alpha));
-    float strength=max(0.,texture(splitPlane,inside).r-alpha);
-    fg=mix(fg,texture(src,inside).rgb,strength);
-  }
+  vec3 fg=alpha==0.?original.rgb:foreground(src,splitPlane,pos,interior(splitPlane,pos,alpha),alpha);
   if(splitMode==1)return vec4(alpha*fg,alpha);
   // I = aF + (1-a)B. Expanding over(art,B) avoids dividing by 1-a.
   return vec4((1.-art.a)*original.rgb+art.a*alpha*fg+(1.-alpha)*art.rgb,1.);
@@ -107,9 +149,15 @@ void main(){
   vec2 p=screen?gl_FragCoord.xy/extent:local;
   if(textured){
     vec2 pos=crop.xy+crop.zw*p;
-    ink*=splitMode==0?texture(src,pos):composeSubject(pos);
+    vec4 plate=splitMode==0?texture(src,pos):composeSubject(pos);
+    if(hasOverlay){
+      vec4 art=texture(overlay,gl_FragCoord.xy/extent);
+      plate=art+plate*(1.-art.a);
+    }
+    ink*=plate;
   }
-  result=ink*opacity;
+  // clip w is optical Z. Rasterization interpolates its reciprocal.
+  result=(gated?occlude(ink,gl_FragCoord.w):ink)*opacity;
 }`;
 export const post=header+`
 in vec2 uv;

@@ -1,4 +1,4 @@
-import {cmp,contains,decimal,intersect,literal,mul,sub,tick,value,type Range,type Rat} from "./clock.js";
+import {add,ZERO,cmp,contains,decimal,intersect,literal,mul,sub,tick,value,type Range,type Rat} from "./clock.js";
 import {getNode,layout,address,type Address} from "./direct.js";
 import {resolve} from "./anchors.js";
 import {linear,mediaNode,visible,type Instant,type Channel,type Node,type Visual,type Style} from "./graph.js";
@@ -10,12 +10,15 @@ import {HZ,validateAudio,type AudioSpan} from "./sound/index.js";
 import type {Layout} from "./ink/index.js";
 import type {Project,Part} from "./project.js";
 import {hash} from "./io.js";
+import {indexDistributions} from "./distribution.js";
 
 type ResolvedKey={at:Rat;value:Numeric};
 export interface Driver {id:string;keys:ResolvedKey[];ease:Ease;target:Address;color:boolean}
 const effects=["shadow.blur","shadow.offset","shadow.color","grade.exposure","grade.saturation","grade.contrast","glow.strength","glow.spread"];
 const angles=["yaw","tilt","rotation"];
 export const animatable=(n:Node,part=false)=>{
+  if(n.type==="distribute_collection")return n.rule==="orbit"?["phase","sweep","rx","ry","rz"]:
+    n.rule==="ellipse"?["phase","sweep","rx","ry","tilt"]:[];
   if(n.type==="camera")return ["position","focal",...angles,"shutter"];
   const sound=["gain","pan"];
   if(n.type==="audio")return sound;
@@ -40,7 +43,7 @@ function checkKey(n:Node,key:string,x:Channel["keys"][number]["value"]) {
   if(Array.isArray(x)&&key==="scale"&&x.some(v=>v<=0))bad();
   if(typeof x==="number") {
     if(["scale","focal","glow.spread","lock.zoom"].includes(key)&&x<=0||
-       ["blur","shadow.blur","weight","grade.contrast","grade.saturation","grain","glow.strength"].includes(key)&&x<0||
+       ["rx","ry","rz","blur","shadow.blur","weight","grade.contrast","grade.saturation","grain","glow.strength"].includes(key)&&x<0||
        key==="opacity"&&(x<0||x>1)||key==="shutter"&&(x<0||x>360)||key==="pan"&&Math.abs(x)>1)bad();
   }
 }
@@ -51,19 +54,22 @@ function interpolate({keys,ease}:Driver,at:Rat):Numeric {
   const a=keys[right-1],b=keys[right];
   return curve(a.value,b.value,value(sub(at,a.at)),value(sub(b.at,a.at)),ease);
 }
+type BoundChannel=Channel & {rank?:number};
 export class Session {
   readonly list:Node[];
   readonly children=new Map<string,Visual[]>();
   readonly parts=new Map<string,Part[]>();
-  readonly writers=new Map<string,Channel[]>();
+  readonly writers=new Map<string,BoundChannel[]>();
+  readonly distributions:ReturnType<typeof indexDistributions>;
   readonly cache=new Map<string,unknown>();
   private resolving=new Set<string>();
   constructor(readonly dir:string,readonly p:Project) {
     this.list=p.order.map(id=>getNode(p,id));
+    this.distributions=indexDistributions(p);
     const push=<T>(m:Map<string,T[]>,key:string,x:T)=>{if(!m.has(key))m.set(key,[]);m.get(key)!.push(x)};
-    for(const n of this.list) {
-      if(visible(n))push(this.children,n.parent??"",n);
-      if(n.type==="motion") {
+    for(const item of this.list) {
+      if(visible(item))push(this.children,item.parent??"",item);
+      if(item.type==="motion")for(const n of this.channels(item)) {
         const a=address(p,n.target),target=getNode(p,a.owner);
         if(!animatable(target,!!a.part).includes(a.field))
           fail("driver_target","Unknown or non-animatable target.",{node:n.id,address:n.target});
@@ -90,11 +96,30 @@ export class Session {
     try{const result=fn();this.cache.set(key,result);return result}
     finally{this.resolving.delete(key)}
   }
-  time(t:Instant){return this.cached("time/"+JSON.stringify(t),()=>resolve(this,t))}
+  time(t:Instant):Rat{return this.cached("time/"+JSON.stringify(t),()=>resolve(this,t))}
+  event(id:string){
+    return this.cached("event/"+id,()=>{
+      const n=getNode(this.p,id);
+      if(n.type!=="event")fail("event_required","Expected an event.",{node:id});
+      const fps=this.p.format.fps,peak=literal(n.peak??ZERO,fps),release=literal(n.release??ZERO,fps);
+      if(cmp(peak,ZERO)<0||cmp(peak,release)>0)
+        fail("event_order","Event durations must satisfy 0 <= peak <= release.",{node:id,observed:{peak,release}});
+      const start=this.time(n.at);
+      return {start,peak:add(start,peak),release:add(start,release)};
+    });
+  }
+  channels(n:Channel):BoundChannel[] {
+    const {owner,field}=address(this.p,n.target),target=getNode(this.p,owner);
+    if(target.type==="collection")
+      return target.slots.map(({ref},rank)=>({...n,target:ref+"."+field,rank}));
+    if(n.stagger!==undefined)fail("collection_required","Stagger takes a collection target.",{node:n.id});
+    return [n];
+  }
   window(id:string):Range {
     return this.cached("window/"+id,():Range=>{
       const n=getNode(this.p,id);
       if(mediaNode(n)){const o=this.occurrence(id);return [o.at,o.end]}
+      if(n.type==="event"){const {start,release}=this.event(id);return [start,release]}
       if(!visible(n))fail("window_required","Only visible objects and audio have start and end times.",{node:id});
       const base=n.parent?this.window(n.parent):this.p.format.range;
       const start=n.at!==undefined?this.time(n.at):base[0], end=n.until!==undefined?this.time(n.until):base[1];
@@ -132,12 +157,23 @@ export class Session {
       return layout(this.p,n);
     });
   }
-  driver(n:Channel):Driver {
-    return this.cached("motion/"+n.id,()=>{
-      const target=address(this.p,n.target);
-      const keys=n.keys.map(({at,value:x})=>({at:this.time(at),value:typeof x==="string"?linear(x):x}));
+  driver(n:BoundChannel):Driver {
+    return this.cached("motion/"+n.id+"/"+n.target,()=>{
+      const target=address(this.p,n.target),fps=this.p.format.fps;
+      const event=n.event?this.event(n.event):undefined;
+      const origin=event?.start??(n.at!==undefined?this.time(n.at):undefined);
+      const delay=add(literal(n.offset??ZERO,fps),mul(literal(n.stagger??ZERO,fps),[n.rank??0,1]));
+      const keys=n.keys.map(({at,value:x})=>{
+        const phase=typeof at==="string"&&/^on_(peak|release)([+-].+)?$/.exec(at);
+        let time:Rat;
+        if(phase){
+          if(!event)fail("event_required","Set the channel event to use a linked phase.",{node:n.id,observed:at});
+          time=add(phase[1]==="peak"?event.peak:event.release,literal(phase[2]??ZERO,fps));
+        }else time=origin?add(origin,literal(at,fps)):this.time(at);
+        return {at:add(time,delay),value:typeof x==="string"?linear(x):x};
+      });
       for(let i=1;i<keys.length;i++)if(cmp(keys[i-1].at,keys[i].at)>=0)
-        fail("key_order","Key times must increase after resolving anchors.",{node:n.id,observed:keys.slice(i-1,i+1)});
+        fail("key_order","Key times must increase after resolving anchors.",{node:n.id,observed:keys.slice(i-1,i+1).map((key,j)=>({...key,id:n.keys[i+j-1].id??i+j-1}))});
       return {id:n.id,keys,target,ease:easeOf(n.ease),color:paint(target.field)};
     });
   }

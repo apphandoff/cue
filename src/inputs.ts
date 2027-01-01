@@ -47,9 +47,15 @@ export function inputsFor(s:Session,ids:string[],consumers?:Set<string>) {
     consumers?.add(key);
     if(evidence(n)){
       visit(n.clip,"time");
+      if(n.type==="reconstruct"){
+        if(n.subject)visit(n.subject);
+        if(scope!=="time")visit(n.clip,"basis");
+      }
       inputs.set(key,{kind:"vision",n,key});
       return;
     }
+    if(n.type==="collection")for(const {ref} of n.slots)visit(ref);
+    if(n.type==="distribute_collection"&&scope==="object")visit(n.items);
     for(const t of controls(n)) {
       const a=selector(t);
       if(a)visit((a.transient?"transient:":"speech:")+dialogue(s.p,a.clip));
@@ -59,6 +65,8 @@ export function inputsFor(s:Session,ids:string[],consumers?:Set<string>) {
     if(scope==="time")return;
     if(visible(n)) {
       if(n.camera)visit(n.camera);
+      if(n.at_depth){visit(n.at_depth.track);visit(n.at_depth.scene)}
+      if(n.depth_occlusion){visit(n.depth_occlusion.subject);visit(n.depth_occlusion.scene)}
       if(n.type==="video"&&n.lock)visit(n.lock.track);
       if(n.follow) {
         visit(n.follow.track);
@@ -76,10 +84,14 @@ export function inputsFor(s:Session,ids:string[],consumers?:Set<string>) {
         if(n.type==="group")for(const child of s.children.get(n.id)??[])visit(child.id);
       }
     }
-    for(const channel of s.list)if(channel.type==="motion"&&channel.target.startsWith(n.id+".")) {
+    const layout=s.distributions.get(n.id);
+    if(layout)visit(layout.id,"basis");
+    for(const channel of s.writers.get(n.id)??[]) {
       if(scope==="basis"&&!/\.(?:position|scale|rotation|yaw|tilt|z|lock\.(?:anchor|zoom)|follow\.offset)$/.test(channel.target))continue;
       visit(channel.id);
     }
+    if(scope==="object")for(const part of s.parts.get(n.id)??[])
+      for(const channel of s.writers.get("@"+part.id)??[])visit(channel.id);
   }
   for(const id of ids)visit(id);
   return [...inputs.values()];

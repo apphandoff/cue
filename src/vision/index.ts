@@ -1,13 +1,13 @@
 import { landmark, partHint } from './parts.js'
 import { spawn, execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { createReadStream, readFileSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
-import { inflate } from 'node:zlib'
+import { inflate, inflateSync } from 'node:zlib'
 import type { VisionArtifact, VisionOptions, VisionPlane, VisionRequest } from './types.js'
 export * from './types.js'
 
@@ -46,6 +46,8 @@ function profile(req: VisionRequest): {provider: string, models: string[], modul
       if (req.kind==='track_surface' && req.mode!==undefined && req.mode!=='plane')
         throw new VisionError('surface_mode','Only a rigid planar surface can be tracked',req.mode)
       return {provider:'opencv',models:[],modules:['geometry','patch']}
+    case 'reconstruct':
+      return {provider:'depth-anything-v2-small',models:['depth'],modules:['depth']}
     case 'isolate_subject':
       return {provider:'rvm',models:['rvm'],modules:['matte']}
     case 'track_person': {
@@ -60,10 +62,10 @@ function profile(req: VisionRequest): {provider: string, models: string[], modul
 
 /** Resolve the Python executable before launching. On Windows killing py.exe alone
  * would otherwise leave an orphan process writing into the cancelled job. */
-async function runtime(python = defaultPython, required = ['av','cv2','numpy','scipy'], signal?: AbortSignal) {
+async function runtime(python = defaultPython, required = ['av','cv2','numpy','scipy'], signal?: AbortSignal, directml=false) {
   try {
-    const script = 'import sys,json,importlib.metadata as p,importlib.util as i;mods=json.loads(sys.argv[1]);print(json.dumps([sys.executable,sys.version.split()[0],{k:p.version(v) if i.find_spec(k) else None for k,v in mods.items()}]))'
-    const names: Record<string,string> = {cv2:'opencv-python'}
+    const script = "import sys,json,importlib.metadata as p,importlib.util as i;mods=json.loads(sys.argv[1]);print(json.dumps([sys.executable,sys.version.split()[0],{k:p.version(v) if i.find_spec(k) else None for k,v in mods.items()}]))"
+    const names: Record<string,string> = {cv2:'opencv-python', onnxruntime:directml?'onnxruntime-directml':'onnxruntime'}
     const {stdout} = await run(python[0],[...python.slice(1),'-c',script,JSON.stringify(Object.fromEntries(required.map(n=>[n,names[n]??n])))],{windowsHide:true,signal,env:workerEnvironment()})
     const [executable,version,packages]: [string,string,Record<string,string|null>] = JSON.parse(stdout)
     return {executable,version,packages}
@@ -97,6 +99,12 @@ function validateRequest(req: VisionRequest) {
     throw new VisionError('vision_samples_invalid','Expected strictly ordered source presentations and a reference PTS')
   if ((req.seed!==undefined || req.kind==='track_point') && !uv(req.seed??[]))
     throw new VisionError('seed_invalid','Choose a seed inside the oriented source image')
+  if (req.kind === 'reconstruct' && req.region!==undefined) {
+    const r=req.region
+    if (!Array.isArray(r) || r.length!==4 || !uv(r.slice(0,2)) ||
+        !(r[2]>0 && r[3]>0 && uv([r[0]+r[2],r[1]+r[3]])))
+      throw new VisionError('region_invalid','Use an upright reference rectangle [x,y,width,height] in source UV')
+  }
   if (req.kind === 'track_surface' && (req.corners?.length !== 4 || !req.corners.every(uv)))
     throw new VisionError('surface_invalid','Supply four cyclic corners in source UV')
 }
@@ -108,16 +116,38 @@ function planePath(dir: string, plane: VisionPlane) {
   return path.join(dir,plane.path)
 }
 
-/** A verified compressed packet can be transported directly to the rendering context. */
-export async function packedPlane(dir: string, plane: VisionPlane) {
-  const source = planePath(dir,plane)
+function extent(plane:VisionPlane) {
   const width = {f32:4,f16:2,u8:1}[plane.dtype]
   const bytes = plane.width * plane.height * plane.channels * width
   if (!(bytes > 0 && bytes <= 512 * 1024**2))
     throw new VisionError('evidence_invalid','Unsupported plane format or extent')
-  const packed = await readFile(source).catch(()=>null)
+  return bytes
+}
+
+function verified(plane:VisionPlane, packed?:Buffer) {
   if (!packed || hash(packed) !== plane.digest) throw new VisionError('evidence_stale','Missing or changed vision plane',plane.path)
-  return {packed,bytes}
+  return packed
+}
+
+/** A verified compressed packet can be transported directly to the rendering context. */
+export async function packedPlane(dir: string, plane: VisionPlane) {
+  const source=planePath(dir,plane), bytes=extent(plane)
+  return {packed:verified(plane,await readFile(source).catch(()=>undefined)),bytes}
+}
+
+/** Synchronous source samples for the evaluation cache, never a new inference. */
+export function readVisionPlaneSync(dir:string, plane:VisionPlane):Uint8Array|Float32Array {
+  const source=planePath(dir,plane), bytes=extent(plane)
+  if (plane.dtype==='f16') throw new VisionError('evidence_invalid','Expected FP32 depth or 8-bit alpha')
+  let packed:Buffer
+  try {packed=readFileSync(source)}
+  catch {throw new VisionError('evidence_stale','Missing vision plane',plane.path)}
+  verified(plane,packed)
+  let raw:Buffer
+  try {raw=inflateSync(packed,{maxOutputLength:bytes})}
+  catch {throw new VisionError('evidence_invalid','Corrupt compressed vision plane',plane.path)}
+  if (raw.length!==bytes) throw new VisionError('evidence_invalid','Truncated vision plane',plane.path)
+  return plane.dtype==='f32'?new Float32Array(raw.buffer,raw.byteOffset,bytes/4):raw
 }
 
 export async function readVisionPlane(dir: string, plane: VisionPlane): Promise<Float32Array | Uint16Array | Uint8Array> {
@@ -183,6 +213,11 @@ function validateResult(req: VisionRequest, artifact: VisionArtifact) {
       artifact.samples.some(s=>typeof s.confidence!=='number' ||
         (s.visible ? !(s.confidence>0 && s.confidence<=1) : s.confidence!==0)))
     throw new VisionError('evidence_invalid','Missing or invalid provider confidence')
+  if (req.kind==='reconstruct') for (const sample of artifact.samples) {
+    const plane=sample.planes?.z
+    if (!sample.visible || !plane || plane.dtype!=='f32' || plane.channels!==1)
+      throw new VisionError('evidence_invalid','Missing or invalid FP32 optical depth',{pts:sample.pts})
+  }
   if (req.kind==='isolate_subject') for (const sample of artifact.samples) {
     if (!sample.visible) continue
     const plane=sample.planes?.matte
@@ -221,7 +256,9 @@ export async function prepareVision(req: VisionRequest, opt: VisionOptions): Pro
   const packages = ['av','cv2','numpy']
   if (req.kind==='track_surface') packages.push('scipy')
   if (provider==='mediapipe') packages.push('mediapipe')
-  if (provider==='rvm') packages.push('onnxruntime')
+  const dml=path.join(modelRoot(opt.modelDir),'.depth-runtime','Scripts','python.exe')
+  const useDml=req.kind==='reconstruct' && process.platform==='win32' && !opt.python && !!(await stat(dml).catch(()=>null))
+  if (provider==='rvm' || req.kind==='reconstruct') packages.push('onnxruntime')
   const [actualSource, files] = await Promise.all([shaFile(sourcePath,opt.signal).catch(()=>null), catalog()])
   opt.signal?.throwIfAborted()
   if (!actualSource) throw new VisionError('source_missing','Original media is unavailable')
@@ -236,13 +273,13 @@ export async function prepareVision(req: VisionRequest, opt: VisionOptions): Pro
       'A pinned vision model is unavailable',{model:id,expected:m.sha256,actual},'Run src/vision/install.py for the required model.')
     selected[id] = {name:m.name,sha256:m.sha256}
   }
-  const {executable,...versions} = await runtime(opt.python,packages,opt.signal)
+  const {executable,...versions} = await runtime(useDml?[dml]:opt.python,packages,opt.signal,useDml)
   for (const name of packages) if (!versions.packages[name])
     throw new VisionError('vision_runtime_missing','Missing vision dependency',name)
   const kernels = Object.fromEntries(await Promise.all(['worker','common',...modules].map(async m=>
     [m,hash(await readFile(path.join(home,m+'.py'),'utf8').then(s=>s.replace(/\r\n/g,'\n')))])))
   const provenance = {provider,models:selected,versions,kernels}
-  const request = {...req,provider,landmark:req.kind==='track_person'?landmark(req.part??'head',req.mirrored):undefined}
+  const request = {...req,provider,directml:useDml||undefined,landmark:req.kind==='track_person'?landmark(req.part??'head',req.mirrored):undefined}
   const input = {...request,source}
   const key = hash(canonical({input,provenance}))
   const dest = path.join(opt.dir,key)

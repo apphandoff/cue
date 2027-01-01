@@ -46,7 +46,9 @@ const picture = {
   grain: radius.optional(),
   mask: z.strictObject({source: z.string(), invert: z.boolean().optional()}).optional(),
   follow: z.strictObject({track: id, offset: pair.optional()}).optional(),
-  behind: id.optional()
+  behind: id.optional(),
+  at_depth: z.strictObject({track:id,scene:id}).optional(),
+  depth_occlusion: z.strictObject({subject:id,scene:id,band:radius}).optional()
 };
 const sound = {
   ...windowFields, asset: id, src: z.tuple([literalTime, literalTime]).optional(), rate: positive.optional(),
@@ -72,22 +74,47 @@ const audio = z.strictObject({id, type:z.literal("audio"), ...sound});
 const track = z.strictObject({id, type:z.literal("track"), clip:id, part:z.string().refine(p=>p==="point"||p==="plane"||!!landmark(p),partHint),
   ref:literalTime.optional(), mirrored:z.boolean().optional(), seed:uv.optional(),
   corners:z.tuple([uv,uv,uv,uv]).optional()});
+const reconstruct = z.strictObject({id,type:z.literal("reconstruct"),clip:id,ref:literalTime.optional(),
+  mode:z.literal("relative").optional(),subject:id.optional(),focal:positive.optional(),
+  region:z.tuple([unit,unit,positive,positive]).refine(([x,y,w,h])=>x+w<=1&&y+h<=1,"Keep the reference region within source UV.").optional()});
 const matte = z.strictObject({id, type:z.literal("matte"), clip:id, ref:literalTime.optional(), seed:uv.optional(),
   provider:z.literal("rvm").optional()});
 const ease = z.union([z.enum(["linear","smooth","out","step"]),
   z.strictObject({bezier:z.tuple([unit,scalar,unit,scalar])}),
   z.strictObject({spring:z.tuple([positive,radius,scalar])})]);
-const key = z.strictObject({at:instant, value:z.union([scalar,z.array(scalar).min(2).max(3),color])});
+const event = z.strictObject({id,type:z.literal("event"),at:instant,peak:literalTime.optional(),release:literalTime.optional()});
+const slot = z.strictObject({key:id,ref:id,inherited:z.array(id).optional()});
+const collection = z.strictObject({id,type:z.literal("collection"),slots:z.array(slot).min(1),
+  defaults:z.record(id,z.json()).default({})});
+const vector = z.union([pair,z.tuple([scalar,scalar,scalar])]);
+const rules = {
+  line:["start","step"], grid:["start","columns","cell"], path:["path"],
+  ellipse:["center","rx","ry","phase","sweep","tilt"], orbit:["center","rx","ry","rz","phase","sweep"]
+};
+const distribute = z.strictObject({id,type:z.literal("distribute_collection"),items:id,
+  rule:z.enum(["line","grid","path","ellipse","orbit"]),facing:z.enum(["fixed","camera","tangent"]).optional(),
+  start:vector.optional(), step:vector.optional(), columns:z.number().int().positive().optional(), cell:pair.optional(),
+  path:z.string().min(1).optional(), center:vector.optional(), phase:scalar.optional(), sweep:scalar.optional(),
+  rx:radius.optional(), ry:radius.optional(), rz:radius.optional(), tilt:scalar.optional()
+}).superRefine((n,ctx)=>{
+  const allowed=rules[n.rule];
+  for(const key of Object.keys(n))if(!["id","type","items","rule","facing",...allowed].includes(key))
+    ctx.addIssue({code:"custom",path:[key],message:"Unexpected parameter for "+n.rule+"."});
+  for(const key of allowed)if(!["start","center","phase","sweep","tilt"].includes(key)&&!Object.hasOwn(n,key))
+    ctx.addIssue({code:"custom",path:[key],message:"Missing "+key+" for "+n.rule+"."});
+});
+const key = z.strictObject({id:id.optional(), at:instant, value:z.union([scalar,z.array(scalar).min(2).max(3),color])});
 export const channel = z.strictObject({id, type:z.literal("motion"), target:z.string().min(3), keys:z.array(key).min(2),
-  ease:ease.optional()});
-export const nodeSchema = z.discriminatedUnion("type",[video,audio,image,text,shape,group,camera,track,matte,channel]);
+  event:id.optional(), at:instant.optional(), offset:literalTime.optional(), stagger:literalTime.optional(), ease:ease.optional()})
+  .refine(n=>!n.event||n.at===undefined,"Choose either an event or an explicit channel origin.");
+export const nodeSchema = z.discriminatedUnion("type",[video,audio,image,text,shape,group,camera,track,matte,reconstruct,event,collection,distribute,channel]);
 export type Node = z.infer<typeof nodeSchema>;
 export type NodeOf<T extends Node["type"]> = Extract<Node,{type:T}>;
 export type Visual = NodeOf<"video"|"image"|"text"|"shape"|"group">;
-export type Evidence = NodeOf<"track"|"matte">;
+export type Evidence = NodeOf<"track"|"matte"|"reconstruct">;
 export type Channel = NodeOf<"motion">;
 export const visible = (n:Node):n is Visual => ["video","image","text","shape","group"].includes(n.type);
-export const evidence = (n:Node):n is Evidence => n.type==="track" || n.type==="matte";
+export const evidence = (n:Node):n is Evidence => n.type==="track" || n.type==="matte" || n.type==="reconstruct";
 export const mediaNode = (n:Node):n is NodeOf<"audio"|"video"> => n.type==="video" || n.type==="audio";
 
 export function checked<S extends z.ZodType>(schema:S, input:unknown, code:string, node?:string):z.output<S> {

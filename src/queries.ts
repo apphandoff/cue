@@ -1,3 +1,4 @@
+import {atDepth,sceneInfo} from "./depth.js";
 import {contains, tick,type Rat} from "./clock.js";
 import {context,legibility,speech} from "./context.js";
 import {CueError,fail,type Diagnostic} from "./errors.js";
@@ -16,7 +17,8 @@ import {hash} from "./io.js";
 export interface Query {
   id?:string;path?:string;at?:Instant;point?:[number,number,number];
   range?:[string|Rat,string|Rat];
-  what?:"context"|"legibility"|"box"|"words"|"pauses"|"transients"|"track"|"projection"|"plan"|"time"|"outline"|"coverage"|"source"|"value";
+  scene?:string;
+  what?:"at_depth"|"context"|"legibility"|"box"|"words"|"pauses"|"transients"|"track"|"projection"|"plan"|"time"|"outline"|"coverage"|"source"|"value";
 }
 function selected(s:Session,r:Query) {
   if(r.id&&r.path)fail("query_invalid","Specify a single ID or path.");
@@ -55,6 +57,9 @@ function sample(e:Evaluation,id:string) {
 function effective(e:Evaluation,a:Address) {
   const n=e.node(a.owner),s=e.session;
   if(n.type==="motion")return {...n,ease:n.ease??"smooth",keys:s.driver(n).keys};
+  if(n.type==="event")return {...n,times:s.event(n.id)};
+  if(n.type==="collection"||n.type==="distribute_collection")return n;
+  if(n.type==="reconstruct")return {...n,...sceneInfo(e,n.id)};
   const angles={rotation:0,yaw:0,tilt:0};
   if(n.type==="camera")return {...angles,position:[0,0,0],shutter:0,focal:e.format.size[0],...n};
   if(n.type==="matte"){
@@ -73,9 +78,9 @@ function effective(e:Evaluation,a:Address) {
     const pivot=select(s.layout(n.id),a.part.kind,a.part.index).box.center;
     return {...defaults,position:[0,0],pivot,...style,...pigment(e,n,parts.slice(0,index+1))};
   }
-  const {position,pivot}=placement(e,n),space=cameraID(e,n);
+  const {position,pivot,z}=placement(e,n),space=cameraID(e,n);
   const common={...defaults,...n,position,pivot,at,until,
-    ...(space?{camera:space,z:n.z??0}:{}),
+    ...(space?{camera:space,z}:{}),
     ...(n.grade?{grade:{exposure:0,contrast:1,saturation:1,...n.grade}}:{}),
     ...(n.follow?{follow:{offset:n.position??[0,0],...n.follow}}:{})};
   if(n.type==="text")return {...common,...pigment(e,n),font:n.font??s.p.font,size:s.layout(n.id).size,
@@ -120,7 +125,7 @@ function paths(s:Session,a:Address,base:string) {
   const driven=new Set(writers.map(w=>address(s.p,w.target).field));
   const owns=(field:string)=>[...driven].some(k=>k===field||k.startsWith(field+"."));
   const inner=Object.entries({shadow:["blur","offset","color"],grade:["exposure","contrast","saturation"],
-    glow:["strength","spread"],mask:["source","invert"],follow:["track","offset"],lock:["track","anchor","zoom"]})
+    glow:["strength","spread"],mask:["source","invert"],follow:["track","offset"],at_depth:["track","scene"],depth_occlusion:["subject","scene","band"],lock:["track","anchor","zoom"]})
     .flatMap(([k,sub])=>Object.hasOwn(fieldsHere,k)?sub.map(f=>k+"."+f):[]);
   const writable=[...fields(n,!!part),...inner].filter(k=>allowed(k)&&!owns(k)).map(k=>base+"."+k);
   const targets=animatable(n,!!part).filter(k=>allowed(k)&&!driven.has(k)&&
@@ -160,7 +165,7 @@ export function inspect(s:Session,r:Query) {
   const key=part?"@"+part.id:n.id;
   const authored=part?.style??n;
   const base=part?.id==="query"?(r.id??r.path)!.replace(/\][.].*$/,"]"):pathOf({...a,field:""});
-  const drivers=n.type==="motion"?[n]:s.writers.get(key)??[];
+  const drivers=n.type==="motion"?s.channels(n):s.writers.get(key)??[];
   const range=visible(n)||n.type==="audio"?attempt(()=>s.window(n.id)):undefined;
   const at=attempt(()=>r.at!==undefined?s.time(r.at):range?.[0]??p.format.range[0]);
   const e=at&&s.at(at);
@@ -199,6 +204,13 @@ export function inspect(s:Session,r:Query) {
 }
 
 export async function measure(s:Session,r:Query,signal?:AbortSignal):Promise<Record<string,unknown>> {
+  if(r.what==="at_depth"){
+    if(!r.id||!r.scene||r.at===undefined||r.range||r.path||r.point)
+      fail("query_invalid","Supply a track id, scene and at for at_depth.");
+    const e=s.at(s.time(r.at)),lift=atDepth(e,r.id,r.scene);
+    return {...lift,output:cameraPoint(e,r.scene,lift.position).xy};
+  }
+  if(r.scene)fail("query_invalid","Only at_depth takes a scene parameter.");
   if(r.what==="context"||r.what==="legibility"){
     if(!r.id||!!r.range===(r.at!==undefined)||r.point||r.path)
       fail("query_invalid","Use a video ID with a project range or a single instant for context.");
@@ -214,7 +226,7 @@ export async function measure(s:Session,r:Query,signal?:AbortSignal):Promise<Rec
     return {at,plan,digest:hash(plan)};
   }
   const a=selected(s,r),n=getNode(s.p,a.owner);
-  const what=r.what??(a.field==="outline"||a.field==="coverage"?a.field:a.field?"value":evidence(n)?"track":n.type==="camera"?"projection":"box");
+  const what=r.what??(a.field==="outline"||a.field==="coverage"?a.field:a.field?"value":evidence(n)?"track":n.type==="camera"?"projection":visible(n)?"box":"value");
   if(a.field&&what!=="value"&&what!==a.field||r.point&&what!=="projection")fail("query_invalid","Query and property disagree.");
   if(what==="words"||what==="pauses"||what==="transients") {
     if(r.at!==undefined||a.part)fail("query_invalid","Audio measurements cover the selected occurrence.");

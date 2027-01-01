@@ -51,7 +51,7 @@ def prepare(job):
                 raise VisionFailure("subject_lost", "No visible person in the matte.", source.pts[i])
             if i in job.wanted:
                 box = np.array([x,y,w,h]) * np.tile(np.array(source.size)/grid, 2)
-                plane = job.write_alpha(i, np.rint(alpha*255))
+                plane = job.write_plane(i, np.rint(alpha*255), "alpha")
                 job.result[i] = dict(visible=True, planes=dict(matte=plane), core=box,
                                      confidence=cv.mean(alpha, mask=core)[0])
             completed += 1
