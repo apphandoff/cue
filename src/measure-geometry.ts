@@ -79,6 +79,13 @@ function measuredBox(frame:Evaluation,ref:string,base=false):Box & {baseline?:nu
     return result(boundsAt(e,n,part));
   }
   const layout=e.session.layout(owner);
+  // Layout already holds exact local ink extrema. A translated line needs
+  // neither a glyph pass nor a second set of Bézier extrema.
+  if(base&&!part&&!slice&&!n.rotation&&!n.tilt&&!n.yaw&&!n.pivot&&!n.scale&&!n.extrusion&&
+     !e.session.parts.has(n.id)&&layout.lines.length===1&&layout.box.width>0){
+    const [x,y]=n.position!,b=layout.box;
+    return result(box(b.left+x,b.top+y,b.right+x,b.bottom+y),y+layout.baseline);
+  }
   const range=slice&&select(layout,slice[1] as PartKind,[+slice[2],+slice[3]]);
   const selected=range&&new Set(range.glyphs);
   const surface=plateToOutput(e,n);

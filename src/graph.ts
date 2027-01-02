@@ -153,8 +153,22 @@ export const visible = (n:Node):n is Visual => ["video","compose.video","image",
 export const evidence = (n:Node):n is Evidence => n.type==="track" || n.type==="matte" || n.type==="reconstruct";
 export const mediaNode = (n:Node):n is NodeOf<"audio"|"video"> => n.type==="video" || n.type==="audio";
 
+export function checkedNode(raw:Record<string,unknown>,node:string):Node {
+  if(raw.type==="reconstruct"){
+    if(raw.motion!==undefined&&raw.motion!=="fixed")
+      fail("pose_missing","Reconstruction provides view depth only. A moving camera has no solved world pose.",{
+        node,address:node+".motion",observed:raw.motion,
+        repair:'Omit motion and use view space. Specify motion="fixed" only for a stationary camera.'});
+    if(raw.mode!==undefined&&raw.mode!=="relative")
+      fail("calibration_missing","Monocular reconstruction has no metric calibration.",{
+        node,address:node+".mode",observed:raw.mode,repair:'Use mode="relative" and distances in u.'});
+  }
+  return checked(nodeSchema,raw,"object_invalid",node);
+}
+
 export function checked<S extends z.ZodType>(schema:S, input:unknown, code:string, node?:string):z.output<S> {
-  const result = schema.safeParse(input);
+  // Avoid compiling a new validator for each constructor on a cold CLI apply.
+  const result = schema.safeParse(input,{jitless:true});
   if (result.success) return result.data;
   const first = result.error.issues[0], path = [node,...first.path].filter(k => k!==undefined).join(".");
   fail(first.code==="unrecognized_keys" ? "unknown_field" : code, first.message,

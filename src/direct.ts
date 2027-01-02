@@ -1,7 +1,7 @@
 import {parseExpression} from "./expression.js";
 import {checkArgs,define,outputs} from "./tools.js";
 import {z} from "zod";
-import {checked, fields, id, nodeSchema, selection, visible, optical, focusID, type Node, type NodeOf} from "./graph.js";
+import {checked, fields, id, checkedNode, selection, visible, optical, focusID, type Node, type NodeOf} from "./graph.js";
 import {shapeText, select, remapPart, type PartKind, type Layout} from "./ink/index.js";
 import {fail} from "./errors.js";
 import type {Project,Part} from "./project.js";
@@ -158,6 +158,7 @@ export function expand(object:Record<string,unknown>){
 // Maintain the authored source of a shared value. An explicit write to a
 // member, even one equal to its current default, takes ownership of that field.
 function inherit(p:Project,old:Project,touched:Set<string>,writes:Set<string>,unset:Set<string>){
+  const updated=new Set<string>();
   for(const n of Object.values(p.nodes)){
     if(n.type!=="collection")continue;
     const keys=new Set<string>(),refs=new Set<string>();
@@ -174,12 +175,13 @@ function inherit(p:Project,old:Project,touched:Set<string>,writes:Set<string>,un
       const raw=member as Record<string,unknown>;
       for(const path of writes)if(path.startsWith(slot.ref+"."))inherited.delete(path.slice(slot.ref.length+1).split(/[.\[]/)[0]);
       for(const field of inherited)if(!Object.hasOwn(n.defaults,field)){
-        delete raw[field];inherited.delete(field);touched.add(slot.ref);
+        delete raw[field];inherited.delete(field);touched.add(slot.ref);updated.add(slot.ref);
       }
       for(const [field,value] of Object.entries(n.defaults)){
         if(!fields(member).includes(field))fail("unknown_field","Unknown collection default.",{node:n.id,address:slot.ref+"."+field});
         if(!Object.hasOwn(raw,field)||inherited.has(field)||unset.has(slot.ref+"."+field)){
           raw[field]=structuredClone(value);
+          updated.add(slot.ref);
           inherited.add(field);
           if(touched.has(n.id))touched.add(slot.ref);
         }
@@ -187,16 +189,27 @@ function inherit(p:Project,old:Project,touched:Set<string>,writes:Set<string>,un
       slot.inherited=[...inherited];
     }
   }
+  return updated;
 }
 export function applyDirect(old:Project,input:GraphMutation) {
-  const mutation=checked(mutationSchema,input,"mutation_invalid"), p=structuredClone(old);
+  return mutateGraph(old,structuredClone(old),input);
+}
+
+// A compiler draft has one private working copy and only accepts new bindings.
+// Use the same lowering, inheritance and selector binding as the final mutation.
+export function previewDraft(base:Project){
+  let p:Project|undefined;
+  return (add:NonNullable<GraphMutation["add"]>)=>mutateGraph(base,p??=structuredClone(base),{add}).project;
+}
+function mutateGraph(old:Project,p:Project,input:GraphMutation) {
+  const mutation=checked(mutationSchema,input,"mutation_invalid");
   const changed=new Set<string>(),touched=new Set<string>(),writes=new Set<string>();
   const refresh=new Set<string>(),unset=new Set<string>(),removed=new Set<string>();
   function put(object:Record<string,unknown>,replace=false) {
     const name=checked(id,object.id,"invalid_name");
     if(!replace&&Object.hasOwn(p.nodes,name))fail("duplicate_id","A graph ID is already in use.",{node:name});
     const raw=object.type===undefined&&object.keys?{...object,type:"motion"}:object;
-    const n=p.nodes[name]=checked(nodeSchema,raw,"object_invalid",name);
+    const n=p.nodes[name]=checkedNode(raw,name);
     if(!replace){p.order.push(name);changed.add(name)}
     touched.add(name);
     if(n.type==="use")generate(n,replace);
@@ -307,11 +320,14 @@ export function applyDirect(old:Project,input:GraphMutation) {
     if(removed.has(path.split(".")[0]))delete p.aliases![key];
   }
   if(!changed.size)fail("mutation_empty","Add, set or remove an object or property.");
-  for(const name of touched)if(p.nodes[name].type==="collection")
-    p.nodes[name]=checked(nodeSchema,p.nodes[name],"object_invalid",name);
-  inherit(p,old,touched,writes,unset);
+  if(writes.size)for(const name of touched)if(p.nodes[name].type==="collection")
+    p.nodes[name]=checkedNode(p.nodes[name],name);
+  const inherited=inherit(p,old,touched,writes,unset);
   for(const name of touched) {
-    const n=p.nodes[name]=checked(nodeSchema,p.nodes[name],"object_invalid",name);
+    // put() validated new nodes. Only patches and inherited defaults can
+    // have changed them since then.
+    if(writes.size||unset.size||inherited.has(name))p.nodes[name]=checkedNode(p.nodes[name],name);
+    const n=p.nodes[name];
     if(n.type==="transition"&&n.keep)n.keep=pathOf(address(p,n.keep,true,old));
     if(n.type==="shape"&&n.geometry.endsWith(".outline"))n.geometry=pathOf(address(p,n.geometry,true,old));
     if(n.type==="motion"&&n.targets){

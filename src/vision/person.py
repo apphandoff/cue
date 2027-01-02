@@ -1,8 +1,8 @@
 """Prompted pose, face and anatomical hand observations.
 
-The pose establishes identity, orientation and per-frame crops. The face and
-hand models provide the actually requested landmarks, including on a distant
-person whose face would disappear after whole-frame detector resizing.
+Pose establishes a body identity and anatomical crops. Subsequent face
+detections use the last measured face crop and a separate LK witness.
+Hands retain their anatomical pose association at every presentation.
 """
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -151,7 +151,9 @@ class Detectors:
             # at the requested landmarks under a second crop of the same frame.
             crop = square(rgb.shape[1::-1],body.pts[1],2.*body.span)
             if crop==body.crop:
-                return None,"landmark_uncertain",dict(crop=crop)
+                crop = square(rgb.shape[1::-1],body.pts[1],1.6*body.span)
+                if crop==body.crop:
+                    return None,"landmark_uncertain",dict(crop=crop)
             peer,reason,info = choose(self.detect(rgb,"face",crop),previous=body)
             info["crop"] = crop
             if peer is None:
@@ -225,13 +227,17 @@ def refine(g0,g1,previous,current,span,rigid,rigid_before):
     """Check a detector displacement against a local independent motion fit.
     A failed fit never substitutes a prediction for an unseen landmark."""
     radius = max(13.,min(110.,span*(.24 if not rigid else .66)))
-    mask = np.zeros_like(g0)
-    cv.circle(mask,tuple(np.rint(previous-.5).astype(int)),round(radius),255,-1)
-    features = cv.goodFeaturesToTrack(g0,42,.01,4,mask=mask,blockSize=5)
+    # Limit corner search to the measured part, keeping a filter border.
+    x,y = np.maximum(0,np.floor(previous-radius-5)).astype(int)
+    r,b = np.ceil(previous+radius+5).astype(int)
+    patch = g0[y:b,x:r]
+    mask = np.zeros_like(patch)
+    cv.circle(mask,tuple(np.rint(previous-.5-[x,y]).astype(int)),round(radius),255,-1)
+    features = cv.goodFeaturesToTrack(patch,42,.01,4,mask=mask,blockSize=5)
     info = dict(corners=0 if features is None else len(features))
     if features is None or len(features)<6:
         return None,info
-    features = features.reshape(-1,2)+.5
+    features = features.reshape(-1,2)+.5+[x,y]
     guess = features+current-previous
     if rigid:
         try:
@@ -287,26 +293,47 @@ def prepare(job):
         for end,step in [(job.last,1),(job.first,-1)]:
             if step<0 and job.ref==job.first:
                 continue
-            previous = None
+            previous = previous_rgb = None
             last = None
             template = None
             identity_mode = "pose"
             for i,rgb in s.walk(job.ref,end,convert,block=12):
                 if step<0 and i==job.ref:
-                    previous,last,template,identity_mode = initial
+                    previous,last,template,identity_mode,previous_rgb = initial
                     continue
                 completed += 1
                 job.progress("landmarks",completed)
-                candidates = detector.detect(rgb,identity_mode)
+                # Pose disambiguates a body seed at the reference. Once a face
+                # is identified, track the same rigid landmarks directly and
+                # verify them under a second crop, also for distant faces.
+                crop = None
+                if identity_mode == "face" and previous is not None:
+                    crop = square(size, previous.pts[1], 2.6*previous.span)
+                candidates = detector.detect(rgb,identity_mode,crop)
                 if not candidates and i==job.ref and kind=="face":
                     identity_mode = "face"
                     candidates = detector.detect(rgb,"face")
                 body,reason,meta = choose(candidates,seed,previous)
-                support = dict(identity=meta,identityMode=identity_mode,model=kind,landmarks=ids)
+                # At an abrupt turn or cut the face may leave the crop.
+                # Re-establish identity through both body observations,
+                # never by picking an arbitrary face in the new frame.
+                reidentified = False
+                if body is None and identity_mode == "face" and previous_rgb is not None:
+                    old_pose,_,_ = choose(detector.detect(previous_rgb,"pose"),seed=previous.pts[1])
+                    if old_pose:
+                        body,reason,meta = choose(detector.detect(rgb,"pose"),previous=old_pose)
+                        reidentified = body is not None
+                support = dict(identity=meta,identityMode="pose" if reidentified else identity_mode,
+                               model=kind,landmarks=ids)
                 observation = body
                 if body is not None:
-                    previous = body
-                    if kind=="face":
+                    if not reidentified:
+                        previous = body
+                    if kind=="face" and body.mode=="face" and last is not None:
+                        # A successful rigid LK fit is already an independent
+                        # observation. Repeat the detector only without one.
+                        support["face"] = dict(crop=body.crop)
+                    elif kind=="face":
                         observation,reason,support["face"] = detector.face(rgb,body,ids)
                     elif kind=="hand":
                         side = name.split("_")[0]
@@ -323,7 +350,7 @@ def prepare(job):
                 center,axes,scale,rigid = result
                 support.update(rawLandmarks=observation.pts[ids]/size,span=scale,crop=observation.crop)
                 if body.mode=="face":
-                    witness = 1./(1.+support["face"]["cropDisagreement"]/(.08*scale))
+                    witness = 1./(1.+support["face"].get("cropDisagreement",0.)/(.08*scale))
                 else:
                     joints = ([0,2,5] if kind=="face" else
                               [support["hand"]["poseJoint"]] if kind=="hand" else ids)
@@ -335,6 +362,18 @@ def prepare(job):
                 gray = cv.cvtColor(rgb,cv.COLOR_RGB2GRAY)
                 corrected = center
                 sigma = max(.65,noise*scale)
+                if kind == "face":
+                    previous, previous_rgb, identity_mode = observation, rgb, "face"
+                if reidentified:
+                    # Independent confirmation with a second crop is required
+                    # before starting a new run without temporal flow support.
+                    peer,reason,check = detector.face(rgb,observation,ids)
+                    if peer is None or check["cropDisagreement"] > .08*scale:
+                        job.result[i] = dict(visible=False,reason=reason or "landmark_uncertain",support=support)
+                        last = None
+                        continue
+                    support.update(reacquired=check)
+                    last = None
                 if last is not None:
                     old,gray0,rigid0,previous_scale = last
                     corrected,local = refine(gray0,gray,old,center,scale,kind in ("face","hand"),(rigid0,rigid))
@@ -348,6 +387,9 @@ def prepare(job):
                         # Never carry a failed motion estimate into that fit.
                         last = (center,gray,rigid,scale)
                         continue
+                    if body.mode=="face":
+                        witness = 1./(1.+local["innovation"]/(.08*scale))
+                        support["witness"] = witness
                     sigma += min(5.,local["innovation"]*.15)
                 if np.any(center<0) or np.any(center>=size):
                     if i==job.ref:
@@ -377,14 +419,20 @@ def prepare(job):
                                      support=support,_sigma=sigma*min(s.size)/min(size))
                 last = (corrected,gray,rigid,scale)
                 if i==job.ref:
-                    initial = (previous,last,template,identity_mode)
-    smooth(job.result,s,acceleration={"pose":4500,"face":2100,"hand":11000}[kind])
+                    initial = (previous,last,template,identity_mode,previous_rgb)
+    run = {}
+    for i in sorted(job.result):
+        if "reacquired" in job.result[i]["support"] and run:
+            smooth(run,s,acceleration=2100)
+            run = {}
+        run[i] = job.result[i]
+    smooth(run,s,acceleration={"pose":4500,"face":2100,"hand":11000}[kind])
     limits = ["2D source observation only"]
     if kind=="hand":
         limits.append("Pose visibility measures the wrist only. Handedness helps identify the hand. "
                       "The detector supplies no fingertip visibility.")
     if kind=="face":
         limits.append("Face landmarks have no individual visibility scores.")
-    job.provenance["witness"] = ("1 / (1 + face.cropDisagreement / (0.08 * span))"
-                                 if identity_mode=="face" else "min(visibility) over visibilityLandmarks")
+    job.provenance["witness"] = ("pose visibility at prompt, 1 / (1 + (LK innovation or crop disagreement) / (0.08 * span)) on face crops"
+                                 if kind=="face" else "min(visibility) over visibilityLandmarks")
     job.finish("mediapipe-"+kind+"-lk-rts",limitations=limits,confidence_source="witness * precisionFactor")

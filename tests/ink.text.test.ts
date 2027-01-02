@@ -40,6 +40,11 @@ test("font resolution pins the exact file, axis coordinates and serializable sha
   await assert.rejects(resolveFont({ path: display.path, face: 2 }), { code: "font_invalid" });
 });
 
+test("simple Latin segmentation matches the Unicode pipeline for words, ligatures and bidi levels", () => {
+  for(const text of ["  abc123  ABC  ", "12 34", "AV office", "0", "  "])
+    assert.deepEqual(layout(text), layout(text,{language:"en-US"}));
+});
+
 test("graphemes, UTF-8 byte offsets and real ligatures retain the original copy", () => {
   const run = layout("e\u0301 office");
   assert.deepEqual(run.chars.map(c => c.text), ["e\u0301", " ", "o", "f", "f", "i", "c", "e"]);

@@ -79,7 +79,11 @@ export function plain(input:unknown):unknown {
   function lower(x:unknown,depth:number):unknown{
     if(--remaining<0||depth>24)fail("expression_limit","Value expansion exceeds 8192 terms or 24 levels.");
     if(x instanceof Difference)return x.duration();
-    if(x instanceof Quantity)return x.unit==="s"?x.q:value(x.q);
+    if(x instanceof Quantity){
+      if(x.unit==="m")fail("calibration_missing","Metres require a calibrated scene.",{
+        repair:"Use u for relative stage distances or px for design pixels."});
+      return x.unit==="s"?x.q:value(x.q);
+    }
     if(x instanceof Ref)return x.path;
     if(x instanceof Moment)return x.instant();
     if(x&&typeof x==="object"){

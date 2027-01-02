@@ -36,7 +36,7 @@ export class VisionError extends Error {
 
 async function shaFile(filename: string, signal?: AbortSignal) {
   const digest = createHash('sha256')
-  for await (const chunk of createReadStream(filename,{signal})) digest.update(chunk as Buffer)
+  for await (const chunk of createReadStream(filename,{signal,highWaterMark:1024*1024})) digest.update(chunk as Buffer)
   return digest.digest('hex')
 }
 
@@ -47,9 +47,9 @@ function profile(req: VisionRequest): {provider: string, models: string[], modul
         throw new VisionError('surface_mode','Only a rigid planar surface can be tracked',req.mode)
       return {provider:'opencv',models:[],modules:['geometry','patch']}
     case 'reconstruct':
-      return {provider:'depth-anything-v2-small',models:['depth'],modules:['depth']}
+      return {provider:'depth-anything-v2-small',models:['depth'],modules:['depth','inference']}
     case 'isolate_subject':
-      return {provider:'rvm',models:['rvm'],modules:['matte']}
+      return {provider:'rvm',models:['rvm'],modules:['matte','inference']}
     case 'track_person': {
       const point=landmark(req.part??'head',req.mirrored)
       if(!point) throw new VisionError('part_invalid',partHint,req.part)
@@ -62,9 +62,16 @@ function profile(req: VisionRequest): {provider: string, models: string[], modul
 
 /** Resolve the Python executable before launching. On Windows killing py.exe alone
  * would otherwise leave an orphan process writing into the cancelled job. */
-async function runtime(python = defaultPython, required = ['av','cv2','numpy'], signal?: AbortSignal, directml=false) {
+async function probe(python = defaultPython, required = ['av','cv2','numpy'], signal?: AbortSignal, directml=false) {
   try {
-    const script = "import sys,json,importlib.metadata as p,importlib.util as i;mods=json.loads(sys.argv[1]);print(json.dumps([sys.executable,sys.version.split()[0],{k:p.version(v) if i.find_spec(k) else None for k,v in mods.items()}]))"
+    const script = `import sys,json,importlib.metadata as p,importlib.util as i
+packages = {}
+for name,dist in json.loads(sys.argv[1]).items():
+    try: packages[name] = p.version(dist) if i.find_spec(name) else None
+    except p.PackageNotFoundError:
+        try: packages[name] = p.version(dist+'-weekly')
+        except p.PackageNotFoundError: packages[name] = None
+print(json.dumps([sys.executable,sys.version.split()[0],packages]))`
     const names: Record<string,string> = {cv2:'opencv-python', onnxruntime:directml?'onnxruntime-directml':'onnxruntime'}
     const {stdout} = await run(python[0],[...python.slice(1),'-c',script,JSON.stringify(Object.fromEntries(required.map(n=>[n,names[n]??n])))],{windowsHide:true,signal,env:workerEnvironment()})
     const [executable,version,packages]: [string,string,Record<string,string|null>] = JSON.parse(stdout)
@@ -73,6 +80,19 @@ async function runtime(python = defaultPython, required = ['av','cv2','numpy'], 
     signal?.throwIfAborted()
     throw new VisionError('vision_runtime_missing','Python vision runtime is unavailable',undefined,'Install the documented Python vision dependencies.')
   }
+}
+const probes = new Map<string,ReturnType<typeof probe>>()
+async function runtime(python=defaultPython, required:string[], signal?:AbortSignal, dml=false) {
+  const key=JSON.stringify([python,dml])
+  let pending=probes.get(key)
+  if(!pending) {
+    pending=probe(python,['av','cv2','numpy','mediapipe','onnxruntime','onnx'],undefined,dml)
+    probes.set(key,pending)
+    pending.catch(()=>probes.delete(key))
+  }
+  const {executable,version,packages}=await pending
+  signal?.throwIfAborted()
+  return {executable,version,packages:Object.fromEntries(required.map(k=>[k,packages[k]]))}
 }
 export async function visionCapabilities(options: Partial<VisionOptions> = {}) {
   const models = await catalog()
@@ -161,8 +181,10 @@ export async function readVisionPlane(dir: string, plane: VisionPlane): Promise<
   return new Type(raw.buffer,raw.byteOffset,bytes/width)
 }
 
-async function executeWorker(executable: string, request: VisionRequest, temp: string, opt: VisionOptions,
-  key: string, models: Record<string,Model>) {
+interface WorkerJob {
+  request:VisionRequest;temp:string;key:string;models:Record<string,Model>;subjects:string[]
+}
+async function executeWorker(executable:string, jobs:WorkerJob[], opt:VisionOptions) {
   const child = spawn(executable,['-B',path.join(home,'worker.py')],{
     stdio:['pipe','pipe','pipe'], windowsHide:true,
     env:workerEnvironment(),
@@ -190,12 +212,11 @@ async function executeWorker(executable: string, request: VisionRequest, temp: s
       child.once('error',reject)
     })
     if(opt.signal?.aborted) stop()
-    child.stdin.end(JSON.stringify({request,temp,key,models,modelDir:modelRoot(opt.modelDir)}))
+    child.stdin.end(JSON.stringify({jobs,modelDir:modelRoot(opt.modelDir),dir:path.resolve(opt.dir)}))
     const code = await exited
     opt.signal?.throwIfAborted()
     if (failure) throw failure
     if (code !== 0) throw new VisionError('vision_failed','Local vision worker failed',{code,stderr})
-    return JSON.parse(await readFile(path.join(temp,'result.json'),'utf8'))
   } finally {
     opt.signal?.removeEventListener('abort',stop)
   }
@@ -239,14 +260,18 @@ export async function readVisionArtifact(dir: string, key: string, digest?: stri
   const {digest:stored,...body} = parsed
   if (body.key !== key || (digest && stored !== digest) || hash(canonical(body)) !== stored)
     throw new VisionError('evidence_stale','Vision evidence digest mismatch',key)
-  for (const sample of body.samples) for (const plane of Object.values<VisionPlane>(sample.planes??{})) {
-    if (await shaFile(planePath(dir,plane)).catch(()=>null) !== plane.digest)
-      throw new VisionError('evidence_stale','Vision plane digest mismatch',plane.path)
-  }
+  const planes:VisionPlane[]=body.samples.flatMap((s:VisionArtifact['samples'][number])=>Object.values(s.planes??{}))
+  for(let i=0;i<planes.length;i+=16)
+    await Promise.all(planes.slice(i,i+16).map(plane=>packedPlane(dir,plane)))
   return {...body,digest:stored}
 }
 
-export async function prepareVision(req: VisionRequest, opt: VisionOptions): Promise<VisionArtifact> {
+interface BatchEntry {
+  request: VisionRequest
+  /** Earlier matte jobs or verified, pinned intervals in presentation ownership order. */
+  subjects?: (number|VisionArtifact)[]
+}
+async function plan(req:VisionRequest, opt:VisionOptions, digest:(file:string)=>Promise<string|null>){
   validateRequest(req)
   opt.signal?.throwIfAborted()
   const {provider,models,modules} = profile(req)
@@ -256,57 +281,92 @@ export async function prepareVision(req: VisionRequest, opt: VisionOptions): Pro
   const packages = ['av','cv2','numpy']
   if (provider==='mediapipe') packages.push('mediapipe')
   const dml=path.join(modelRoot(opt.modelDir),'.depth-runtime','Scripts','python.exe')
-  const useDml=req.kind==='reconstruct' && process.platform==='win32' && !opt.python && !!(await stat(dml).catch(()=>null))
+  const useDml=process.platform==='win32' && !opt.python && !!(await stat(dml).catch(()=>null))
   if (provider==='rvm' || req.kind==='reconstruct') packages.push('onnxruntime')
-  const [actualSource, files] = await Promise.all([shaFile(sourcePath,opt.signal).catch(()=>null), catalog()])
+  const [actualSource, files] = await Promise.all([digest(sourcePath), catalog()])
   opt.signal?.throwIfAborted()
   if (!actualSource) throw new VisionError('source_missing','Original media is unavailable')
   if (actualSource !== source.digest)
     throw new VisionError('source_changed','Original media no longer matches the bound digest')
   const selected: Record<string,Model> = {}
-  for (const id of models) {
-    const m = files[id]
-    const actual = await shaFile(path.join(modelRoot(opt.modelDir),m.name),opt.signal).catch(()=>null)
-    opt.signal?.throwIfAborted()
-    if (actual !== m.sha256) throw new VisionError(actual ? 'model_changed' : 'model_missing',
-      'A pinned vision model is unavailable',{model:id,expected:m.sha256,actual},'Run src/vision/install.py for the required model.')
-    selected[id] = {name:m.name,sha256:m.sha256}
-  }
-  const {executable,...versions} = await runtime(useDml?[dml]:opt.python,packages,opt.signal,useDml)
+  const [{executable,...versions}]=await Promise.all([
+    runtime(useDml?[dml]:opt.python,useDml&&provider==='rvm'?[...packages,'onnx']:packages,opt.signal,useDml),
+    ...models.map(async id=>{
+      const m=files[id]
+      const actual=await digest(path.join(modelRoot(opt.modelDir),m.name))
+      opt.signal?.throwIfAborted()
+      if (actual!==m.sha256) throw new VisionError(actual ? 'model_changed' : 'model_missing',
+        'A pinned vision model is unavailable',{model:id,expected:m.sha256,actual},'Run src/vision/install.py for the required model.')
+      selected[id]={name:m.name,sha256:m.sha256}
+    })
+  ])
   for (const name of packages) if (!versions.packages[name])
     throw new VisionError('vision_runtime_missing','Missing vision dependency',name)
   const kernels = Object.fromEntries(await Promise.all(['worker','common',...modules].map(async m=>
     [m,hash(await readFile(path.join(home,m+'.py'),'utf8').then(s=>s.replace(/\r\n/g,'\n')))])))
   const provenance = {provider,models:selected,versions,kernels}
-  const request = {...req,provider,directml:useDml||undefined,landmark:req.kind==='track_person'?landmark(req.part??'head',req.mirrored):undefined}
-  const input = {...request,source}
-  const key = hash(canonical({input,provenance}))
-  const dest = path.join(opt.dir,key)
-  if (await stat(dest).catch(()=>null)) {
-    const artifact = await readVisionArtifact(opt.dir,key)
-    validateResult(req,artifact)
-    opt.onProgress?.({stage:'cached',completed:req.samples.length,total:req.samples.length,unit:'samples'})
-    return artifact
+  const gpu = useDml&&(req.kind==='reconstruct'||provider==='rvm'&&!!versions.packages.onnx)
+  const request = {...req,provider,directml:gpu||undefined,landmark:req.kind==='track_person'?landmark(req.part??'head',req.mirrored):undefined}
+  return {request,source,executable,provenance,models:selected}
+}
+
+export async function prepareBatch(entries:BatchEntry[],opt:VisionOptions) {
+  const files=new Map<string,Promise<string|null>>()
+  const digest=(name:string)=>{
+    if(!files.has(name))files.set(name,shaFile(name,opt.signal).catch(()=>null))
+    return files.get(name)!
   }
-  const temp = path.resolve(opt.dir,'.preparing-'+randomUUID())
-  await mkdir(temp,{recursive:true})
-  try {
-    const result = await executeWorker(executable,request,temp,opt,key,selected)
-    const body = {...result,key,kind:req.kind,source,ref:req.ref,timeBase:source.timeBase,
-      provenance:{...provenance,...result.provenance}}
-    const artifact: VisionArtifact = {...body,digest:hash(canonical(body))}
-    validateResult(req,artifact)
-    await rm(path.join(temp,'result.json'))
-    const published = canonical(artifact)
-    await writeFile(path.join(temp,'manifest.json'),published)
-    opt.signal?.throwIfAborted()
-    try {await rename(temp,dest)}
-    catch (e) {
-      if (!(await stat(dest).catch(()=>null))) throw e
-      return readVisionArtifact(opt.dir,key,artifact.digest)
+  const plans=await Promise.all(entries.map(t=>plan(t.request,opt,digest)))
+  const jobs=new Map<string,WorkerJob>(), keys:string[]=[], ready=new Map<string,VisionArtifact>()
+  for(const [i,{request,source,models,provenance}] of plans.entries()){
+    const subjects=(entries[i].subjects??[]).map(x=>typeof x==='number'?keys[x]:x.key)
+    if(subjects.some(x=>!x||!/^[a-f0-9]{64}$/.test(x)))throw new VisionError('matte_required','Resolve the subject before scene depth')
+    const key=hash(canonical({input:{...request,source},provenance,subjects}))
+    keys.push(key)
+    if(jobs.has(key)||ready.has(key))continue
+    if(await stat(path.join(opt.dir,key)).catch(()=>null)){
+      const artifact=await readVisionArtifact(opt.dir,key)
+      validateResult(request,artifact)
+      ready.set(key,artifact)
+      opt.onProgress?.({stage:'cached',completed:request.samples.length,total:request.samples.length,unit:'samples'})
+    }else{
+      const temp=path.resolve(opt.dir,'.preparing-'+randomUUID())
+      jobs.set(key,{request,temp,key,models,subjects})
     }
-    return JSON.parse(published)
-  } finally {
-    await rm(temp,{force:true,recursive:true})
   }
+  try {
+    for(const job of jobs.values())await mkdir(job.temp,{recursive:true})
+    if(jobs.size)await executeWorker(plans[0].executable,[...jobs.values()],opt)
+    const results=[]
+    for(const [i,key] of keys.entries()){
+      const cached=ready.has(key)
+      if(!cached){
+        const {temp,request}=jobs.get(key)!,{source,provenance}=plans[i]
+        const result=JSON.parse(await readFile(path.join(temp,'result.json'),'utf8'))
+        const body={...result,key,kind:request.kind,source,ref:request.ref,timeBase:source.timeBase,
+          provenance:{...provenance,...result.provenance}}
+        const artifact:VisionArtifact={...body,digest:hash(canonical(body))}
+        validateResult(request,artifact)
+        await rm(path.join(temp,'result.json'))
+        const published=canonical(artifact)
+        await writeFile(path.join(temp,'manifest.json'),published)
+        opt.signal?.throwIfAborted()
+        const dest=path.join(opt.dir,key)
+        try {await rename(temp,dest)}
+        catch(e){
+          if(!(await stat(dest).catch(()=>null)))throw e
+          await readVisionArtifact(opt.dir,key,artifact.digest)
+        }
+        ready.set(key,JSON.parse(published))
+      }
+      results.push({data:ready.get(key)!,cached})
+    }
+    return results
+  } finally {
+    await Promise.all([...jobs.values()].map(j=>rm(j.temp,{force:true,recursive:true})))
+  }
+}
+
+export async function prepareVision(request: VisionRequest, opt: VisionOptions): Promise<VisionArtifact> {
+  return (await prepareBatch([{request}],opt))[0].data
 }

@@ -25,7 +25,7 @@ export interface MovieSpec extends VideoSpec {
 
 export interface MuxRequest extends MovieSpec {
   /** One independent, limited-range BT.709 YUV420p frame per presentation. */
-  chunks: readonly {path:string;digest?:string}[];
+  chunks: readonly {path:string;digest?:string;produce?:()=>Promise<Buffer>}[];
   out: string;
 }
 

@@ -21,7 +21,9 @@ export function checkOptic(e:Evaluation,n:Optic){
     if(!!n.pos===!!n.direction||n.direction&&!Math.hypot(...n.direction))
       fail("light_source","Give one point or a nonzero direction toward the light.",{node:n.id});
     if(n.space==="world"&&view.type==="reconstruct"&&view.motion!=="fixed")
-      fail("pose_missing","World lighting needs a fixed capture or an authored camera pose.",{node:n.id});
+      fail("pose_missing","Reconstruction supplies relative view depth without a moving camera pose.",{
+        node:n.id,address:n.id+".space",observed:n.space,
+        repair:'Use space="view" or space="subject" with a tracked anchor. Only declare motion="fixed" for a stationary camera.'});
     if((n.space==="subject")!==!!n.anchor)
       fail("anchor_required","Only subject space requires a lifted anchor.",{node:n.id});
   }

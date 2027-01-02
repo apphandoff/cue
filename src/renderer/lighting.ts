@@ -27,10 +27,25 @@ vec3 positionAt(vec2 pixel,float z){return vec3((pixel-.5)*rays,1.)*z;}
 
 // Geometry is independent of RGB. Sample at the measured grid spacing even
 // when the irradiance buffer is larger, avoiding flat steps in upscaled Z.
-const normals=common+`
+// The optical plane is R32F with NEAREST sampling in WebGL2. Interpolate
+// within the observed surface only, leaving silhouette jumps disconnected.
+export const viewDepth=`
+float opticalZ(sampler2D depth,vec2 p){
+  vec2 grid=vec2(textureSize(depth,0)),q=p*grid-.5;
+  vec2 f=fract(q);
+  float center=texture(depth,p).r;
+  vec2 lo=(floor(q)+.5)/grid,hi=lo+1./grid;
+  vec4 samples=vec4(texture(depth,lo).r,texture(depth,vec2(hi.x,lo.y)).r,
+                    texture(depth,vec2(lo.x,hi.y)).r,texture(depth,hi).r);
+  vec4 b=vec4(1.-f.x,f.x,1.-f.x,f.x)*vec4(1.-f.y,1.-f.y,f.y,f.y);
+  b*=1.-smoothstep(.015,.055,abs(samples/center-1.));
+  return dot(b,samples)/dot(b,vec4(1.));
+}
+`;
+const normals=common+viewDepth+`
 uniform sampler2D depth;
 vec3 tangent(vec3 P,vec2 delta){
-  float a=texture(depth,uv-delta).r,b=texture(depth,uv+delta).r;
+  float a=opticalZ(depth,uv-delta),b=opticalZ(depth,uv+delta);
   if(min(abs(a-P.z),abs(b-P.z))>.05*P.z)a=b=P.z;
   return abs(b-P.z)<=abs(a-P.z)?positionAt(uv+delta,b)-P:P-positionAt(uv-delta,a);
 }
@@ -39,7 +54,7 @@ vec3 normalAt(vec3 P,vec2 delta){
   return dot(n,P)>0.?-n:n;
 }
 void main(){
-  vec3 P=positionAt(uv,texture(depth,uv).r);
+  vec3 P=positionAt(uv,opticalZ(depth,uv));
   vec2 stepUV=1./vec2(textureSize(depth,0));
   vec3 nearN=normalAt(P,stepUV),wideN=normalAt(P,stepUV*3.);
   result=vec4(normalize(nearN+wideN*smoothstep(.8,.96,dot(nearN,wideN))),P.z);
@@ -130,7 +145,7 @@ void main(){
   result=vec4(E,v);
 }`);
 
-// Filter visibility, never the direct lighting or original high-frequency image.
+// Smooth irradiance and visibility only within the same normal and depth neighborhood.
 // Only the first light writes the guide. Later draws add irradiance in linear RGB.
 const filter=common+`
 uniform sampler2D surface,light,rgb,matte;
@@ -162,20 +177,22 @@ void main(){
   vec2 stepUV=1./vec2(textureSize(surface,0));
   float alpha=masked?texture(matte,uv).r:0.;
   float sum=0.,lum=0.,visible=0.;
-  if(shadows||guided){
-    for(int y=-radius;y<=radius;++y)for(int x=-radius;x<=radius;++x){
-      vec2 p=uv+vec2(x,y)*stepUV;
-      vec4 h=texture(surface,p);
-      float w=exp2(-.4*float(x*x+y*y)-80.*abs(h.a/g.a-1.));
-      w*=smoothstep(.7,1.,dot(g.xyz,h.xyz));
-      if(masked)w*=1.-abs(alpha-texture(matte,p).r);
-      sum+=w;
-      if(shadows)visible+=w*texture(light,p).a;
-      if(guided)lum+=w*dot(texture(rgb,p).rgb,vec3(.2126,.7152,.0722));
-    }
+  vec3 direct=vec3(0.);
+  for(int y=-radius;y<=radius;++y)for(int x=-radius;x<=radius;++x){
+    vec2 p=uv+vec2(x,y)*stepUV;
+    vec4 h=texture(surface,p);
+    float w=exp2(-.4*float(x*x+y*y)-80.*abs(h.a/g.a-1.));
+    w*=smoothstep(.7,1.,dot(g.xyz,h.xyz));
+    if(masked)w*=1.-abs(alpha-texture(matte,p).r);
+    sum+=w;
+    vec4 incident=texture(light,p);
+    direct+=w*incident.rgb;
+    if(shadows)visible+=w*incident.a;
+    if(guided)lum+=w*dot(texture(rgb,p).rgb,vec3(.2126,.7152,.0722));
   }
   float ao=shadows&&any(greaterThan(fill,vec3(0.)))?contact(g,stepUV):1.;
-  result=vec4(texture(light,uv).rgb*(shadows?visible/sum:1.)+ao*fill,guided?lum/sum:0.);
+  vec3 E=sum>0.?direct/sum:texture(light,uv).rgb;
+  result=vec4(E*(shadows?visible/sum:1.)+ao*fill,guided?lum/sum:0.);
 }`;
 
 export function lighting(d:Device,size:Pair,rgb:Target,z:Target,matte:Target|undefined,rays:Pair,lights:Light[]):Target{

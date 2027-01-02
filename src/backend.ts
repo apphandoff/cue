@@ -81,10 +81,11 @@ const requests=z.discriminatedUnion("op",[
     z.strictObject({...delivery,kind:z.literal("png"),size:size.optional(),at:instant,transfer:z.enum(["srgb","bt709"]).optional()})
   ])
 ]);
-function affected(dir:string,old:Project,p:Project,paths:string[]) {
+function affected(candidate:Session,old:Project,paths:string[]) {
+  const {dir,p}=candidate;
   const ids=new Set(paths.map(key=>key.split(".")[0])),ranges:Range[]=[];
   for(const project of [old,p]){
-    const s=new Session(dir,project);
+    const s=project===p?candidate:new Session(dir,project);
     const readers=new Map<string,string[]>();
     for(const dep of s.list)for(const ref of links(dep)){
       if(!readers.has(ref))readers.set(ref,[]);
@@ -171,7 +172,7 @@ export async function execute(directory:string,input:Request,opt:ExecuteOptions=
           throw err;
         }
         if(compiler)pinAnchors(s,p.order);
-        const impact=affected(dir,old,p,changed);
+        const impact=affected(s,old,changed);
         const dependencies=Object.fromEntries(inputsFor(s,impact.nodes.filter(id=>p.nodes[id])).map(({key})=>[key,p.bindings[key]??[]]));
         rev=await publish(dir,p,{op,base:r.base,changed,patch:{...patch,dependencies},affected:impact},signal);
         return ready(op,rev,{changed,affected:impact,patch:{op,base:r.base,...patch},dependencies,...masked.length?{masked}:{}},diagnostics,diagnostics.length?"pending":"ready");

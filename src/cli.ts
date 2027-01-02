@@ -1,31 +1,94 @@
 import fs from "node:fs";
+import {extname} from "node:path";
+import {Gpu} from "./renderer/browser.js";
 import {parseArgs} from "node:util";
 import {execute,rejected,type Reply,type Request} from "./backend.js";
-import {fail} from "./errors.js";
+import {CueError,fail} from "./errors.js";
+
+function input(file:string,base?:number,cue=false):Request {
+  const source=fs.readFileSync(file==="-"?0:file,"utf8").replace(/^\uFEFF/,"");
+  if(cue||/\.cue$/i.test(file)||file==="-"&&base!==undefined&&!/^\s*[\[{]/.test(source))
+    return {op:"apply",source,base};
+  return JSON.parse(source);
+}
+function pair(value:string,sep:string):[string,string] {
+  const fields=value.split(sep);
+  if(fields.length!==2||fields.some(x=>!x))fail("cli_invalid","Expected two values separated by "+sep+".",{observed:value});
+  return [fields[0],fields[1]];
+}
+function revision(raw?:string){
+  if(raw===undefined)return;
+  if(!/^\d+$/.test(raw))fail("cli_invalid","Revisions are nonnegative integers.",{observed:raw});
+  return Number(raw);
+}
+function command(raw:string[]){
+  const {values:v,positionals:args}=parseArgs({args:raw,allowPositionals:true,options:{
+    project:{type:"string"},request:{type:"string"},quiet:{type:"boolean"},base:{type:"string"},rev:{type:"string"},
+    at:{type:"string"},range:{type:"string"},size:{type:"string"},fps:{type:"string"},asset:{type:"string",multiple:true},
+    "allow-speech":{type:"boolean"},language:{type:"string"},cache:{type:"string"}
+  }});
+  const commands:Record<string,string[]>={
+    create:["asset","range","size","fps"],apply:["base"],prepare:["base","range","language","allow-speech"],
+    inspect:["at","rev"],measure:["at","rev"],explain:["at","rev"],render:["rev","range","at","size","cache"]
+  };
+  const verb=!v.project&&!v.request&&Object.hasOwn(commands,args[0])?args.shift():undefined;
+  const dir=v.project??args.shift();
+  if(!dir)fail("project_required","Pass a project directory after the command or use --project.");
+  const allowed=verb?commands[verb]:["project","request","base"];
+  for(const k of Object.keys(v))if(k!=="quiet"&&!allowed.includes(k))
+    fail("cli_invalid","Unexpected option --"+k+".",{required:allowed});
+  const [arg,...rest]=args,base=revision(v.base),rev=revision(v.rev),at=v.at;
+  if(verb!=="prepare"&&(rest.length||arg&&(verb==="create"||v.request)))fail("cli_invalid","Unexpected positional arguments.",{observed:args});
+  const range=v.range!==undefined?pair(v.range,","):undefined;
+  const size=v.size!==undefined?pair(v.size,"x").map(Number) as [number,number]:undefined;
+  const request=():Request=>{
+    switch(verb){
+      case "create":{
+        const fps=v.fps!==undefined?pair(v.fps.includes("/")?v.fps:v.fps+"/1","/").map(Number) as [number,number]:undefined;
+        const assets:NonNullable<Request["assets"]>={};
+        for(const entry of v.asset??[]){
+          const i=entry.indexOf("="),name=entry.slice(0,i),path=entry.slice(i+1);
+          if(i<1||!path||name in assets)fail("cli_invalid","Register each asset once with --asset name=path.",{observed:entry});
+          assets[name]={path};
+        }
+        return {op:verb,format:{range,size,fps},assets};
+      }
+      case "apply":return input(arg??"-",base,true);
+      case "prepare":return {op:verb,base,targets:args,range,language:v.language,allowRemote:v["allow-speech"]?["speech"]:undefined};
+      case "inspect":return {op:verb,id:arg,at,rev};
+      case "measure":case "explain":
+        if(!arg)fail("cli_invalid",verb==="measure"?"Supply a Cue expression.":"Supply a property path and --at.");
+        return verb==="measure"?{op:verb,expression:arg,at,rev}:{op:verb,path:arg,at,rev};
+      case "render":{
+        if(!arg)fail("cli_invalid","Supply an output path ending in .mp4, .wav or .png.");
+        const kind=extname(arg).slice(1).toLowerCase() as Request["kind"];
+        return {op:verb,kind,rev,out:arg,...size&&{size},...range&&{range},...at&&{at},...v.cache&&{cache:v.cache as Request["cache"]}};
+      }
+      default:return input(v.request??arg??"-",base);
+    }
+  };
+  return {dir,request:request(),quiet:v.quiet};
+}
 
 const controller=new AbortController();
 process.on("SIGINT",()=>controller.abort());
 process.on("SIGTERM",()=>controller.abort());
 let reply:Reply;
 try{
-  // Some PowerShell npm.ps1 wrappers consume the option names and forward only their values.
-  const raw=process.argv.slice(2);
-  const args=raw.length===2&&!raw[0].startsWith("-")&&(!raw[1].startsWith("-")||raw[1]==="-")?
-    ["--project",raw[0],"--request",raw[1]]:raw.length===1&&raw[0]==="-"?["--request","-"]:raw;
-  const {values}=parseArgs({args,options:{base:{type:"string"},project:{type:"string"},request:{type:"string",default:"-"},quiet:{type:"boolean"}}});
-  const text=values.request==="-"?fs.readFileSync(0,"utf8"):fs.readFileSync(values.request!,"utf8");
-  const source=text.replace(/^\uFEFF/,"");
-  const request:Request=values.request?.toLowerCase().endsWith(".cue")
-    ?{op:"apply",source,base:values.base===undefined?undefined:Number(values.base)}
-    :JSON.parse(source);
-  if(!values.project)fail("project_required","Pass --project with a Cue project directory.");
-  let last=0,stage="";
-  reply=await execute(values.project??".",request,{signal:controller.signal,onProgress:e=>{
+  const {dir,request,quiet}=command(process.argv.slice(2));
+  const last=new Map<string,number>();
+  reply=await execute(dir,request,{signal:controller.signal,onProgress:e=>{
     const now=Date.now();
-    if(!values.quiet&&(now-last>1000||stage!==e.stage||e.completed===e.total)){
-      process.stderr.write(JSON.stringify(e)+"\n");last=now;stage=e.stage;
+    if(!quiet&&(now-(last.get(e.stage)??0)>1000||e.completed===e.total)){
+      process.stderr.write(JSON.stringify(e)+"\n");last.set(e.stage,now);
     }
   }});
-}catch(error){reply=rejected("request",null,error)}
+}catch(error){
+  if(error instanceof TypeError&&String((error as NodeJS.ErrnoException).code).startsWith("ERR_PARSE_ARGS_"))
+    error=new CueError({code:"cli_invalid",severity:"error",message:error.message});
+  reply=rejected("request",null,error);
+}finally{
+  await Gpu.shutdown();
+}
 process.stdout.write(JSON.stringify(reply)+"\n");
 process.exitCode=reply.exitCode;

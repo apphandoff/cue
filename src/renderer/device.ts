@@ -1,6 +1,7 @@
 import {inv3,mul3,nearestZ,plane} from "./mat.js";
 import type {Pair} from "../media/index.js";
-import type {DeviceInfo,Draw,FramePlan,GpuCommand,Layer,PlaneInfo,Scene,Stack} from "./plan.js";
+import type {DeviceInfo,Draw,FramePlan,GpuCommand,Layer,OutputFormat,PlaneInfo,Scene,Stack} from "./plan.js";
+import {pack420} from "./yuv.js";
 import {irradiance} from "./lighting.js";
 import {captured,working} from "./lens.js";
 import {opaqueDraw} from "./plan.js";
@@ -50,6 +51,7 @@ export class Device {
   private readonly images=new Map<string,Target>();
   private readonly meshes=new Map<string,MeshBuffer>();
   private readonly pool:Target[]=[];
+  private readonly readbacks:{buffer:WebGLBuffer;bytes:Uint8Array<ArrayBuffer>}[]=[];
   private readonly dummy:WebGLTexture;
   private clipBuffer?:WebGLBuffer;
   private poolBytes=0;
@@ -182,7 +184,7 @@ export class Device {
       const out=this.target(size,plane.format);
       g.bindTexture(g.TEXTURE_2D,out.texture!);
       g.texSubImage2D(g.TEXTURE_2D,0,0,0,w,h,g.RED,depth?g.FLOAT:g.UNSIGNED_BYTE,depth?new Float32Array(raw):new Uint8Array(raw));
-      this.check("subject upload");this.images.set(plane.key,out);return;
+      this.images.set(plane.key,out);return;
     }
     const out=this.target(size);
     this.begin(out);
@@ -215,7 +217,6 @@ export class Device {
     }
     this.screen();
     for(const t of planes)g.deleteTexture(t);
-    this.check("source conversion");
     this.images.set(plane.key,out);
   }
   private uploadMesh(key:string,vertices:number,bytes:ArrayBuffer){
@@ -457,8 +458,7 @@ export class Device {
     for(const l of scene.layers)this.paint(ms,scene.size,l,gate);
     return this.resolve(ms);
   }
-  private frame(plan:FramePlan,transfer:"bt709"|"srgb"){
-    const g=this.gl;
+  private frame(plan:FramePlan,transfer:OutputFormat){
     this.index=plan.index;
     const sum=plan.exposures.length>1?this.target(plan.size):undefined;
     if(sum)this.begin(sum,transparent);
@@ -471,16 +471,60 @@ export class Device {
     const out=this.target(plan.size,"out"),input=requireValue(pic??sum??null,"exposure");
     this.pass(out,transfer==="srgb"?1:2,input);
     this.release(input);
-    // Reserve the serial header in the readback allocation. No RGBA repack.
-    const bytes=new Uint8Array(4+plan.size[0]*plan.size[1]*4);
-    g.readPixels(0,0,...plan.size,g.RGBA,g.UNSIGNED_BYTE,bytes,4);
-    this.check("frame "+plan.index);this.release(out);
-    return bytes;
+    return transfer==="yuv420p"?pack420(this,out):out;
   }
+  // GL commands stay ordered, but waiting for one transfer must not block
+  // submission of the next frame. The executor limits outstanding packets.
+  private async read(plan:FramePlan,size:Pair,timing:Record<string,number>){
+    const g=this.gl,start=performance.now();
+    const length=size[0]*size[1]*4;
+    const slot=this.readbacks.pop()??{buffer:requireValue(g.createBuffer(),"pixel buffer"),bytes:new Uint8Array(0)};
+    g.bindBuffer(g.PIXEL_PACK_BUFFER,slot.buffer);
+    if(slot.bytes.length!==length+4){
+      slot.bytes=new Uint8Array(length+4); // reserve four bytes for the serial
+      g.bufferData(g.PIXEL_PACK_BUFFER,length,g.STREAM_READ);
+    }
+    g.readPixels(0,0,...size,g.RGBA,g.UNSIGNED_BYTE,0);
+    g.bindBuffer(g.PIXEL_PACK_BUFFER,null);
+    const fence=requireValue(g.fenceSync(g.SYNC_GPU_COMMANDS_COMPLETE,0),"read fence");
+    g.flush();
+    const queued=performance.now();
+    try{
+      for(;;){
+        // WebGL fences cannot signal in the task that created them.
+        await new Promise<void>(resolve=>setTimeout(resolve,0));
+        const state=g.clientWaitSync(fence,0,0);
+        if(state===g.WAIT_FAILED)throw Error("GPU readback failed");
+        if(state!==g.TIMEOUT_EXPIRED)break;
+      }
+      const ready=performance.now();
+      g.bindBuffer(g.PIXEL_PACK_BUFFER,slot.buffer);
+      g.getBufferSubData(g.PIXEL_PACK_BUFFER,0,slot.bytes,4);
+      g.bindBuffer(g.PIXEL_PACK_BUFFER,null);
+      this.check("frame "+plan.index);
+      timing.fence=ready-queued;
+      timing.read=queued-start+performance.now()-ready;
+      this.readbacks.push(slot);
+      return size[0]===plan.size[0]?slot.bytes:slot.bytes.subarray(0,4+plan.size[0]*plan.size[1]*3/2);
+    }finally{g.deleteSync(fence)}
+  }
+  private uploads={upload:0,yuv:0};
   run(msg:GpuCommand,raw?:ArrayBuffer){
     if(msg.op==="mesh")this.uploadMesh(msg.key,msg.vertices,raw!);
-    if(msg.op==="source")this.upload(msg.plane,raw!);
-    if(msg.op==="frame")return this.frame(msg.plan,msg.transfer);
+    if(msg.op==="source"){
+      const start=performance.now();
+      this.upload(msg.plane,raw!);
+      this.uploads[msg.plane.format==="alpha"||msg.plane.format==="depth"?"upload":"yuv"]+=performance.now()-start;
+    }
+    if(msg.op==="frame"){
+      const start=performance.now();
+      const out=this.frame(msg.plan,msg.transfer);
+      const timing={...this.uploads,draw:performance.now()-start};
+      this.uploads={upload:0,yuv:0};
+      const packet=this.read(msg.plan,out.size,timing);
+      this.release(out);
+      return {packet,timing};
+    }
     if(msg.op==="release"){
       for(const key of msg.sources){const t=this.images.get(key);if(t){this.release(t);this.images.delete(key)}}
       for(const key of msg.meshes){
@@ -488,7 +532,6 @@ export class Device {
         this.gl.deleteVertexArray(m.vao);this.gl.deleteBuffer(m.buffer);this.meshes.delete(key);
       }
     }
-    this.check(msg.op);
   }
 }
 
@@ -497,37 +540,23 @@ const socket=new WebSocket(location.origin.replace("http","ws")+location.pathnam
 socket.binaryType="arraybuffer";
 let pending:GpuCommand|undefined;
 let device:Device;
+let send=0;
 const report=(e:unknown)=>socket.send(JSON.stringify({error:e instanceof Error?e.message:String(e)}));
 socket.onopen=()=>{try{device=new Device();socket.send(JSON.stringify(device.info))}catch(e){report(e)}};
 
-// The provider already compressed the evidence plane. Keep the packet compressed
-// over the socket and inflate into a single, bounded upload in command order.
-async function unpackPlane(input:ArrayBuffer,{size:[w,h],format}:PlaneInfo){
-  const data=new Uint8Array(w*h*(format==="depth"?4:1));
-  const stream=new Blob([input]).stream().pipeThrough(new DecompressionStream("deflate"));
-  const reader=stream.getReader();
-  let offset=0;
-  for(;;){
-    const {value,done}=await reader.read();
-    if(done)break;
-    if(offset+value.length>data.length){await reader.cancel();throw Error("Oversized vision plane")}
-    data.set(value,offset);offset+=value.length;
-  }
-  if(offset!==data.length)throw Error("Truncated vision plane");
-  return data.buffer;
-}
-let queue=Promise.resolve();
 socket.onmessage=({data})=>{
-  queue=queue.then(async()=>{
+  try{
     const cmd=pending??JSON.parse(data) as GpuCommand;
     if(!pending&&(cmd.op==="source"||cmd.op==="mesh")){pending=cmd;return}
-    let bytes:ArrayBuffer|undefined=pending?data:undefined;
-    if(cmd.op==="source"&&cmd.plane.compression==="zlib")bytes=await unpackPlane(bytes!,cmd.plane);
+    const bytes:ArrayBuffer|undefined=pending?data:undefined;
     pending=undefined;
     const out=device.run(cmd,bytes);
-    if(cmd.op==="frame"&&out){
-      new DataView(out.buffer).setUint32(0,cmd.serial);
-      socket.send(out);
-    }
-  }).catch(report);
+    if(cmd.op==="frame"&&out)out.packet.then(packet=>{
+      new DataView(packet.buffer).setUint32(0,cmd.serial);
+      if(cmd.profile)socket.send(JSON.stringify({timing:{...out.timing,send}}));
+      const start=performance.now();
+      socket.send(packet);
+      send=performance.now()-start;
+    }).catch(report);
+  }catch(error){report(error)}
 };

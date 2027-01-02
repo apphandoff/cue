@@ -1,5 +1,5 @@
-import {type GraphMutation,applyDirect,expand,layout} from "../direct.js";
-import {type Node,nodeSchema,id,checked} from "../graph.js";
+import {type GraphMutation,previewDraft,expand,layout} from "../direct.js";
+import {type Node,nodeSchema,id,checked,checkedNode} from "../graph.js";
 import {Session} from "../evaluation.js";
 import {type Project} from "../project.js";
 import {select} from "../ink/index.js";
@@ -92,13 +92,39 @@ export class Compiler {
         fail("unknown_name","Unknown Cue name.",{observed:name});
       },
       resolve:t=>this.preview().time(t),
-      geometry:(name,args)=>geometryCall(this.preview().at(base.format.range[0]),name,args)
+      geometry:(name,args)=>{
+        // An explicitly placed root ink box has no clock, parent or
+        // distribution dependencies. Measure just its authored geometry,
+        // using the same schema and geometry code as a projected query.
+        const ref=args[0],n=typeof ref==="string"?this.known.nodes[ref]:undefined;
+        if(name==="box"&&args.length===1&&n&&!this.base.nodes[n.id]&&
+           (n.type==="text"||n.type==="shape"&&typeof n.geometry==="string"&&!n.geometry.endsWith(".outline"))&&n.position&&!n.parent){
+          if(!this.localBoxes.has(n)){
+            const node=checkedNode(n,n.id);
+            const project={...base,nodes:{[n.id]:node},order:[n.id],parts:{}};
+            const frame=new Session(dir,project).at(base.format.range[0]);
+            this.localBoxes.set(n,geometryCall(frame,name,args));
+          }
+          return this.localBoxes.get(n);
+        }
+        const session=this.preview();
+        const read=()=>geometryCall(session.at(base.format.range[0]),name,args);
+        return name==="box"?session.cached("box/"+JSON.stringify(args),read):read();
+      }
     };
   }
-  // Only a layout query or a difference between instants needs a preview.
+  // Reads in one transaction see the base plus preceding declarations. Patches
+  // are simultaneous. Never apply them speculatively in source order.
+  private readonly localBoxes=new WeakMap<Node,unknown>();
+  private draft?:{count:number;append:ReturnType<typeof previewDraft>;session:Session};
   private preview(){
-    const p=this.add.length?applyDirect(this.base,{add:structuredClone(this.add)}).project:this.base;
-    return new Session(this.dir,p);
+    const d=this.draft;
+    if(d?.count===this.add.length)return d.session;
+    const append=d?.append??previewDraft(this.base);
+    const p=this.add.length?append(this.add.slice(d?.count??0)):this.base;
+    const session=new Session(this.dir,p);
+    this.draft={count:this.add.length,append,session};
+    return session;
   }
   private path(raw:string){
     const [root,local]=raw.split("."),use=this.known.nodes[root];
@@ -128,7 +154,7 @@ export class Compiler {
       case "select":if(x.base.kind==="name"&&x.base.name==="p")return "p."+x.key;break;
     }
     const v=this.get(x);
-    if(v instanceof Quantity)return String(value(v.q));
+    if(v instanceof Quantity)return String(v.unit==="s"?value(v.q):plain(v));
     if(v instanceof Ref)return v.path;
     if(typeof v==="string"&&x.kind==="literal")return v;
     fail("expression_invalid","Use a number or graph property.",{span:x.span});
@@ -182,6 +208,9 @@ export class Compiler {
       if(local){
         if(Object.hasOwn(local,k))fail("write_conflict","This attachment already has an owner.",{node:id});
         local[k]=v;
+        this.localBoxes.delete(local as Node);
+        // An attachment rewrites a declaration the preview may already hold.
+        if(this.draft&&this.add.indexOf(local)<this.draft.count)this.draft=undefined;
       }else this.set(owner+"."+k,v,call.span);
     }
     if(this.params&&!local)fail("tool_local","Attach to a picture created inside the tool.",{node:id});
@@ -337,7 +366,7 @@ export class Compiler {
       if(params)located(x.span,()=>this.checkParameter(v,params[key]));
     }
     const field=/^[xyz]$/.test(key)&&parts.length>1?parts.at(-2)!:key;
-    let data=key==="keys"&&node?.type==="motion"?keys(v,node.target,this.known.nodes[node.target.split(".")[0]]?.type):plain(v);
+    let data=key==="keys"&&node?.type==="motion"?keys(v,node.target,this.known.nodes[node.target.split(".")[0]]?.type):located(x.span,()=>plain(v));
     if(node?.type==="motion"&&target.includes(".keys[")&&field==="value"){
       const property=node.target.replace(/\.[xyz]$/,"").split(".").at(-1)!;
       located(x.span,()=>checkUnit(v,property,this.known.nodes[node.target.split(".")[0]]?.type));

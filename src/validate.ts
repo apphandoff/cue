@@ -259,6 +259,7 @@ export function validate(s:Session,preparing=false):Diagnostic[] {
   const {p}=s,issues=new Map<string,Diagnostic>();
   cycles(s);
   validateFilterWork(s,p.format.size);
+  let clockPending=false;
   const attempt=(id:string,f:()=>unknown)=>{
     try{f()}catch(error) {
       if(!(error instanceof CueError))throw error;
@@ -271,12 +272,13 @@ export function validate(s:Session,preparing=false):Diagnostic[] {
       if(d.code!=="evidence_pending"&&!(preparing&&partialCodes.has(d.code)))throw error;
       const key=d.code+"/"+(d.requestId??d.node)+(audio?"/"+d.node:"");
       if(!issues.has(key))issues.set(key,{...d,severity:d.code==="evidence_pending"?"info":"warning"});
+      return d;
     }
   };
   for(const n of s.list) {
     structure(s,n);
     for(const t of controls(n))attempt(n.id,()=>s.time(t));
-    attempt(n.id,()=>{
+    const issue=attempt(n.id,()=>{
       if(evidence(n)){
         identity(s,n);
         if(!p.bindings[n.id]?.length)issues.set("evidence_pending/"+n.id,{code:"evidence_pending",severity:"info",
@@ -289,8 +291,13 @@ export function validate(s:Session,preparing=false):Diagnostic[] {
         if(!range)fail("outside_project","The object never contributes in its parent interval.",{node:n.id});
       }
     });
+    // Every frame asks for the live interval of every painted root. An
+    // unresolved root clock blocks the entire schedule until prepare binds it.
+    if(issue?.code==="evidence_pending"&&visible(n)&&!n.parent&&!n.behind&&!n.depth_occlusion&&
+       !(n.type==="video"&&n.show===false))clockPending=true;
   }
   attempt("audio",()=>s.spans());
+  if(clockPending)return [...issues.values()];
   // Check all planned instants, including shutter samples. This is also the
   // preflight for a newly prepared clip. No media decode or GPU work here.
   const picture=new Picture(s),[lo,hi]=p.format.range.map(t=>tick(t,p.format.fps));

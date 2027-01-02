@@ -1,12 +1,13 @@
 import http from "node:http";
 import {once} from "node:events";
 import {randomUUID} from "node:crypto";
+import {inflateSync} from "node:zlib";
 import {fileURLToPath} from "node:url";
 import type {Browser} from "playwright";
 import {WebSocketServer,type WebSocket} from "ws";
 import {build} from "esbuild";
 import {checkAbort,fail,CueError} from "../errors.js";
-import type {DeviceInfo,GpuCommand,Mesh,FramePlan} from "./plan.js";
+import type {DeviceInfo,GpuCommand,Mesh,FramePlan,OutputFormat} from "./plan.js";
 import type {Picture} from "../media/decode.js";
 
 let script:Promise<string>|undefined;
@@ -21,6 +22,8 @@ function deferred<T>(){
   return {resolve,reject,promise};
 }
 export class Gpu {
+  private static idle?:{device:Gpu;timer:NodeJS.Timeout};
+  private profile?:Record<string,number>;
   private server?:http.Server;
   private ws?:WebSocketServer;
   private sendTo?:WebSocket;
@@ -33,6 +36,35 @@ export class Gpu {
   private abort=()=>this.stop(new CueError({code:"cancelled",message:"Rendering cancelled.",severity:"error"},130));
   private constructor(private signal?:AbortSignal){this.init.promise.catch(()=>{})}
   info!:DeviceInfo;
+  // Only the executor returns an empty device, after draining the last packet
+  // and releasing every project handle. Concurrent renders have separate GLs.
+  static async acquire(signal?:AbortSignal,profile?:Record<string,number>){
+    checkAbort(signal);
+    const cached=Gpu.idle;
+    let gpu:Gpu;
+    if(cached&&!cached.device.error&&cached.device.sendTo?.readyState===1){
+      Gpu.idle=undefined;
+      clearTimeout(cached.timer);
+      gpu=cached.device;
+      gpu.signal=signal;
+      signal?.addEventListener("abort",gpu.abort,{once:true});
+    }else gpu=await Gpu.open(signal);
+    gpu.profile=profile;
+    if(profile)profile.warm=Number(gpu===cached?.device);
+    return gpu;
+  }
+  async park(){
+    if(this.error||this.pending.size||Gpu.idle)return this.close();
+    this.signal?.removeEventListener("abort",this.abort);
+    this.signal=undefined;
+    this.profile=undefined;
+    Gpu.idle={device:this,timer:setTimeout(()=>void Gpu.shutdown(),2000)};
+  }
+  static async shutdown(){
+    const cached=Gpu.idle;
+    Gpu.idle=undefined;
+    if(cached){clearTimeout(cached.timer);await cached.device.close()}
+  }
   static async open(signal?:AbortSignal){
     checkAbort(signal);
     const instance=new Gpu(signal);
@@ -76,6 +108,11 @@ export class Gpu {
           return;
         }
         const msg=JSON.parse(data.toString());
+        if(msg.timing){
+          if(this.profile)for(const key of Object.keys(msg.timing))
+            this.profile[key]=(this.profile[key]??0)+msg.timing[key];
+          return;
+        }
         if(msg.error)this.stop(Error(msg.error));else this.init.resolve(msg);
       });
       ws.on("error",e=>this.stop(e));
@@ -107,16 +144,26 @@ export class Gpu {
     this.sendTo.send(JSON.stringify(cmd));
     if(raw)this.sendTo.send(raw,{binary:true});
   }
-  source({plane,data}:Picture){this.send({op:"source",plane},data)}
+  source({plane,data}:Picture){
+    if(plane.compression==="zlib"){
+      const start=performance.now();
+      const bytes=plane.size[0]*plane.size[1]*(plane.format==="depth"?4:1);
+      data=inflateSync(data,{maxOutputLength:bytes});
+      if(data.length!==bytes)throw Error("Truncated vision plane");
+      if(this.profile)this.profile.unpack=(this.profile.unpack??0)+performance.now()-start;
+      plane={...plane,compression:undefined};
+    }
+    this.send({op:"source",plane},data);
+  }
   mesh(key:string,{positions,normals}:Mesh){
     const bytes=(a:Float32Array)=>Buffer.from(a.buffer,a.byteOffset,a.byteLength);
     this.send({op:"mesh",key,vertices:positions.length/3},Buffer.concat([bytes(positions),bytes(normals)]));
   }
   release(sources:string[],meshes:string[]){if(sources.length||meshes.length)this.send({op:"release",sources,meshes})}
-  draw(plan:FramePlan,transfer:"srgb"|"bt709"){
+  draw(plan:FramePlan,transfer:OutputFormat){
     const serial=this.serial++;
     const task=deferred<Buffer>();
-    this.send({op:"frame",serial,plan,transfer});
+    this.send({op:"frame",serial,plan,transfer,profile:!!this.profile});
     this.pending.set(serial,task);
     const timeout=setTimeout(()=>this.stop(Error("GPU readback timed out")),90000);
     const packet=task.promise.finally(()=>clearTimeout(timeout));

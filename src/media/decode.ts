@@ -80,10 +80,12 @@ async function* readVideo(dir:string,asset:MediaAsset,first:SampleRef,last:numbe
     await complete;
   }
 }
-type Cursor={next:number;last:number;frames:ReturnType<typeof readVideo>};
+type Frames=ReturnType<typeof readVideo>;
+type Cursor={next:number;last:number;frames:Frames;pending?:ReturnType<Frames["next"]>};
 /** A bounded cursor per access pattern. Repeated samples are retained by the GPU until their last draw. */
 export class Decoder {
   private readonly cursors=new Map<string,Cursor>();
+  private ahead=0;
   constructor(private dir:string,private assets:Record<string,MediaAsset>,private signal?:AbortSignal){}
   async get(ref:SampleRef,through=ref.displayID):Promise<Picture>{
     checkAbort(this.signal);
@@ -94,6 +96,7 @@ export class Decoder {
     const id=ref.displayID;
     let cursor=this.cursors.get(a.id);
     if(cursor&&(id<cursor.next||id>cursor.last||id-cursor.next>40)){
+      if(cursor.pending)this.ahead-=planeBytes(plane);
       await cursor.frames.return(undefined);this.cursors.delete(a.id);cursor=undefined;
     }
     if(!cursor){
@@ -102,11 +105,19 @@ export class Decoder {
       this.cursors.set(a.id,cursor);
     }
     while(cursor.next<=id){
-      const {done,value:item}=await cursor.frames.next();
+      const {done,value:item}=await (cursor.pending??cursor.frames.next());
+      if(cursor.pending){cursor.pending=undefined;this.ahead-=planeBytes(plane)}
       if(done)fail("decode_incomplete","A requested sample is missing.",{node:a.id,observed:id},4);
       cursor.next++;
       if(item.id===id){
         if(id===cursor.last){await cursor.frames.next();this.cursors.delete(a.id)}
+        else if(this.ahead+item.data.length<=24*1024*1024){
+          // Drain the next PTS-checked frame while the current one is on
+          // the GPU or blocked on encoder backpressure.
+          this.ahead+=item.data.length;
+          cursor.pending=cursor.frames.next();
+          cursor.pending.catch(()=>{}); // propagated on consumption
+        }
         return {plane,data:item.data};
       }
     }
@@ -115,5 +126,6 @@ export class Decoder {
   async close(){
     await Promise.all(Array.from(this.cursors.values(),c=>c.frames.return(undefined)));
     this.cursors.clear();
+    this.ahead=0;
   }
 }

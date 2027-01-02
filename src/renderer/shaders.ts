@@ -100,7 +100,11 @@ vec2 interior(sampler2D matte,vec2 pos,float alpha){
 }
 vec3 foreground(sampler2D rgb,sampler2D matte,vec2 pos,vec2 inside,float alpha){
   float strength=max(0.,texture(matte,inside).r-alpha);
-  return mix(texture(rgb,pos).rgb,texture(rgb,inside).rgb,strength);
+  vec3 c=texture(rgb,pos).rgb;
+  vec3 estimate=mix(c,texture(rgb,inside).rgb,strength);
+  // Constrain the recovered background to displayable radiance. Pulling
+  // dark hair across a bright wall cannot make white ink darken that wall.
+  return clamp(clamp(estimate,(c-(1.-alpha))/alpha,c/alpha),0.,1.);
 }
 `;
 const crossing=`

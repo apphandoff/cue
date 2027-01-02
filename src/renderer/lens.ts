@@ -1,14 +1,14 @@
 import type {Device,Target} from "./device.js";
 import type {Pair} from "../media/index.js";
 import type {Optics} from "./plan.js";
-import {lighting} from "./lighting.js";
+import {lighting,viewDepth} from "./lighting.js";
 import {full,header} from "./shaders.js";
 
 export function working([w,h]:Pair):Pair{
   const k=Math.min(1,480/Math.max(w,h));
   return [Math.max(1,Math.round(k*w)),Math.max(1,Math.round(k*h))];
 }
-const common=header+`
+const common=header+viewDepth+`
 in vec2 uv;
 out vec4 result;
 uniform sampler2D rgb,depth,matte,light;
@@ -26,10 +26,16 @@ vec3 applyLight(vec3 c,vec4 E){
 // at the final resolve instead of treating them as opaque background.
 const surfaces=common+`
 void main(){
-  float a=alpha(uv),z=texture(depth,uv).r;
+  float a=alpha(uv),z=opticalZ(depth,uv);
   vec3 c=texture(rgb,uv).rgb;
   if(lit)c=applyLight(c,texture(light,uv));
-  result=vec4(c,a>.98?z:a<.02?-z:0.);
+  // A work texel must belong to one surface across its footprint. A
+  // center-only test can admit hair or a chair edge through the aperture.
+  vec2 d=masked?1./vec2(textureSize(matte,0)):vec2(0.);
+  vec4 nearby=vec4(alpha(uv+d),alpha(uv-d),alpha(uv+vec2(d.x,-d.y)),alpha(uv+vec2(-d.x,d.y)));
+  bool front=a>.98&&all(greaterThan(nearby,vec4(.98)));
+  bool back=a<.02&&all(lessThan(nearby,vec4(.02)));
+  result=vec4(c,front?z:back?-z:0.);
 }`;
 
 const integrate=common+`
@@ -71,8 +77,10 @@ uniform vec2 grid;
 void main(){
   vec4 original=texture(rgb,uv);
   float a=alpha(uv);
-  float z=texture(depth,uv).r;
-  float blur=defocus?smoothstep(0.,1.,abs(coc(z))):0.;
+  float z=opticalZ(depth,uv);
+  // Below one working texel, retain the unresolved native frequencies.
+  // Jumping to the low-resolution disk at one output pixel softens focus.
+  float blur=defocus?smoothstep(0.,max(1.,float(textureSize(rgb,0).y)/grid.y),abs(coc(z))):0.;
   if(!lit&&blur==0.){result=original;return;}
   vec2 p=uv*grid-.5,f=fract(p);
   vec3 blurred=vec3(0.);
@@ -82,7 +90,7 @@ void main(){
     vec2 bit=vec2(j&1,j>>1);
     vec2 q=(floor(p)+bit+.5)/grid;
     vec2 b=mix(1.-f,f,bit);
-    float delta=abs(texture(depth,q).r-z)/z;
+    float delta=abs(opticalZ(depth,q)-z)/z;
     float w=b.x*b.y*(1.-smoothstep(.015,.055,delta))*
       (1.-smoothstep(.05,.45,abs(a-alpha(q))));
     if(lit)E+=texture(light,q)*w;
@@ -97,7 +105,7 @@ void main(){
   vec3 sharp=original.rgb;
   if(lit&&weight>0.)sharp=applyLight(sharp,E/weight);
   float pure=smoothstep(.6,.98,max(a,1.-a));
-  result=vec4(support>0.?mix(sharp,blurred/support,blur*pure):sharp,original.a);
+  result=vec4(support>0.?mix(sharp,blurred/support,blur*pure*smoothstep(0.,.5,support)):sharp,original.a);
 }`;
 
 export function captured(d:Device,rgb:Target,z:Target,matte:Target|undefined,o:Optics){

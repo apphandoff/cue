@@ -30,11 +30,11 @@ export async function fileDigest(file:string,signal?:AbortSignal):Promise<string
   return digest;
 }
 export const temporary=(file:string)=>path.join(path.dirname(file),"."+path.basename(file)+"."+randomUUID()+".part"+path.extname(file));
-export function atomic(file:string,data:string|Uint8Array){
+export function atomic(file:string,data:string|Uint8Array,flush=true){
   fs.mkdirSync(path.dirname(file),{recursive:true});
   const temp=temporary(file);
   try {
-    fs.writeFileSync(temp,data,{flag:"wx",flush:true});
+    fs.writeFileSync(temp,data,{flag:"wx",flush});
     fs.renameSync(temp,file);
   }finally{fs.rmSync(temp,{force:true})}
 }

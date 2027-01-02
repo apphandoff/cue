@@ -1,10 +1,12 @@
 # Local vision
 
+A prepare call can run Groq speech, CPU tracking and GPU inference concurrently. Compatible forward walks share one PTS-checked decode. The worker serializes DirectML calls on one device thread and overlaps the next prediction with CPU stabilization. Cached requests recheck source and evidence digests without launching Python.
+
 Coordinates are normalized upright source UVs. Observations use presentation timestamps. `prepare` only computes requested tracks, mattes and depth maps. `inspect` reads their coverage without running a model. A track or matte reference defaults to the first requested presentation. Pin `ref` to a project time to follow a specific reference across windows.
 
 - A `point` takes a `seed`. OpenCV tracks nearby corners in both directions and fits a similarity transform. A `plane` takes four cyclic `corners` and returns a homography.
 - Person tracks use MediaPipe detections, local feature tracking and smoothing on observed intervals. `face` and `head` follow the eye midpoint. `person` and `chest` use the shoulders. `waist` uses the hips. `left_hand` and `right_hand` follow the center of the palm. Other choices include named pose joints, `face.0` through `face.477`, `pose.0` through `pose.32` and hand landmarks 0 through 20. For example, `right_hand.8` and `right_index` both follow the right index tip.
-- A matte uses recurrent MobileNetV3 RVM in FP32 on the CPU. The working image fits within 640 pixels on its long side. The recurrent pass uses up to 352 pixels. Each presentation stores a compressed 8-bit alpha plane. An optional seed selects a connected silhouette and subsequent frames follow its overlap. People who touch can share a silhouette. Without a seed the matte includes all detected people.
+- A matte uses recurrent MobileNetV3 RVM in FP32. On Windows, the optional DirectML environment specializes each recurrent state to its actual grid. The CPU provider is used when DirectML is unavailable. The working image fits within 640 pixels on its long side. The recurrent pass uses up to 352 pixels. Each presentation stores a compressed 8-bit alpha plane. An optional seed selects a connected silhouette and subsequent frames follow its overlap. People who touch can share a silhouette. Without a seed the matte includes all detected people.
 - WebGL samples alpha and the original video at the same UV. On mixed pixels the alpha gradient guides an interior foreground color estimate. A transparent graphic preserves the original plate exactly. Lost subjects and unavailable evidence are reported.
 
 Model files are local and digest checked. Use the [installation instructions](../README.md#install-in-a-new-checkout) before preparing observations.
@@ -23,7 +25,7 @@ Add these nodes to a project with a flat video named `host`. Prepare `stage` for
 ]
 ```
 
-Depth Anything V2 Small runs in FP32 on a patch grid near 294 pixels on the long side. Inverse depth is stabilized using bidirectional flow and local expansion. One reference presentation fixes the scale across prepared windows, defaulting to the clip start. Use a subject's interior, a normalized `region` of `[x,y,width,height]`, or the central half by default. The median reference disparity corresponds to Z = 1. Far Z saturates at 100. The view provides relative distances only. Metric scale and world camera motion are unknown.
+Depth Anything V2 Small runs in FP32 on a patch grid near 294 pixels on the long side. Inverse depth is stabilized using half-grid bidirectional flow and local expansion. With a subject matte, the estimator matches visible background to the reference outside both silhouettes. It uses the apparent scale of independently tracked subject features when supported, so motion toward the camera changes depth. One reference presentation fixes the scale across prepared windows, defaulting to the clip start. Use a subject's interior, a normalized `region` of `[x,y,width,height]`, or the central half by default. The median reference disparity corresponds to Z = 1. Far Z saturates at 100. The view provides relative distances only. Metric scale and world camera motion are unknown.
 
 Inspect `room` at a prepared time for the device, intrinsics and basis ID. The optional `focal` is in upright source pixels and defaults to the longer source dimension. Use `{"op":"measure","what":"at_depth","id":"head","scene":"room","at":"15f"}` to lift a tracked ray and check its spread and output projection. Crop and lock apply to both the video and the projected geometry.
 

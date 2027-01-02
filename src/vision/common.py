@@ -1,5 +1,6 @@
 """Shared identity, exact presentation lookup, decode, orientation and evidence IO."""
 from fractions import Fraction
+from threading import Lock, Condition
 import hashlib
 import json
 from pathlib import Path
@@ -24,17 +25,29 @@ def serial(value):
     raise TypeError(f"Invalid wire type {type(value)}")
 
 
+output = Lock()
+
+
 def emit(**message):
-    print(json.dumps(message, default=serial, allow_nan=False), flush=True)
+    with output:
+        print(json.dumps(message, default=serial, allow_nan=False), flush=True)
 
 
 class Job:
-    def __init__(self, args):
+    def __init__(self, args, source=None):
         self.request = args["request"]
         self.key = args["key"]
         self.temp = Path(args["temp"])
         self.models = {name: str(Path(args["modelDir"]) / m["name"]) for name, m in args["models"].items()}
-        self.source = Source(self.request)
+        self.source = source or Source(self.request)
+        self.source.validate(self.request)
+        self.subject = None
+        self.condition = Condition()
+        self.done = False
+        self.recent = {}
+        self.writer = None
+        self.subject_readers = 0
+        self.pending = []
         self.samples = self.request["samples"]
         self.ref = self.source.index[self.request["ref"]]
         self.first = min(self.samples[0]["displayID"], self.ref)
@@ -47,9 +60,14 @@ class Job:
                                        else "float32 inference, float64 geometry"}
 
     def progress(self, stage, completed, total=None):
+        if stage == "matte":
+            with self.condition:
+                self.condition.notify_all()
         emit(stage=stage, completed=completed, total=total if total is not None else self.count)
 
     def finish(self, method, *, confidence_source, **extra):
+        for pending in self.pending:
+            pending.result()
         samples = []
         spans = []
         for stamp in self.samples:
@@ -84,11 +102,28 @@ class Job:
         is_depth = kind == "z"
         arr = np.ascontiguousarray(data, dtype="<f4" if is_depth else np.uint8)
         name = f"{i}-{kind}.z"
-        payload = zlib.compress(memoryview(arr), 3)
-        (self.temp / name).write_bytes(payload)
-        return dict(path=f"{self.key}/{name}", width=arr.shape[1], height=arr.shape[0],
-                    channels=1, dtype="f32" if is_depth else "u8",
-                    compression="zlib", digest=hashlib.sha256(payload).hexdigest())
+        plane = dict(path=f"{self.key}/{name}", width=arr.shape[1], height=arr.shape[0],
+                     channels=1, dtype="f32" if is_depth else "u8", compression="zlib")
+
+        def store():
+            payload = zlib.compress(memoryview(arr), 1)
+            (self.temp / name).write_bytes(payload)
+            plane["digest"] = hashlib.sha256(payload).hexdigest()
+
+        if self.writer:
+            if len(self.pending) >= 4:
+                self.pending.pop(0).result()
+            self.pending.append(self.writer.submit(store))
+        else:
+            store()
+        if self.subject_readers and not is_depth:
+            # Retain at least the entire pending window. An older plane
+            # cannot leave RAM until its compressed file is complete.
+            with self.condition:
+                self.recent[i] = arr
+                if len(self.recent) > 12:
+                    del self.recent[next(iter(self.recent))]
+        return plane
 
 
 class Source:
@@ -124,14 +159,18 @@ class Source:
             self.index = {t: i for i, t in enumerate(self.pts)}
             if len(self.pts) != len(self.index):
                 raise VisionFailure("timing_ambiguous", "Repeated PTS require explicit decoder presentation order")
-            for p in req["samples"]:
-                if self.index.get(p["pts"]) != p["displayID"]:
-                    raise VisionFailure("presentation_mismatch", "Requested display ID disagrees with source PTS", p)
-            if req["ref"] not in self.index:
-                raise VisionFailure("reference_missing", "Reference is not a presented PTS", req["ref"])
             self.metadata = {"codec": s.codec_context.name, "format": s.format.name, "coded": self.coded,
                              "upright": self.size, "rotation": source["rotation"], "color": self.color,
                              "displayCount": len(pts), "pixelCenters": "half", "lensMap": "as-captured"}
+
+    def validate(self, req):
+        self.reformat = av.video.reformatter.VideoReformatter()
+        self.inbox = None
+        for p in req["samples"]:
+            if self.index.get(p["pts"]) != p["displayID"]:
+                raise VisionFailure("presentation_mismatch", "Requested display ID disagrees with source PTS", p)
+        if req["ref"] not in self.index:
+            raise VisionFailure("reference_missing", "Reference is not a presented PTS", req["ref"])
 
     def seconds(self, i):
         return float(self.pts[i] * self.tb)
@@ -167,7 +206,15 @@ class Source:
     def walk(self, start, end, convert=None, block=24):
         """Inclusive display-ID interval in either direction. Bound reverse buffers."""
         convert = convert or (lambda frame: frame)
-        if start <= end:
+        if self.inbox is not None:
+            for i in range(start,end+1):
+                frame = self.inbox.get()
+                if isinstance(frame, Exception):
+                    raise frame
+                if frame.pts != self.pts[i]:
+                    raise VisionFailure("decode_gap", "Unexpected shared presentation", frame.pts)
+                yield i, convert(frame)
+        elif start <= end:
             for i, frame in self._decode(start, end):
                 yield i, convert(frame)
         else:
@@ -190,7 +237,7 @@ class Source:
                 plane = (plane >> (frame.format.components[0].bits - 8)).astype(np.uint8)
             array = cv.resize(plane, (w,h), interpolation=cv.INTER_AREA) if (w,h) != self.coded else plane
         else:
-            array = frame.reformat(width=w, height=h, format="rgb24",
+            array = self.reformat.reformat(frame, width=w, height=h, format="rgb24",
                                    src_colorspace=frame.colorspace).to_ndarray()
         return np.ascontiguousarray(np.rot90(array, self.rotation))
 

@@ -51,6 +51,27 @@ change: first.fill = #123ABC
   assert.equal((await ok({op:"inspect"})).nodes.halo,undefined);
 });
 
+test("preview measurements reuse the same generation and refresh after declarations and attachments",()=>{
+  const p=newProject({size:[320,240]});
+  const patch=new Compiler(".",p).compile(`
+talk = footage("file")
+tip = track_point(talk,seed=[.4,.5])
+a = compose.shape("rect",size=[20px,10px])
+original = box(a).center
+again = box(a).center
+attachment = follow(a,tip)
+attached = box(a).center
+b = compose.shape("rect",size=[box(a).width,box(a).height],pos=original)
+shift = motion(b.pos.x,0s,[(0s,40px),(1s,80px)],ease="linear")
+c = compose.shape("rect",size=[10px,10px],pos=box(b,500ms).center)
+d = compose.shape("rect",size=[10px,10px],pos=attached)
+e = compose.shape("rect",size=[10px,10px],pos=again)
+`);
+  assert.deepEqual(p.order,[]);
+  const {project:{nodes}}=applyDirect(p,patch);
+  assert.deepEqual(["b","c","d","e"].map(id=>(nodes[id] as any).position),[[160,120],[60,120],[0,0],[160,120]]);
+});
+
 test("Cue zips ordered each arguments by name, fans out text selectors and preserves local ownership",async()=>{
   const {apply,query,inspect}=await project();
   await apply(`

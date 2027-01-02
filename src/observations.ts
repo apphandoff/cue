@@ -10,8 +10,8 @@ import {getNode} from "./direct.js";
 import type {Session,Evaluation} from "./evaluation.js";
 import type {VisionArtifact,VisionRequest,VisionSample} from "./vision/index.js";
 
-export function identity(s:Session,n:Evidence) {
-  return s.cached("identity/"+n.id,()=>{
+export function identity(s:Session,n:Evidence,deferMatte=false) {
+  return s.cached((deferMatte?"plan/":"identity/")+n.id,()=>{
     const video=getNode(s.p,n.clip);
     if(video.type!=="video")fail("video_required","Vision needs a video occurrence.",{node:n.id});
     const occ=s.occurrence(n.clip),asset=occ.asset,v=asset.video!;
@@ -24,7 +24,7 @@ export function identity(s:Session,n:Evidence) {
     let spec:Omit<VisionRequest,"samples">;
     if(n.type==="reconstruct"){
       let region=n.region;
-      if(n.subject){
+      if(n.subject&&!deferMatte){
         const matte=getNode(s.p,n.subject);
         if(matte.type!=="matte"||matte.clip!==n.clip)
           fail("matte_required","Use a matte from the reconstructed clip.",{node:n.id});
@@ -55,8 +55,8 @@ export function identity(s:Session,n:Evidence) {
     return {occ,asset,v,spec,referenceMode,fingerprint,fingerprintAt};
   });
 }
-export function visionTask(s:Session,n:Evidence,domain:Range) {
-  const {asset,v,spec,fingerprint}=identity(s,n);
+export function visionTask(s:Session,n:Evidence,domain:Range,deferMatte=false) {
+  const {asset,v,spec,fingerprint}=identity(s,n,deferMatte);
   const {frames}=getIndex(s.dir,v);
   const first=sampleAt(s.dir,asset,domain[0]).displayID;
   const samples:VisionRequest["samples"]=[];

@@ -51,7 +51,7 @@ function aliases(path: string, other: string) {
 }
 
 /** Rebuild every PTS, DTS and terminal duration from the presentation clock. */
-export async function mux(req: MuxRequest) {
+export async function mux(req: MuxRequest, profile?:Record<string,number>) {
   checkAbort(req.signal);
   const clock = deliveryClock(req);
   if (!req.chunks.length) fail("frame_range", "A movie requires at least one complete picture chunk.");
@@ -80,9 +80,9 @@ export async function mux(req: MuxRequest) {
   return publish(req.out, req.signal, async temp => {
     const digests:string[]=[];
     async function* packets() {
-      for (const {path,digest} of req.chunks) {
+      for (const {path,digest,produce} of req.chunks) {
         checkAbort(req.signal);
-        const data=await readFile(path),actual=sha(data);
+        const data=produce?await produce():await readFile(path),actual=sha(data);
         if(data.length!==clock.width*clock.height*3/2)
           fail("delivery_invalid","Expected a single YUV420p frame.",{observed:data.length},4);
         if(digest&&digest!==actual)
@@ -91,8 +91,15 @@ export async function mux(req: MuxRequest) {
         yield data;
       }
     }
+    const started=performance.now();
     await mediaCommand([...command, temp], { signal: req.signal, input: packets() });
+    const encoded=performance.now();
     const audit = await auditMovie(temp, req);
+    if(profile){
+      profile.encodeWall=encoded-started;
+      profile.encode=profile.encodeWall-(profile.stage??0);
+      profile.audit=performance.now()-encoded;
+    }
     return {
       command: [...command, resolve(req.out)], digests, audit, frames: audit.video.decoded,
       samples: audit.audio?.decoded ?? 0, duration: clock.duration,

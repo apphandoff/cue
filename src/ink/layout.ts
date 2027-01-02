@@ -191,17 +191,27 @@ function emptyPart(index: number, range: IndexRange, text: string, line: number)
   return { index, range, text, line, box: box(0, 0, 0, 0), glyphs: [], advance: 0, baseline: 0 };
 }
 
+// For Latin letters, digits and spaces, graphemes are single code units and
+// each alphanumeric run is a word. Keep ICU and UAX #9 for all other input.
+function* latinSegments(text: string, pattern: RegExp) {
+  for (const match of text.matchAll(pattern))
+    yield { segment: match[0], index: match.index, isWordLike: true };
+}
+
 function logical(input: ShapeOptions, fonts: Fonts, chains: Chains) {
   const { text, language = "en", direction } = input;
   const chars: Character[] = [], words: ShapePart[] = [], lines: Line[] = [];
   const offsets = new Uint32Array(text.length + 1);
-  const { levels } = bidi.getEmbeddingLevels(text, direction);
+  const latin = language === "en" && direction !== "rtl" && /^[A-Za-z0-9 ]+$/.test(text);
+  const levels = latin ? new Uint8Array(text.length) : bidi.getEmbeddingLevels(text, direction).levels;
+  const graphemes = latin ? latinSegments(text, /./g) : new Intl.Segmenter(language, { granularity: "grapheme" }).segment(text);
+  const tokens = latin ? latinSegments(text, /[^ ]+/g) : new Intl.Segmenter(language, { granularity: "word" }).segment(text);
   let first = 0, bytes = 0;
   function line(last: number) {
     lines.push({ range: [first, last], baseline: 0, advance: 0, ascender: 0, descender: 0, box: box(0, 0, 0, 0) });
     first = last + 1;
   }
-  for (const { segment, index } of new Intl.Segmenter(language, { granularity: "grapheme" }).segment(text)) {
+  for (const { segment, index } of graphemes) {
     const i = chars.length, end = index + segment.length, byteEnd = bytes + Buffer.byteLength(segment);
     offsets.fill(i, index, end);
     chars.push({
@@ -213,7 +223,7 @@ function logical(input: ShapeOptions, fonts: Fonts, chains: Chains) {
   }
   line(chars.length);
   offsets[text.length] = chars.length;
-  for (const { segment, index, isWordLike } of new Intl.Segmenter(language, { granularity: "word" }).segment(text)) {
+  for (const { segment, index, isWordLike } of tokens) {
     if (!isWordLike) continue;
     const start = offsets[index], end = offsets[index + segment.length - 1] + 1;
     for (let i = start; i < end; i++) chars[i].word = words.length;

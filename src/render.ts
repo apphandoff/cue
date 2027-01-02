@@ -4,16 +4,17 @@ import {fileURLToPath} from "node:url";
 import {createHash} from "node:crypto";
 import sharp from "sharp";
 import {type Project,verifyAssets} from "./project.js";
-import {hash,fileDigest,temporary,writeJSON,readJSON} from "./io.js";
+import {atomic,hash,fileDigest,temporary,writeJSON,readJSON} from "./io.js";
+import {fileStamp} from "./file-identity.js";
 import {checkAbort,fail,type Diagnostic,type Progress} from "./errors.js";
 import {cmp,frame,sub,tick,contains,type Rat,type Range} from "./clock.js";
 import {requireColor,type Pair,type SampleRef} from "./media/index.js";
 import {Decoder,layout,planeBytes,type Picture as Decoded} from "./media/decode.js";
 import {mixAudio} from "./sound/index.js";
 import {Gpu} from "./renderer/browser.js";
-import {type DeviceInfo} from "./renderer/plan.js";
+import type {DeviceInfo,OutputFormat} from "./renderer/plan.js";
 import {verifyWav} from "./delivery/wav.js";
-import {stagePictures,mux,checkPicture} from "./delivery/index.js";
+import {mux,checkPicture} from "./delivery/index.js";
 import {Picture,type FrameBundle} from "./picture.js";
 import {Session} from "./evaluation.js";
 import {checkBinaries} from "./media/ffprobe.js";
@@ -26,7 +27,10 @@ export interface RenderRequest {
   kind:"mp4"|"png"|"wav";out:string;at?:Instant;range?:[string|Rat,string|Rat];size?:Pair;
   cache?:"off"|"use"|"refresh";transfer?:"bt709"|"srgb";
 }
-export interface RenderOptions {signal?:AbortSignal;progress?:Progress}
+export interface RenderOptions {signal?:AbortSignal;progress?:Progress;profile?:Record<string,number>}
+function elapsed(profile:RenderOptions["profile"],stage:string,start:number){
+  if(profile)profile[stage]=(profile[stage]??0)+performance.now()-start;
+}
 const here=path.dirname(fileURLToPath(import.meta.url));
 let versions:Promise<{engine:string;encoder:string}>|undefined;
 function version(){
@@ -70,8 +74,8 @@ function validCache(file:string,key:string){
   const meta=file+".json";
   if(!fs.existsSync(meta)||!fs.existsSync(file))return;
   try{
-    const data=readJSON<{digest:string;key:string;command?:string[];peak?:number;clipped?:number}>(meta);
-    return data.key===key?data:undefined;
+    const data=readJSON<{digest:string;key:string;stamp?:string;command?:string[];peak?:number;clipped?:number}>(meta);
+    return data?.key===key&&typeof data.digest==="string"&&/^[a-f0-9]{64}$/.test(data.digest)?data:undefined;
   }catch(e){if(e instanceof SyntaxError)return;throw e}
 }
 async function pcm(env:Session,range:Range,request:RenderRequest,options:RenderOptions,version:unknown,temporaryMix?:string){
@@ -108,12 +112,13 @@ class Executor {
   // Overlap process startup with planning once a cache miss is certain.
   start(){
     if(!this.gpu){
-      this.gpu=Gpu.open(this.opt.signal);
+      const start=performance.now();
+      this.gpu=Gpu.acquire(this.opt.signal,this.opt.profile).then(g=>{elapsed(this.opt.profile,"open",start);return g});
       this.gpu.catch(()=>{}); // propagate to the first draw, even if planning is still running
     }
     return this.gpu;
   }
-  async *frames(batch:FrameBundle[],transfer:"bt709"|"srgb",through:Map<string,number>,progress:(i:number)=>void){
+  async *frames(batch:FrameBundle[],transfer:OutputFormat,through:Map<string,number>,progress:(i:number)=>void){
     const opening=this.start();
     // Never let an encoder stall queue the whole film in Chromium. At higher
     // resolutions reduce the window for the raw RGBA readbacks.
@@ -130,9 +135,17 @@ class Executor {
     }
     for(const [i,{plan,meshes}] of batch.entries()){
       checkAbort(this.opt.signal);
+      const evidence=Promise.all(plan.subjects.filter(s=>!this.sources.has(s.key)).map(async s=>{
+        const start=performance.now(),plane="z" in s?s.z:s.matte;
+        const {packed}=await packedPlane(path.join(this.env.dir,"vision"),plane);
+        elapsed(this.opt.profile,"planeIO",start);
+        return {s,plane,packed};
+      }));
+      evidence.catch(()=>{}); // join after decoding the source
       // Decode the first indexed sample while the browser starts. Sequential
       // reads still use a single PTS-checked cursor per asset.
       for(const ref of plan.samples)if(!this.sources.has(ref.key)){
+        const start=performance.now();
         const a=this.env.p.assets[ref.asset];
         if(a.video)requireColor(a.video,a.id);
         let source=reverse.get(ref.key);
@@ -158,13 +171,12 @@ class Executor {
           for(const next of earlier.reverse())reverse.set(next.key,await this.decoder.get(next,ref.displayID));
           source=await this.decoder.get(ref,earlier.length?ref.displayID:through.get(ref.asset)??ref.displayID);
         }
+        elapsed(this.opt.profile,"decode",start);
         (await opening).source(source);this.sources.add(ref.key);
       }
       const g=await opening;
       this.info=g.info;
-      for(const s of plan.subjects)if(!this.sources.has(s.key)){
-        const plane="z" in s?s.z:s.matte;
-        const {packed}=await packedPlane(path.join(this.env.dir,"vision"),plane);
+      for(const {s,plane,packed} of await evidence){
         g.source({plane:{key:s.key,size:[plane.width,plane.height],rotation:0,
           depth:"z" in s?32:8,format:"z" in s?"depth":"alpha",compression:"zlib"},data:packed});
         this.sources.add(s.key);
@@ -185,8 +197,10 @@ class Executor {
       progress(completed++);yield packet;
     }
   }
-  async close(){
-    await Promise.all([this.gpu?.then(g=>g.close(),()=>{}),this.decoder.close()]);
+  async close(success:boolean){
+    const start=performance.now();
+    await Promise.all([this.gpu?.then(g=>success&&!this.sources.size&&!this.meshes.size?g.park():g.close(),()=>{}),this.decoder.close()]);
+    elapsed(this.opt.profile,"close",start);
   }
 }
 function evalThrough(batch:FrameBundle[]){
@@ -221,6 +235,7 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
   const executor=new Executor(env,opt);
   const temporaryMix=req.cache==="off"?temporary(out+".wav"):undefined;
   const diagnostics:Diagnostic[]=[];
+  let success=false;
   const checked=new Set<string>();
   const checkSubjects=async({plan}:FrameBundle)=>{
     for(const subject of plan.subjects)if(!checked.has(subject.artifact)){
@@ -247,6 +262,7 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
         }
         const digest=await fileDigest(tmp,signal);
         checkAbort(signal);fs.renameSync(tmp,out);
+        success=true;
         return {result:{path:out,digest,at,transfer,size,samples:plan.samples,sources:provenance(p,plan.samples),frame:plan.index,
           shutter:plan.exposures.map(({time,weight})=>({time,weight})),plan:hash(plan),subjectArtifacts:[...checked],device:executor.info,versions:v},diagnostics};
       }finally{fs.rmSync(tmp,{force:true})}
@@ -271,7 +287,10 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
         const key=hash([v,fps,bundle.plan]);
         const file=path.join(directory,key+".yuv");
         const existing=(!req.cache||req.cache==="use")?validCache(file,key):undefined;
-        const hit=existing&&existing.digest===await fileDigest(file,signal);
+        // Mux hashes the exact packet it sends. A matching file identity
+        // avoids a second read of the entire cached movie during planning.
+        const hit=existing&&
+          (existing.stamp===fileStamp(file)||existing.digest===await fileDigest(file,signal));
         const entry={key,digest:hit?existing.digest:"",start:i,end:i+1,cached:!!hit,path:file};
         chunks.push(entry);
         if(!hit){
@@ -302,23 +321,30 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
     const scratch=req.cache==="off"?path.dirname(out):directory;
     fs.mkdirSync(scratch,{recursive:true});
     const staging=fs.mkdtempSync(path.join(scratch,".encoding-"));
-    try{
-      async function* pictures(){
-        for(let i=0;i<misses.length;i+=batchSize){
-          const batch=misses.slice(i,i+batchSize).map(x=>x.bundle);
-          yield* executor.frames(batch,"bt709",through,j=>progress?.("video",reused+i+j+1,frames,"frames"));
-        }
+    async function* pictures(){
+      for(let i=0;i<misses.length;i+=batchSize){
+        const batch=misses.slice(i,i+batchSize).map(x=>x.bundle);
+        yield* executor.frames(batch,"yuv420p",through,j=>progress?.("video",reused+i+j+1,frames,"frames"));
       }
-      if(misses.length)await stagePictures({out:staging,size,fps,frames:misses.length,pictures:pictures(),signal});
-      const closing=executor.close();
+    }
+    const stream=pictures();
+    try{
       for(const [i,{entry}] of misses.entries()){
         entry.path=path.join(staging,String(i).padStart(8,"0")+".yuv");
       }
-      await closing;
+      // Stream new planar frames straight into the same encoder as cache
+      // hits. A single ordered consumer provides backpressure on GPU reads.
+      const packets=chunks.map(entry=>entry.cached?entry:{...entry,produce:async()=>{
+        const start=performance.now(),packet=await stream.next();
+        if(packet.done)fail("frame_underrun","Incomplete picture sequence.",{},4);
+        if(req.cache!=="off")await fs.promises.writeFile(entry.path,packet.value);
+        elapsed(opt.profile,"stage",start);
+        return packet.value;
+      }});
       checkAbort(signal);
       progress?.("mux",0,1,"movie");
-      const {digests,...result}=await mux({chunks,audio:audio?.path,frames,size,fps,duration:sub(range[1],range[0]),
-        samples:audio?.samples??0,out,signal});
+      const {digests,...result}=await mux({chunks:packets,audio:audio?.path,frames,size,fps,duration:sub(range[1],range[0]),
+        samples:audio?.samples??0,out,signal},opt.profile);
       chunks.forEach((entry,i)=>entry.digest=digests[i]);
       // A cache entry is reusable only after the packets pass the actual
       // mux and decode. Publishing a verified export has already succeeded.
@@ -326,20 +352,26 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
         for(const {entry} of misses){
           const file=path.join(directory,entry.key+".yuv");
           fs.renameSync(entry.path,file);
-          writeJSON(file+".json",{key:entry.key,digest:entry.digest});
+          // Derived sidecars are atomic but expendable. A missing or torn
+          // file is a cache miss. Never force one disk flush per frame.
+          atomic(file+".json",JSON.stringify({key:entry.key,digest:entry.digest,stamp:fileStamp(file)}),false);
         }
       }catch(err){
         diagnostics.push({severity:"warning",code:"cache_write_failed",
           message:"The movie passed verification but some pictures could not be cached.",observed:(err as Error).message});
       }
       progress?.("published",1,1,"movie");
+      success=true;
       return {result:{...result,fps,size,range,frames,indices:[start,end],audio:temporaryMix&&audio?{...audio,path:undefined}:audio,
         sources:provenance(p,[...refs.values()]),
         subjectArtifacts:[...checked],device:executor.info,shutter:[...counts],versions:v,encoder:result.command,
         chunks:chunks.map(({path,...entry})=>entry),reused},diagnostics};
-    }finally{fs.rmSync(staging,{recursive:true,force:true,maxRetries:5})}
+    }finally{
+      await stream.return(undefined);
+      fs.rmSync(staging,{recursive:true,force:true,maxRetries:5});
+    }
   }finally{
     if(temporaryMix)fs.rmSync(temporaryMix,{force:true,maxRetries:3});
-    await executor.close();
+    await executor.close(success);
   }
 }

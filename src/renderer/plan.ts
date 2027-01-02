@@ -44,9 +44,10 @@ export interface PlaneInfo {
   key:string;size:Pair;rotation:number;format:"yuv"|"rgba"|"alpha"|"depth";depth:number;
   subsample?:Pair;color?:Color;compression?:"zlib";
 }
+export type OutputFormat="srgb"|"bt709"|"yuv420p";
 export type GpuCommand=
   | {op:"source";plane:PlaneInfo}
   | {op:"mesh";key:string;vertices:number}
-  | {op:"frame";serial:number;plan:FramePlan;transfer:"srgb"|"bt709"}
+  | {op:"frame";serial:number;plan:FramePlan;transfer:OutputFormat;profile?:boolean}
   | {op:"release";sources:string[];meshes:string[]};
 export interface DeviceInfo {renderer:string;samples:number;maxTexture:number;precision:number}

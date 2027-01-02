@@ -11,7 +11,7 @@ import {audioArtifact,coverage,pinAnchors} from "./anchors.js";
 import {identity,visionTask,dataFor,description,compatible,visionSlices} from "./observations.js";
 import {evidence,mediaNode} from "./graph.js";
 import {HZ,prepareAudio,mergeAudioEvidence} from "./sound/index.js";
-import {prepareVision,readVisionArtifact,type VisionOptions} from "./vision/index.js";
+import {prepareBatch,readVisionArtifact,type VisionArtifact} from "./vision/index.js";
 import {validate} from "./validate.js";
 
 export interface PrepareRequest {
@@ -86,85 +86,144 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
     if(state!=="ready")diagnostics.push({code:state==="silent"?"speech_silent":"evidence_partial",severity:"warning",
       node:key,message:"Only the reported intervals have evidence.",observed:gaps});
   }
-  async function* requests(){
-    for(const [i,{task,window}] of plan.entries()) {
-      checkAbort(signal);
-      const key=task.key,clip=task.kind==="vision"?task.n.clip:task.clip,n=p.nodes[clip];
-      if(!mediaNode(n))fail("occurrence_required","Choose a media occurrence.",{node:clip});
-      const asset=p.assets[n.asset];
-      await verifyAssets(p,signal,new Set([asset.id]));
-      // A source sync marker determines placement. Measure it before asking
-      // for the occurrence clock or mapping project time into the recording.
-      const sync=task.kind==="transient"&&n.type==="audio"&&typeof n.sync==="object"&&!Array.isArray(n.sync);
-      const ranges=sync?[n.src?n.src.map(t=>literal(t,p.format.fps)) as Range:streamRange(asset,asset.audio!)]:
-        sourceRanges(s.occurrence(clip),window,task.kind!=="vision");
-      domains.set(key,[...domains.get(key)??[],...ranges]);
-      for(const domain of ranges)yield {task,domain,key,clip,asset};
-      progress?.("verified",i+1,plan.length,"tasks");
-    }
+  const folder=path.join(dir,"vision");
+  const checked=new Map<string,Promise<VisionArtifact>>();
+  function verify(a:Artifact){
+    const data=dataFor(s,a);
+    if(!checked.has(a.digest))checked.set(a.digest,readVisionArtifact(folder,data.key,data.digest));
+    return checked.get(a.digest)!;
   }
-  for await(const {task,domain,key,clip,asset} of requests()){
-    checkAbort(signal);
-    const prior=p.bindings[key]??[];
-    let a:Artifact|undefined,cached=true;
-    if(task.kind==="vision") {
-      const target=visionTask(s,task.n,domain);
-      const folder=path.join(dir,"vision");
-      const slices=visionSlices(s,task.n,domain);
-      const complete=slices.length>0&&slices.every(a=>compatible(s,task.n,p.artifacts[a.digest])&&
-        a.state==="ready");
-      if(complete) {
-        for(const slice of slices) {
-          const data=dataFor(s,slice);
-          await readVisionArtifact(folder,data.key,data.digest);
-          report(key,slice,true);
-        }
-        continue;
-      }
-      const options:VisionOptions={dir:folder,signal,onProgress:event=>{
-        if(event.stage==="cached")cached=true;
-        progress?.(event.stage,event.completed,event.total,event.unit);
-      }};
+  const sources=new Set<string>();
+  for(const {task} of plan){
+    const clip=task.kind==="vision"?task.n.clip:task.clip,n=p.nodes[clip];
+    if(!mediaNode(n))fail("occurrence_required","Choose a media occurrence.",{node:clip});
+    sources.add(n.asset);
+  }
+  await verifyAssets(p,signal,sources);
+
+  async function audio(task:Exclude<Input,{kind:"vision"}>,domain:Range){
+    const {key,clip}=task,n=p.nodes[clip];
+    if(!mediaNode(n))fail("occurrence_required","Choose a media occurrence.",{node:clip});
+    const asset=p.assets[n.asset],prior=p.bindings[key]??[];
+    let a:Artifact,cached=true;
+    const stream=asset.audio!,[start,end]=domain.map(x=>tick(x));
+    const language=task.kind==="speech"?r.language:undefined;
+    const existing=prior.map(k=>p.artifacts[k]).find(x=>!language||x.fingerprint===audioID(s,clip,task.kind,language));
+    const old=existing&&audioArtifact(s,existing);
+    if(existing&&old?.validIntervals.some(([lo,hi])=>lo<=start&&hi>=end))a=existing;
+    else {
       cached=false;
-      const data=await prepareVision(target.request,options);
-      a=description(s,task.n,data,writeBlob(dir,data));
-      const replacement=a.domain;
-      p.bindings[key]=[...prior.filter(k=>{
-        const span=p.artifacts[k].domain;
-        return cmp(span[0],replacement[0])<0||cmp(span[1],replacement[1])>0;
-      }),a.digest];
-    } else {
-      const stream=asset.audio!,[start,end]=domain.map(x=>tick(x));
-      const language=task.kind==="speech"?r.language:undefined;
-      const existing=prior.map(k=>p.artifacts[k]).find(x=>!language||x.fingerprint===audioID(s,clip,task.kind,language));
-      const old=existing&&audioArtifact(s,existing);
-      if(existing&&old?.validIntervals.some(([lo,hi])=>lo<=start&&hi>=end))a=existing;
-      else {
-        cached=false;
-        const fingerprint=existing?.fingerprint??audioID(s,clip,task.kind,language);
-        const inherited=old?.metadata.language as string|undefined;
-        const data=await prepareAudio({kind:task.kind,provider:"groq",language:language??inherited,
-          start,end,path:asset.path,digest:asset.digest,stream:stream.index,channels:stream.channels,origin:stream.origin,
-          allowRemote:r.allowRemote?.includes("speech")===true,cacheDir:path.join(dir,"cache","sound"),signal,prior:old,
-          onProgress:(i,total)=>progress?.(task.kind,i,total,"steps")});
-        const joined=old?mergeAudioEvidence([old,data]):data;
-        const seconds=([l,h]:readonly number[]):Range=>[rat(l,HZ),rat(h,HZ)];
-        const gaps=(joined.metadata.gaps as number[][]??[]).map(g=>({range:seconds(g),code:"speech_ambiguous"}));
-        const support=coverage({valid:joined.validIntervals.map(seconds),gaps,state:joined.state},seconds([joined.start,joined.end]));
-        a={digest:joined.digest,blob:writeBlob(dir,joined),kind:task.kind,assetDigest:asset.digest,stream:stream.index,source:asset.id,
-          ...support,fingerprint,
-          method:joined.provider==="groq"?"groq-whisper-large-v3":"pcm"};
-      }
-      p.bindings[key]=[a.digest];
+      const fingerprint=existing?.fingerprint??audioID(s,clip,task.kind,language);
+      const inherited=old?.metadata.language as string|undefined;
+      const data=await prepareAudio({kind:task.kind,provider:"groq",language:language??inherited,
+        start,end,path:asset.path,digest:asset.digest,stream:stream.index,channels:stream.channels,origin:stream.origin,
+        allowRemote:r.allowRemote?.includes("speech")===true,cacheDir:path.join(dir,"cache","sound"),signal:batchSignal,prior:old,
+        onProgress:(i,total)=>progress?.(task.kind,i,total,"steps")});
+      const joined=old?mergeAudioEvidence([old,data]):data;
+      const seconds=([l,h]:readonly number[]):Range=>[rat(l,HZ),rat(h,HZ)];
+      const gaps=(joined.metadata.gaps as number[][]??[]).map(g=>({range:seconds(g),code:"speech_ambiguous"}));
+      const support=coverage({valid:joined.validIntervals.map(seconds),gaps,state:joined.state},seconds([joined.start,joined.end]));
+      a={digest:joined.digest,blob:writeBlob(dir,joined),kind:task.kind,assetDigest:asset.digest,stream:stream.index,source:asset.id,
+        ...support,fingerprint,
+        method:joined.provider==="groq"?"groq-whisper-large-v3":"pcm"};
     }
-    p.artifacts[a.digest]=a;
-    if(p.bindings[key].length!==prior.length||prior.some((ref,i)=>ref!==p.bindings[key][i]))changed.push(key);
-    report(key,{...a,...coverage(a,domain),source:asset.id},cached);
-    if((task.kind!=="vision"||task.n.type==="matte")&&!prior.includes(a.digest)) {
-      s=new Session(dir,p);
-      invalidate(s);
-    }
+    return {a,cached};
   }
+
+  // Resolve independent source windows together. Bind in graph order so that
+  // concurrent completion cannot reorder observations or change a revision.
+  const jobs:Parameters<typeof prepareBatch>[0]=[];
+  const matteJobs=new Map<string,number[]>();
+  const clocks=new Set<string>();
+  type Commit=(results:Awaited<ReturnType<typeof prepareBatch>>)=>void;
+  const operations:Array<()=>Promise<Commit>>=[];
+  const controller=new AbortController();
+  const batchSignal=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
+  async function flush(){
+    const vision=prepareBatch(jobs,{dir:folder,signal:batchSignal,onProgress:event=>
+      progress?.(event.stage,event.completed,event.total,event.unit)});
+    const pending=operations.map(run=>run());
+    try{
+      const [results,actions]=await Promise.all([vision,Promise.all(pending)]);
+      for(const commit of actions)commit(results);
+    }catch(error){
+      controller.abort();
+      await Promise.allSettled([vision,...pending]);
+      throw error;
+    }
+    operations.length=jobs.length=0;
+    clocks.clear();
+    matteJobs.clear();
+  }
+  function enqueue(task:Input,domain:Range){
+    const {key}=task;
+    domains.set(key,[...domains.get(key)??[],domain]);
+    function bind(a:Artifact,cached:boolean){
+      const prior=p.bindings[key]??[];
+      p.artifacts[a.digest]=a;
+      p.bindings[key]=task.kind==="vision"?[...prior.filter(k=>{
+        const span=p.artifacts[k].domain;
+        return cmp(span[0],a.domain[0])<0||cmp(span[1],a.domain[1])>0;
+      }),a.digest]:[a.digest];
+      if(p.bindings[key].length!==prior.length||prior.some((ref,i)=>ref!==p.bindings[key][i]))changed.push(key);
+      report(key,{...a,...coverage(a,domain)},cached);
+      if((task.kind!=="vision"||task.n.type==="matte")&&!prior.includes(a.digest)){
+        s=new Session(dir,p);
+        invalidate(s);
+      }
+    }
+    if(task.kind!=="vision"){
+      clocks.add(key);
+      operations.push(async()=>{
+        const {a,cached}=await audio(task,domain);
+        return ()=>bind(a,cached);
+      });
+      return;
+    }
+    const {n}=task,subject=n.type==="reconstruct"?n.subject:undefined;
+    const pending=subject?matteJobs.get(subject):undefined;
+    const slices=visionSlices(s,n,domain);
+    // A measured gap is evidence too. Only an uncovered interval needs a run.
+    if(!pending&&slices.length&&slices.every(a=>compatible(s,n,p.artifacts[a.digest])&&
+      a.gaps.every(g=>g.code!=="evidence_pending"))){
+      operations.push(async()=>{
+        await Promise.all(slices.map(verify));
+        return ()=>slices.forEach(slice=>report(key,slice,true));
+      });
+      return;
+    }
+    const {request}=visionTask(s,n,domain,!!subject),index=jobs.length;
+    const pinned=subject?(p.bindings[subject]??[]).map(k=>p.artifacts[k]):[];
+    const subjects=[...pinned.map(a=>dataFor(s,a)),...(pending??[])];
+    if(subject&&!subjects.length)fail("matte_required","Prepare a subject matte first.",{node:key},3);
+    jobs.push({request,subjects});
+    if(n.type==="matte")matteJobs.set(key,[...matteJobs.get(key)??[],index]);
+    operations.push(async()=>{
+      await Promise.all(pinned.map(verify));
+      return results=>{
+        const {data,cached}=results[index];
+        bind(description(s,n,data,writeBlob(dir,data)),cached);
+      };
+    });
+  }
+  for(const [i,{task,window}] of plan.entries()){
+    checkAbort(signal);
+    const clip=task.kind==="vision"?task.n.clip:task.clip,n=p.nodes[clip];
+    if(!mediaNode(n))fail("occurrence_required","Choose a media occurrence.",{node:clip});
+    // A sync marker or speech anchor can place a later occurrence. Commit
+    // those measurements before evaluating any dependent source clock.
+    if(clocks.size&&inputsFor(s,[task.key]).some(t=>clocks.has(t.key)))await flush();
+    const asset=p.assets[n.asset];
+    const sync=task.kind==="transient"&&n.type==="audio"&&typeof n.sync==="object"&&!Array.isArray(n.sync);
+    const ranges=sync?[n.src?n.src.map(t=>literal(t,p.format.fps)) as Range:streamRange(asset,asset.audio!)]:
+      sourceRanges(s.occurrence(clip),window,task.kind!=="vision");
+    for(const domain of ranges){
+      if(clocks.has(task.key))await flush();
+      enqueue(task,domain);
+    }
+    operations.push(async()=>()=>progress?.("verified",i+1,plan.length,"tasks"));
+  }
+  await flush();
   // The new evidence must drive the candidate before any ready result is possible.
   const fresh=new Session(dir,p);
   const issues=validate(fresh,true);
