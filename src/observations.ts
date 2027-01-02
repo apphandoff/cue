@@ -66,7 +66,7 @@ export function visionTask(s:Session,n:Evidence,domain:Range,deferMatte=false) {
   }
   if(!samples.length)fail("evidence_range","No source presentations in this range.",{node:n.id});
   const request:VisionRequest={...spec,ref:n.ref===undefined&&n.type!=="reconstruct"?samples[0].pts:spec.ref,samples};
-  return {request,domain,source:asset.id,fingerprint};
+  return {request,domain,source:asset.id,fingerprint,frames};
 }
 export function description(s:Session,n:Evidence,data:VisionArtifact,blob:string):Artifact {
   const {asset,v,fingerprint}=identity(s,n),{frames}=getIndex(s.dir,v);

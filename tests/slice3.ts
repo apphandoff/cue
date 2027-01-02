@@ -1,4 +1,5 @@
 import {project,projective} from "../src/renderer/mat.js";
+import {Gpu} from "../src/renderer/browser.js";
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
 import {mkdirSync,mkdtempSync} from "node:fs";
@@ -23,7 +24,7 @@ async function call(req:Request,label?:string){
 const set=(path:string,value:unknown)=>call({op:"apply",base:rev,set:[{path,value}]});
 const box=async(id:string,at="15f")=>(await call({op:"measure",what:"box",id,at})).box;
 const value=async(path:string,at="15f")=>(await call({op:"measure",what:"value",path,at})).value;
-const movie=(name:string)=>call({op:"render",kind:"mp4",rev,out:join(root,name+".mp4")},name);
+const movie=(name:string)=>call({op:"render",kind:"mp4",lossless:true,verify:true,rev,out:join(root,name+".mp4")},name);
 async function still(name:string,at="15f"){
   const {path}=await call({op:"render",kind:"png",rev,at,out:join(root,name+".png")},name);
   const pixels=await sharp(path).ensureAlpha().raw().toBuffer();
@@ -187,7 +188,9 @@ await call({op:"apply",base:rev,add:[
   {id:"pinText",type:"text",text:"T",size:32,pin:{track:"roof"},scale:.5,fill:"#00ff00"}
 ]});
 await call({op:"prepare",base:rev,range,targets:["pinText"]},"plane");
-const pinned=await movie("pin");
+const pinned=await call({op:"render",kind:"mp4",verify:true,rev,out:join(root,"pin.mp4")},"pin");
+// Close the editor before the 50 fps player starts its separate compositor.
+await Gpu.shutdown();
 const frame=rgb(pinned.path,960,540);
 const centers=[];
 for(let i=0;i<50;i++){

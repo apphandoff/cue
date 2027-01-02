@@ -1,4 +1,4 @@
-import {atDepth,depthView} from "./depth.js";
+import {atDepth,backgroundDepth,depthView} from "./depth.js";
 import {getNode} from "./direct.js";
 import {fail} from "./errors.js";
 import type {Evaluation} from "./evaluation.js";
@@ -29,6 +29,7 @@ export function checkOptic(e:Evaluation,n:Optic){
   }
   const id=n.type==="depth_blur"?focusID(n.focus):n.anchor;
   if(!id)return;
+  if(n.type==="depth_blur"&&typeof n.focus==="object"&&"background" in n.focus&&id===n.scene&&view.type==="reconstruct"&&view.subject)return;
   const ref=getNode(e.p,id);
   if(ref.type==="track"&&(n.type==="world_light"||typeof n.focus==="string"||typeof n.focus==="object"&&"track" in n.focus)){
     if(view.type==="reconstruct"&&ref.clip===view.clip&&ref.part!=="plane")return;
@@ -51,6 +52,10 @@ function lamp(e:Evaluation,n:Extract<Optic,{type:"world_light"}>,basis:string):L
 }
 export function focus(e:Evaluation,n:Extract<Optic,{type:"depth_blur"}>,basis:string){
   if(typeof n.focus==="number")return n.focus;
+  if(typeof n.focus==="object"&&"background" in n.focus){
+    if(n.focus.background!==basis)fail("basis_mismatch","Choose a background from the lens's scene.",{node:n.id});
+    return backgroundDepth(e,basis);
+  }
   const id=focusID(n.focus)!;
   if(e.node(id).type==="track")return atDepth(e,id,basis).Z;
   const z=e.activeAt(id)?matrix(e,e.visual(id))[15]:0;

@@ -124,8 +124,9 @@ const distribute = z.strictObject({id,type:z.literal("distribute_collection"),it
 });
 const optics={id,target:id,scene:id.optional(),camera:id.optional()};
 const xyz=z.tuple([scalar,scalar,scalar]);
+const focusSample=z.union([z.strictObject({track:id}),z.strictObject({background:id})]);
 const lens=z.strictObject({...optics,type:z.literal("depth_blur"),gain:radius,limit:radius,
-  focus:z.union([positive,id,z.strictObject({track:id}),z.strictObject({object:id})])});
+  focus:z.union([positive,id,focusSample,z.strictObject({object:id})])});
 const lamp=z.strictObject({...optics,type:z.literal("world_light"),space:z.enum(["view","subject","world"]).default("view"),
   anchor:id.optional(),pos:xyz.optional(),direction:xyz.optional(),color:color.default("#ffffff"),power:radius,
   reach:positive.default(1),softness:radius.default(0),ambient:radius.default(0),shadows:z.enum(["visible","none"]).default("none")});
@@ -134,7 +135,7 @@ const transition=z.strictObject({id,type:z.literal("transition"),a:id,b:id,at:in
 const field=z.strictObject({id,type:z.literal("field"),items:id,expression:z.string().min(1).max(8192)});
 const relation=z.strictObject({id,type:z.literal("property_relationship"),target:z.string().min(3),
   mode:mode.optional(),expression:z.string().min(1).max(8192)});
-const key = z.strictObject({id:id.optional(), at:instant, from:instant.optional(), value:z.union([scalar,z.array(scalar).min(2).max(3),color])});
+const key = z.strictObject({id:id.optional(), at:instant, from:instant.optional(), value:z.union([scalar,z.array(scalar).min(2).max(3),color,focusSample])});
 export const channel = z.strictObject({id, type:z.literal("motion"), target:z.string().min(3), targets:z.array(z.string()).min(1).max(2048).optional(),mode:mode.optional(), keys:z.array(key).min(2),
   event:id.optional(), at:instant.optional(), offset:literalTime.optional(), stagger:literalTime.optional(), ease:ease.optional()})
   .refine(n=>!n.event||n.at===undefined,"Choose either an event or an explicit channel origin.");
@@ -145,7 +146,7 @@ export type NodeOf<T extends Node["type"]> = Extract<Node,{type:T}>;
 export type Optic = NodeOf<"world_light"|"depth_blur">;
 export const optical=(n:Node):n is Optic=>n.type==="world_light"||n.type==="depth_blur";
 export const focusID=(focus:NodeOf<"depth_blur">["focus"])=>typeof focus==="number"?undefined:
-  typeof focus==="string"?focus:"track" in focus?focus.track:focus.object;
+  typeof focus==="string"?focus:"track" in focus?focus.track:"background" in focus?focus.background:focus.object;
 export type Visual = NodeOf<"video"|"compose.video"|"image"|"text"|"shape"|"group">;
 export type Evidence = NodeOf<"track"|"matte"|"reconstruct">;
 export type Channel = NodeOf<"motion">;

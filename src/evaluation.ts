@@ -1,6 +1,6 @@
 import {focus} from "./optical.js";
 import {Relationships,overlaps,splitComponent} from "./relationships.js";
-import {add,rat,ZERO,cmp,contains,decimal,intersect,literal,mul,sub,tick,value,type Range,type Rat} from "./clock.js";
+import {add,rat,ZERO,cmp,contains,decimal,frame,intersect,literal,max,min,mul,sub,tick,value,type Range,type Rat} from "./clock.js";
 import {getNode,layout,address,type Address} from "./direct.js";
 import {resolve,audioArtifact,pending} from "./anchors.js";
 import {linear,mediaNode,visible,optical,type Optic,type Instant,type Channel,type Node,type Visual,type Style} from "./graph.js";
@@ -54,6 +54,10 @@ export function easeOf(input:Channel["ease"]):Ease{
 }
 function checkKey(n:Node,key:string,x:Channel["keys"][number]["value"],delta=false) {
   const bad=()=>fail("key_invalid","The key does not match the target property's shape or range.",{node:n.id,address:key,observed:x});
+  if(typeof x==="object"&&!Array.isArray(x)){
+    if(n.type!=="depth_blur"||key!=="focus"||!n.scene||delta)bad();
+    return;
+  }
   if(paint(key)){if(typeof x!=="string")bad();return}
   const dim=key==="position"&&n.type==="camera"||key==="pos"||key==="direction"?3:["position","follow.offset","lock.anchor","shadow.offset","trim"].includes(key)?2:1;
   if(key==="follow.offset"&&Array.isArray(x)&&x.length===3&&x.every(Number.isFinite))return;
@@ -241,7 +245,17 @@ export class Session {
           if(!event)fail("event_required","Set the channel event to use a linked phase.",{node:n.id,observed:at});
           time=add(phase[1]==="peak"?event.peak:event.release,literal(phase[2]??ZERO,fps));
         }else time=origin?add(origin,literal(at,fps)):this.time(at);
-        return {at:add(time,delay),value:typeof x==="string"?linear(x):x};
+        const instant=add(time,delay);
+        if(typeof x==="object"&&!Array.isArray(x)){
+          const lens=getNode(this.p,target.owner);
+          if(lens.type!=="depth_blur"||!lens.scene)fail("depth_required","Focus keys need a scene.",{node:n.id});
+          const scene=getNode(this.p,lens.scene);
+          if(scene.type!=="reconstruct")fail("depth_required","Focus keys need a reconstruction.",{node:n.id});
+          const [start,end]=intersect(this.window(scene.clip),this.p.format.range)??this.p.format.range;
+          const t=max(start,min(instant,frame(tick(end,fps)-1,fps)));
+          return {at:instant,value:focus(this.at(t),{...lens,focus:x},lens.scene)};
+        }
+        return {at:instant,value:typeof x==="string"?linear(x):x};
       });
       for(let i=1;i<keys.length;i++)if(cmp(keys[i-1].at,keys[i].at)>=0)
         fail("key_order","Key times must increase after resolving anchors.",{node:n.id,observed:keys.slice(i-1,i+1).map((key,j)=>({...key,id:n.keys[i+j-1].id??i+j-1}))});

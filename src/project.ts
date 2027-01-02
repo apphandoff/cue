@@ -31,6 +31,7 @@ export interface Project {
   assets:Record<string,MediaAsset>;fonts:Record<string,FontRef>;
   nodes:Record<string,Node>;order:string[];parts:Record<string,Part>;nextPart:number;
   bindings:Record<string,string[]>;artifacts:Record<string,Artifact>;
+  localEvidence?:string[];
   aliases?:Record<string,string>;
   tools?:Record<string,Tool>;origins?:Record<string,Origin>;overrides?:Record<string,unknown>;
 }

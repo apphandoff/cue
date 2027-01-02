@@ -48,7 +48,8 @@ test("inter-predicted H.264 pictures retain exact half-frame duration and AAC ed
   const chunks = await part(dir);
   const samples = 8809;
   const spec: MovieSpec = { size, fps, frames: 6, duration: [11011, 60000], samples, audio: sound(dir, samples) };
-  const result = await mux({ ...spec, chunks: [...chunks, ...chunks], out: join(dir, "fractional.mp4") });
+  const result = await mux({lossless:true,verify:true, ...spec, chunks: [...chunks, ...chunks], out: join(dir, "fractional.mp4") });
+  assert(result.audit);
   const { video, audio, edits } = result.audit;
   assert.equal(video.decoded, spec.frames);
   assert.deepEqual(video.timeBase, [1, 60000]);
@@ -73,11 +74,13 @@ test("inter-predicted H.264 pictures retain exact half-frame duration and AAC ed
 test("silent streams are explicit, absent streams stay absent", () => temporary(async dir => {
   const chunks = await part(dir);
   const spec: MovieSpec = { size, fps, frames: 3, duration: [3003, 30000], samples: 4805 };
-  const silent = await mux({ ...spec, audio: sound(dir, spec.samples, true), chunks, out: join(dir, "muted.mp4") });
+  const silent = await mux({lossless:true,verify:true, ...spec, audio: sound(dir, spec.samples, true), chunks, out: join(dir, "muted.mp4") });
+  assert(silent.audit);
   assert.equal(silent.audit.audio?.silent, true);
   assert.equal(silent.audit.audio?.decoded, spec.samples);
   assert.equal(silent.audit.audio?.peakDbfs, null);
-  const absent = await mux({ ...spec, chunks, out: join(dir, "no-stream.mp4") });
+  const absent = await mux({lossless:true,verify:true, ...spec, chunks, out: join(dir, "no-stream.mp4") });
+  assert(absent.audit);
   assert.equal(absent.samples, 0);
   assert.equal(absent.audit.audio, undefined);
   assert.equal(absent.audit.edits.length, 1);
@@ -86,8 +89,9 @@ test("silent streams are explicit, absent streams stay absent", () => temporary(
 test("aligned NTSC subranges may have floor or ceiling PCM counts", () => temporary(async dir => {
   const chunks = await part(dir, { frames: 1, pictures: pictures(1) });
   for (const samples of [1601, 1602]) {
-    const result = await mux({ size, fps, frames: 1, duration: [1001, 30000], samples,
+    const result = await mux({lossless:true,verify:true, size, fps, frames: 1, duration: [1001, 30000], samples,
       audio: sound(dir, samples), chunks, out: join(dir, "one.mp4") });
+    assert(result.audit);
     assert.equal(result.audit.video.decoded, 1);
     assert.equal(result.audit.audio?.decoded, samples);
   }
@@ -107,17 +111,17 @@ test("an aborted producer, truncated input and incompatible soundtrack preserve 
   }
   await assert.rejects(part(dir, { pictures: interrupted(), signal: cancel.signal }), { code: "cancelled" });
   const chunks = await part(dir);
-  await assert.rejects(mux({
+  await assert.rejects(mux({lossless:true,verify:true,
     size, fps, frames: 3, duration: [3003, 30000], samples: 4805,
     audio: sound(dir, 4700), chunks, out,
   }), { code: "soundtrack_mismatch" });
   const doubled=join(dir,"doubled.yuv");
   const accessUnit=await readFile(chunks[0].path);
   await writeFile(doubled,Buffer.concat([accessUnit,accessUnit]));
-  await assert.rejects(mux({
+  await assert.rejects(mux({lossless:true,verify:true,
     size, fps, frames: 4, duration: [4004, 30000], samples: 0, chunks:[...chunks,{path:doubled}], out,
   }), { code: "delivery_invalid" });
-  await assert.rejects(mux({size, fps, frames:3, duration:[1001,10000], samples:0, out,
+  await assert.rejects(mux({lossless:true,verify:true,size, fps, frames:3, duration:[1001,10000], samples:0, out,
     chunks:chunks.map(c=>({...c,digest:"0".repeat(64)}))}), {code:"cache_changed"});
   assert.equal(await readFile(out, "utf8"), "original");
   assert.equal((await readdir(dir)).some(f => f.startsWith(".cue-export-")), false);
@@ -129,9 +133,10 @@ test("individual display packets decode identically across revision boundaries a
   const run=async(name:string,n:number,raw:AsyncIterable<Buffer>,span:[number,number],audio?:string)=>{
     await stagePictures({size,fps,frames:n,out:dir,pictures:raw});
     const chunks=Array.from({length:n},(_,i)=>({path:join(dir,String(i).padStart(8,"0")+".yuv")}));
-    return mux({size,fps,frames:n,chunks,samples:audio?samples:0,audio,duration:span,out:join(dir,name+".mp4")});
+    return mux({lossless:true,verify:true,size,fps,frames:n,chunks,samples:audio?samples:0,audio,duration:span,out:join(dir,name+".mp4")});
   };
   const original=await run("full",frames,pictures(),duration,sound(dir,samples));
+  assert(original.audit);
   assert.equal(original.audit.video.keyframes,1);
   assert.equal(original.audit.video.maxDriftTicks,0);
   assert.equal(original.audit.audio?.decoded,4004);

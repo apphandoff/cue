@@ -14,10 +14,10 @@ import {mixAudio} from "./sound/index.js";
 import {Gpu} from "./renderer/browser.js";
 import type {DeviceInfo,OutputFormat} from "./renderer/plan.js";
 import {verifyWav} from "./delivery/wav.js";
-import {mux,checkPicture} from "./delivery/index.js";
+import {exportMovie,checkPicture} from "./delivery/index.js";
 import {Picture,type FrameBundle} from "./picture.js";
 import {Session} from "./evaluation.js";
-import {checkBinaries} from "./media/ffprobe.js";
+import {encoderVersion} from "./media/ffprobe.js";
 import {packedPlane,readVisionArtifact} from "./vision/index.js";
 import {dataFor} from "./observations.js";
 import {validateFilterWork} from "./validate.js";
@@ -25,6 +25,7 @@ import type {Instant} from "./graph.js";
 
 export interface RenderRequest {
   kind:"mp4"|"png"|"wav";out:string;at?:Instant;range?:[string|Rat,string|Rat];size?:Pair;
+  verify?:boolean;lossless?:boolean;
   cache?:"off"|"use"|"refresh";transfer?:"bt709"|"srgb";
 }
 export interface RenderOptions {signal?:AbortSignal;progress?:Progress;profile?:Record<string,number>}
@@ -44,8 +45,7 @@ function version(){
       }
     };
     visit(here);
-    const bins=await checkBinaries();
-    return {engine:digest.digest("hex"),encoder:bins.ffmpeg};
+    return {engine:digest.digest("hex"),encoder:await encoderVersion()};
   })();
 }
 export function destination(dir:string,p:Project,out:string){
@@ -106,8 +106,18 @@ class Executor {
   private meshes=new Set<string>();
   private sources=new Set<string>();
   info?:DeviceInfo;
+  warm?:boolean;
   constructor(private env:Session,private opt:RenderOptions){
     this.decoder=new Decoder(env.dir,env.p.assets,opt.signal);
+  }
+  schedule(batch:FrameBundle[],lossless=false){
+    const plans=batch.map(b=>b.plan);
+    this.decoder.schedule(plans);
+    for(const refs of Object.values(this.env.p.bindings))for(const ref of refs){
+      const a=this.env.p.artifacts[ref];
+      if(a.kind==="track_surface")this.decoder.reuse(a.source,path.join(this.env.dir,"vision",dataFor(this.env,a).key));
+    }
+    return lossless?undefined:this.decoder.underlay(plans);
   }
   // Overlap process startup with planning once a cache miss is certain.
   start(){
@@ -175,7 +185,7 @@ class Executor {
         (await opening).source(source);this.sources.add(ref.key);
       }
       const g=await opening;
-      this.info=g.info;
+      this.info=g.info;this.warm=g.reused;
       for(const {s,plane,packed} of await evidence){
         g.source({plane:{key:s.key,size:[plane.width,plane.height],rotation:0,
           depth:"z" in s?32:8,format:"z" in s?"depth":"alpha",compression:"zlib"},data:packed});
@@ -239,8 +249,10 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
   const checked=new Set<string>();
   const checkSubjects=async({plan}:FrameBundle)=>{
     for(const subject of plan.subjects)if(!checked.has(subject.artifact)){
-      const observation=dataFor(env,p.artifacts[subject.artifact]);
-      await readVisionArtifact(path.join(dir,"vision"),observation.key,observation.digest);
+      if(req.verify){
+        const observation=dataFor(env,p.artifacts[subject.artifact]);
+        await readVisionArtifact(path.join(dir,"vision"),observation.key,observation.digest);
+      }
       checked.add(subject.artifact);
     }
   };
@@ -264,45 +276,45 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
         checkAbort(signal);fs.renameSync(tmp,out);
         success=true;
         return {result:{path:out,digest,at,transfer,size,samples:plan.samples,sources:provenance(p,plan.samples),frame:plan.index,
-          shutter:plan.exposures.map(({time,weight})=>({time,weight})),plan:hash(plan),subjectArtifacts:[...checked],device:executor.info,versions:v},diagnostics};
+          shutter:plan.exposures.map(({time,weight})=>({time,weight})),plan:hash(plan),subjectArtifacts:[...checked],device:executor.info,rendererWarm:executor.warm,versions:v},diagnostics};
       }finally{fs.rmSync(tmp,{force:true})}
     }
     const [start,end]=range.map(x=>tick(x,fps)),frames=end-start;
-    const directory=path.join(dir,"cache","picture");
-    type ChunkEntry={key:string;digest:string;start:number;end:number;cached:boolean;path:string};
-    const chunks:ChunkEntry[]=[];
-    // Keep the evaluated bundle that established each cache miss. Rebuilding
-    // the same Picture in the encoder phase duplicated graph evaluation and
-    // source scheduling for every non-initial batch.
-    const misses:{entry:ChunkEntry;bundle:FrameBundle}[]=[];
+    const directory=path.join(dir,"cache","encoded");
+    const useCache=!req.cache||req.cache==="use";
+    function entry(key:string,ext:string){
+      const file=path.join(directory,key+ext);
+      const meta=useCache&&validCache(file,key);
+      const cached=!!meta&&meta.stamp===fileStamp(file);
+      return {key,cached,digest:cached?meta.digest:"",path:file};
+    }
+    // Normal edits replace up to half a second per dirty GOP. Exact mode
+    // keeps every frame independent for pixel-identical revision boundaries.
+    const gop=req.lossless?1:Math.max(1,Math.round(fps[0]/fps[1]/2));
+    const chunks:(ReturnType<typeof entry>&{start:number;end:number})[]=[];
+    const misses:FrameBundle[]=[];
     const through=new Map<string,number>();
-    const batchSize=24;
     const refs=new Map<string,SampleRef>(),counts=new Set<number>();
     if(req.kind==="mp4"){
-      for(let i=start;i<end;i++){
+      for(let i=start;i<end;i+=gop){
         checkAbort(signal);
-        const bundle=picture.frame(frame(i,fps),size);
-        for(const sample of bundle.plan.samples)refs.set(sample.key,sample);
-        counts.add(bundle.plan.exposures.length);
-        const key=hash([v,fps,bundle.plan]);
-        const file=path.join(directory,key+".yuv");
-        const existing=(!req.cache||req.cache==="use")?validCache(file,key):undefined;
-        // Mux hashes the exact packet it sends. A matching file identity
-        // avoids a second read of the entire cached movie during planning.
-        const hit=existing&&
-          (existing.stamp===fileStamp(file)||existing.digest===await fileDigest(file,signal));
-        const entry={key,digest:hit?existing.digest:"",start:i,end:i+1,cached:!!hit,path:file};
-        chunks.push(entry);
-        if(!hit){
+        const batch:FrameBundle[]=[];
+        for(let k=i;k<Math.min(i+gop,end);k++){
+          const bundle=picture.frame(frame(k,fps),size);
+          batch.push(bundle);
+          for(const sample of bundle.plan.samples)refs.set(sample.key,sample);
+          counts.add(bundle.plan.exposures.length);
+          await checkSubjects(bundle);
+        }
+        const key=hash([v,fps,gop,!!req.lossless,batch.map(b=>b.plan)]);
+        const chunk=entry(key,".h264");
+        chunks.push({...chunk,start:i,end:i+batch.length});
+        if(!chunk.cached){
           executor.start();
-          // Keep the same entry object in `chunks`. Mux must see the staging
-          // path published below, while the bundle is retained separately so
-          // the evaluated frame is not rebuilt during encoding.
-          misses.push({entry,bundle});
-          for(const ref of bundle.plan.samples)
+          misses.push(...batch);
+          for(const b of batch)for(const ref of b.plan.samples)
             through.set(ref.asset,Math.max(ref.displayID,through.get(ref.asset)??0));
         }
-        await checkSubjects(bundle);
       }
     }
     const audio=await pcm(env,range,req,opt,v,temporaryMix);
@@ -316,58 +328,47 @@ export async function render(dir:string,p:Project,req:RenderRequest,opt:RenderOp
         return {result:{...audio,path:out,range,grid:range.map(t=>tick(t)),sampleRate:48000,channels:2,verification},diagnostics};
       }finally{fs.rmSync(tmp,{force:true})}
     }
+    const underlay=executor.schedule(misses,req.lossless);
     const reused=frames-misses.length;
     if(reused)progress?.("video_cached",reused,frames,"frames");
     const scratch=req.cache==="off"?path.dirname(out):directory;
     fs.mkdirSync(scratch,{recursive:true});
     const staging=fs.mkdtempSync(path.join(scratch,".encoding-"));
+    const soundtrack=audio?entry(hash([v.encoder,audio.digest,"aac320"] ),".m4a"):undefined;
+    const dirty=chunks.filter(c=>!c.cached);
+    for(const [i,c] of dirty.entries())c.path=path.join(staging,i+".h264");
+    if(soundtrack&&!soundtrack.cached)soundtrack.path=path.join(staging,"audio.m4a");
     async function* pictures(){
-      for(let i=0;i<misses.length;i+=batchSize){
-        const batch=misses.slice(i,i+batchSize).map(x=>x.bundle);
-        yield* executor.frames(batch,"yuv420p",through,j=>progress?.("video",reused+i+j+1,frames,"frames"));
+      for(let i=0;i<misses.length;i+=24){
+        const batch=misses.slice(i,i+24);
+        yield* executor.frames(batch,underlay?"bt709":"yuv420p",through,j=>progress?.("video",reused+i+j+1,frames,"frames"));
       }
     }
-    const stream=pictures();
     try{
-      for(const [i,{entry}] of misses.entries()){
-        entry.path=path.join(staging,String(i).padStart(8,"0")+".yuv");
-      }
-      // Stream new planar frames straight into the same encoder as cache
-      // hits. A single ordered consumer provides backpressure on GPU reads.
-      const packets=chunks.map(entry=>entry.cached?entry:{...entry,produce:async()=>{
-        const start=performance.now(),packet=await stream.next();
-        if(packet.done)fail("frame_underrun","Incomplete picture sequence.",{},4);
-        if(req.cache!=="off")await fs.promises.writeFile(entry.path,packet.value);
-        elapsed(opt.profile,"stage",start);
-        return packet.value;
-      }});
       checkAbort(signal);
       progress?.("mux",0,1,"movie");
-      const {digests,...result}=await mux({chunks:packets,audio:audio?.path,frames,size,fps,duration:sub(range[1],range[0]),
-        samples:audio?.samples??0,out,signal},opt.profile);
-      chunks.forEach((entry,i)=>entry.digest=digests[i]);
-      // A cache entry is reusable only after the packets pass the actual
-      // mux and decode. Publishing a verified export has already succeeded.
+      const result=await exportMovie({segments:chunks,soundtrack,gop,underlay,pictures:pictures(),
+        verify:req.verify,lossless:req.lossless,audio:audio?.path,frames,size,fps,duration:sub(range[1],range[0]),
+        samples:audio?.samples??0,out,signal},staging,opt.profile);
       if(req.cache!=="off")try{
-        for(const {entry} of misses){
-          const file=path.join(directory,entry.key+".yuv");
-          fs.renameSync(entry.path,file);
-          // Derived sidecars are atomic but expendable. A missing or torn
-          // file is a cache miss. Never force one disk flush per frame.
-          atomic(file+".json",JSON.stringify({key:entry.key,digest:entry.digest,stamp:fileStamp(file)}),false);
+        for(const c of [...dirty,...soundtrack&&!soundtrack.cached?[soundtrack]:[]]){
+          const file=path.join(directory,c.key+path.extname(c.path));
+          c.digest=await fileDigest(c.path);
+          fs.renameSync(c.path,file);
+          atomic(file+".json",JSON.stringify({key:c.key,digest:c.digest,stamp:fileStamp(file)}),false);
         }
       }catch(err){
         diagnostics.push({severity:"warning",code:"cache_write_failed",
-          message:"The movie passed verification but some pictures could not be cached.",observed:(err as Error).message});
+          message:"The movie was published but some segments could not be cached.",observed:(err as Error).message});
       }
       progress?.("published",1,1,"movie");
       success=true;
-      return {result:{...result,fps,size,range,frames,indices:[start,end],audio:temporaryMix&&audio?{...audio,path:undefined}:audio,
+      return {result:{...result,fps,size,range,frames,indices:[start,end],audio:audio?{...audio,
+          path:temporaryMix?undefined:audio.path,encodedCached:soundtrack!.cached}:undefined,
         sources:provenance(p,[...refs.values()]),
-        subjectArtifacts:[...checked],device:executor.info,shutter:[...counts],versions:v,encoder:result.command,
+        subjectArtifacts:[...checked],device:executor.info,rendererWarm:executor.warm,shutter:[...counts],versions:v,
         chunks:chunks.map(({path,...entry})=>entry),reused},diagnostics};
     }finally{
-      await stream.return(undefined);
       fs.rmSync(staging,{recursive:true,force:true,maxRetries:5});
     }
   }finally{

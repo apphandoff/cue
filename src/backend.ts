@@ -15,7 +15,7 @@ import {Compiler} from "./cue/compiler.js";
 import {cuePath} from "./cue/values.js";
 import {inspect,measure,explain,type Query} from "./queries.js";
 import {render,type RenderRequest} from "./render.js";
-import {prepare,invalidate,type PrepareRequest} from "./prepare.js";
+import {prepare,prepareLocal,invalidate,type PrepareRequest} from "./prepare.js";
 
 export type {Project,Descriptor,FormatInput,GraphMutation,Diagnostic,Range,Rat};
 export type Operation="create"|"apply"|"prepare"|"inspect"|"explain"|"measure"|"render";
@@ -76,7 +76,8 @@ const requests=z.discriminatedUnion("op",[
   z.strictObject({...query,op:z.literal("measure"),expression:str.optional(),range:interval.optional(),scene:id.optional(),what:z.enum(["at_depth","context","legibility","box","words","pauses","transients","track","projection",
     "plan","time","outline","coverage","source","value"]).optional(),point:z.tuple([scalar,scalar,scalar]).optional()}),
   z.discriminatedUnion("kind",[
-    z.strictObject({...delivery,cache,kind:z.literal("mp4"),size:size.optional(),range:interval.optional(),transfer:z.literal("bt709").optional()}),
+    z.strictObject({...delivery,cache,kind:z.literal("mp4"),size:size.optional(),range:interval.optional(),transfer:z.literal("bt709").optional(),
+      lossless:z.boolean().optional(),verify:z.boolean().optional()}),
     z.strictObject({...delivery,cache,kind:z.literal("wav"),range:interval.optional()}),
     z.strictObject({...delivery,kind:z.literal("png"),size:size.optional(),at:instant,transfer:z.enum(["srgb","bt709"]).optional()})
   ])
@@ -162,8 +163,10 @@ export async function execute(directory:string,input:Request,opt:ExecuteOptions=
       const mutation=compiler?compiler.compile(r.source!):{add:r.add as GraphMutation["add"],set:r.set,remove:r.remove,unset:r.unset,aliases:r.aliases,maskedBase:r.maskedBase};
       try{
         const {project:p,patch,changed,masked}=applyDirect(old,mutation);
-        const s=new Session(dir,p);
+        let s=new Session(dir,p);
         invalidate(s);
+        const prepared=await prepareLocal(s,compiler?.local,{signal,progress});
+        if(prepared.length)s=new Session(dir,p);
         let diagnostics:Diagnostic[];
         try{diagnostics=validate(s)}
         catch(err){
@@ -175,7 +178,8 @@ export async function execute(directory:string,input:Request,opt:ExecuteOptions=
         const impact=affected(s,old,changed);
         const dependencies=Object.fromEntries(inputsFor(s,impact.nodes.filter(id=>p.nodes[id])).map(({key})=>[key,p.bindings[key]??[]]));
         rev=await publish(dir,p,{op,base:r.base,changed,patch:{...patch,dependencies},affected:impact},signal);
-        return ready(op,rev,{changed,affected:impact,patch:{op,base:r.base,...patch},dependencies,...masked.length?{masked}:{}},diagnostics,diagnostics.length?"pending":"ready");
+        return ready(op,rev,{changed,affected:impact,patch:{op,base:r.base,...patch},dependencies,
+          ...prepared.length?{prepared}:{},...masked.length?{masked}:{}},diagnostics,diagnostics.length?"pending":"ready");
       }catch(error){compiler?.annotate(error);throw error}
     }
     const s=new Session(dir,old);

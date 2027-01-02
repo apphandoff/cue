@@ -24,7 +24,7 @@ const edit=await send("apply",{op:"apply",base:create.rev!,add:[
 ]});
 assert.equal(edit.state,"ready");
 const rev=edit.rev!;
-const movie=(out:string,cache?:"off"|"refresh")=>send(out,{op:"render",rev,range,kind:"mp4",out:file(out+".mp4"),cache});
+const movie=(out:string,cache?:"off"|"refresh")=>send(out,{op:"render",rev,range,kind:"mp4",lossless:true,verify:true,out:file(out+".mp4"),cache});
 const wav=(out:string,cache?:"off"|"refresh")=>send(out,{op:"render",rev,range,kind:"wav",out:file(out+".wav"),cache});
 const cold=await movie("without-cache","off");
 const direct=await wav("direct","off");
@@ -50,7 +50,7 @@ const png=async (rev:number,out:string)=>{
 const before=await png(rev,"before");
 const change=await send("change",{op:"apply",base:rev,set:[{path:"band.mask.source",value:"number.glyph[1].coverage"}]},0,true);
 const after=await png(change.rev!,"after");
-const next=await send("after-film",{op:"render",kind:"mp4",rev:change.rev!,range,out:file("shift.mp4")});
+const next=await send("after-film",{op:"render",kind:"mp4",lossless:true,verify:true,rev:change.rev!,range,out:file("shift.mp4")});
 assert.notEqual(next.result.digest,fresh.result.digest);
 assert.equal(next.result.audio.digest,fresh.result.audio.digest);
 let left=0,right=0,other=0;
@@ -63,7 +63,7 @@ for(let k=0;k<before.length;k+=3){
   else if(delta>40)right++;
 }
 assert.ok(left>1200&&right>1200&&other===0);
-const pin=await send("pinned",{op:"render",rev,range,kind:"mp4",out:file("reopen.mp4")},0,true);
+const pin=await send("pinned",{op:"render",rev,range,kind:"mp4",lossless:true,verify:true,out:file("reopen.mp4")},0,true);
 assert.equal(pin.result.digest,cold.result.digest);
 assert.equal(pin.result.reused,10);
 const wrong=await send("unknown",{op:"apply",base:change.rev!,set:[{path:"number.depthBlur",value:10}]},2);

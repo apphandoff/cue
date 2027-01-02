@@ -34,7 +34,7 @@ def orientation(v):
     return np.array([x,-y,y,x])
 
 
-def flow(first, second, points, initial=None, fb=1., error=24., crop=False):
+def flow(first, second, points, initial=None, fb=1., error=24., crop=False, levels=4):
     """Round-trip checked pyramidal LK. Returns accepted points, support and
     residual separately, so rejected correspondences can never enter RANSAC."""
     if not len(points):
@@ -50,7 +50,7 @@ def flow(first, second, points, initial=None, fb=1., error=24., crop=False):
             first, second = first[y:b,x:r], second[y:b,x:r]
     p = np.ascontiguousarray(points-offset-.5, np.float32)
     q = np.ascontiguousarray(initial-offset-.5, np.float32) if initial is not None else None
-    options = dict(winSize=(21,21), maxLevel=4,
+    options = dict(winSize=(21,21), maxLevel=levels,
                    criteria=(cv.TERM_CRITERIA_EPS | cv.TERM_CRITERIA_COUNT, 30, .01))
     q, status, err = cv.calcOpticalFlowPyrLK(first, second, p, q,
         flags=cv.OPTFLOW_USE_INITIAL_FLOW if initial is not None else 0, **options)

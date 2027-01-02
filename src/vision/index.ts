@@ -1,7 +1,10 @@
 import { landmark, partHint } from './parts.js'
 import { spawn, execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream, readFileSync } from 'node:fs'
+import { fileDigest as shaFile } from "../io.js"
+import { fileStamp } from "../file-identity.js"
+import { readFileSync, readdirSync } from 'node:fs'
+import type { Socket } from 'node:net'
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
@@ -34,11 +37,6 @@ export class VisionError extends Error {
   }
 }
 
-async function shaFile(filename: string, signal?: AbortSignal) {
-  const digest = createHash('sha256')
-  for await (const chunk of createReadStream(filename,{signal,highWaterMark:1024*1024})) digest.update(chunk as Buffer)
-  return digest.digest('hex')
-}
 
 function profile(req: VisionRequest): {provider: string, models: string[], modules: string[]} {
   switch (req.kind) {
@@ -144,25 +142,30 @@ function extent(plane:VisionPlane) {
   return bytes
 }
 
-function verified(plane:VisionPlane, packed?:Buffer) {
-  if (!packed || hash(packed) !== plane.digest) throw new VisionError('evidence_stale','Missing or changed vision plane',plane.path)
+const verifiedFiles=new Map<string,string>()
+function verified(source:string,plane:VisionPlane,stamp:string,packed?:Buffer) {
+  const key=stamp+"/"+plane.digest
+  if (!packed || !stamp || (verifiedFiles.get(source)!==key && hash(packed) !== plane.digest)) throw new VisionError('evidence_stale','Missing or changed vision plane',plane.path)
+  if(verifiedFiles.size>4096)verifiedFiles.clear()
+  verifiedFiles.set(source,key)
   return packed
 }
 
 /** A verified compressed packet can be transported directly to the rendering context. */
 export async function packedPlane(dir: string, plane: VisionPlane) {
   const source=planePath(dir,plane), bytes=extent(plane)
-  return {packed:verified(plane,await readFile(source).catch(()=>undefined)),bytes}
+  return {packed:verified(source,plane,fileStamp(source),await readFile(source).catch(()=>undefined)),bytes}
 }
 
 /** Synchronous source samples for the evaluation cache, never a new inference. */
 export function readVisionPlaneSync(dir:string, plane:VisionPlane):Uint8Array|Float32Array {
   const source=planePath(dir,plane), bytes=extent(plane)
   if (plane.dtype==='f16') throw new VisionError('evidence_invalid','Expected FP32 depth or 8-bit alpha')
+  const stamp=fileStamp(source)
   let packed:Buffer
   try {packed=readFileSync(source)}
   catch {throw new VisionError('evidence_stale','Missing vision plane',plane.path)}
-  verified(plane,packed)
+  verified(source,plane,stamp,packed)
   let raw:Buffer
   try {raw=inflateSync(packed,{maxOutputLength:bytes})}
   catch {throw new VisionError('evidence_invalid','Corrupt compressed vision plane',plane.path)}
@@ -184,40 +187,67 @@ export async function readVisionPlane(dir: string, plane: VisionPlane): Promise<
 interface WorkerJob {
   request:VisionRequest;temp:string;key:string;models:Record<string,Model>;subjects:string[]
 }
-async function executeWorker(executable:string, jobs:WorkerJob[], opt:VisionOptions) {
-  const child = spawn(executable,['-B',path.join(home,'worker.py')],{
-    stdio:['pipe','pipe','pipe'], windowsHide:true,
-    env:workerEnvironment(),
+type ClockIndex=Record<string,{pts:number[],end:number}>
+// Keep a single idle interpreter for the next edit. The worker owns no
+// project state between batches. Closing the parent closes stdin as well.
+function launch(executable:string,version:string){
+  const child=spawn(executable,['-B',path.join(home,'worker.py')],{
+    stdio:['pipe','pipe','pipe'],windowsHide:true,env:workerEnvironment(),
   })
-  let failure: VisionError | undefined
-  let stderr = ''
-  child.stderr.setEncoding('utf8').on('data',s=>{stderr=(stderr+s).slice(-1200)})
-  child.stdin.on('error',()=>{}) // The worker exit supplies the structured error.
-  const lines = createInterface({input:child.stdout})
-  lines.on('line',line=>{
-    try {
-      const event = JSON.parse(line)
-      if (event.error) failure = new VisionError(event.error,event.message,event.observed,event.repair)
-      if (event.stage) opt.onProgress?.({...event,unit:'samples'})
-    } catch (e) {
-      failure = new VisionError('vision_protocol','Invalid worker progress message',String(e))
-      child.kill()
+  const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]()
+  const closed=new Promise<void>(resolve=>child.once("close",()=>resolve()))
+  const worker={child,version,lines,closed,stderr:""}
+  child.stderr.setEncoding("utf8").on("data",s=>{worker.stderr=(worker.stderr+s).slice(-1200)})
+  child.on("error",e=>{worker.stderr=e.message})
+  child.stdin.on("error",()=>{}) // Read the diagnostic on stdout before rejecting.
+  return worker
+}
+type Worker=ReturnType<typeof launch>
+let idle:{worker:Worker,timer:NodeJS.Timeout}|undefined
+function takeWorker(executable:string){
+  const version=executable+readdirSync(home).filter(n=>n.endsWith(".py")).map(n=>fileStamp(path.join(home,n))).join()
+  if(idle){
+    const {worker,timer}=idle
+    idle=undefined
+    clearTimeout(timer)
+    const {child}=worker
+    if(worker.version===version&&child.exitCode===null&&!child.killed&&child.stdin.writable){
+      child.ref()
+      for(const pipe of child.stdio)(pipe as Socket).ref()
+      worker.stderr=""
+      return worker
     }
-  })
-  const stop = () => {child.kill()}
+    child.stdin.end()
+  }
+  return launch(executable,version)
+}
+async function executeWorker(executable:string, jobs:WorkerJob[], clocks:ClockIndex, opt:VisionOptions) {
+  opt.signal?.throwIfAborted()
+  const worker=takeWorker(executable),{child,lines}=worker
+  const stop=()=>{child.kill()}
   opt.signal?.addEventListener('abort',stop,{once:true})
-  try {
-    const exited = new Promise<number|null>((resolve,reject)=>{
-      child.once('close',resolve)
-      child.once('error',reject)
-    })
-    if(opt.signal?.aborted) stop()
-    child.stdin.end(JSON.stringify({jobs,modelDir:modelRoot(opt.modelDir),dir:path.resolve(opt.dir)}))
-    const code = await exited
-    opt.signal?.throwIfAborted()
-    if (failure) throw failure
-    if (code !== 0) throw new VisionError('vision_failed','Local vision worker failed',{code,stderr})
-  } finally {
+  try{
+    child.stdin.write(JSON.stringify({jobs,clocks,modelDir:modelRoot(opt.modelDir),dir:path.resolve(opt.dir)})+"\n")
+    for(;;){
+      const {value,done}=await lines.next()
+      opt.signal?.throwIfAborted()
+      if(done)throw new VisionError('vision_failed','Local vision worker failed',{code:child.exitCode,stderr:worker.stderr})
+      let event
+      try{event=JSON.parse(value)}
+      catch{throw new VisionError('vision_protocol','Invalid worker progress message',value)}
+      if(event.error)throw new VisionError(event.error,event.message,event.observed,event.repair)
+      if(event.stage)opt.onProgress?.({...event,unit:'samples'})
+      if(event.done)break
+    }
+    if(idle){child.stdin.end();return}
+    child.unref()
+    for(const pipe of child.stdio)(pipe as Socket).unref()
+    idle={worker,timer:setTimeout(()=>{idle=undefined;child.stdin.end()},120000).unref()}
+  }catch(e){
+    stop()
+    await worker.closed // release handles before discarding the staging directory
+    throw e
+  }finally{
     opt.signal?.removeEventListener('abort',stop)
   }
 }
@@ -248,7 +278,7 @@ function validateResult(req: VisionRequest, artifact: VisionArtifact) {
 }
 
 /** Read and verify a pinned prepared artifact. Does not invoke Python, access models or mutate the cache. */
-export async function readVisionArtifact(dir: string, key: string, digest?: string): Promise<VisionArtifact> {
+export async function readVisionArtifact(dir: string, key: string, digest?: string, deep=true): Promise<VisionArtifact> {
   if (!/^[a-f0-9]{64}$/.test(key)) throw new VisionError('evidence_invalid','Invalid request fingerprint')
   const file = path.join(dir,key,'manifest.json')
   const text = await readFile(file,'utf8').catch(()=>null)
@@ -260,6 +290,7 @@ export async function readVisionArtifact(dir: string, key: string, digest?: stri
   const {digest:stored,...body} = parsed
   if (body.key !== key || (digest && stored !== digest) || hash(canonical(body)) !== stored)
     throw new VisionError('evidence_stale','Vision evidence digest mismatch',key)
+  if(!deep)return {...body,digest:stored}
   const planes:VisionPlane[]=body.samples.flatMap((s:VisionArtifact['samples'][number])=>Object.values(s.planes??{}))
   for(let i=0;i<planes.length;i+=16)
     await Promise.all(planes.slice(i,i+16).map(plane=>packedPlane(dir,plane)))
@@ -268,6 +299,7 @@ export async function readVisionArtifact(dir: string, key: string, digest?: stri
 
 interface BatchEntry {
   request: VisionRequest
+  frames?: readonly {pts:number,endPTS:number}[]
   /** Earlier matte jobs or verified, pinned intervals in presentation ownership order. */
   subjects?: (number|VisionArtifact)[]
 }
@@ -317,11 +349,13 @@ export async function prepareBatch(entries:BatchEntry[],opt:VisionOptions) {
     return files.get(name)!
   }
   const plans=await Promise.all(entries.map(t=>plan(t.request,opt,digest)))
+  const clocks:ClockIndex={}
   const jobs=new Map<string,WorkerJob>(), keys:string[]=[], ready=new Map<string,VisionArtifact>()
   for(const [i,{request,source,models,provenance}] of plans.entries()){
     const subjects=(entries[i].subjects??[]).map(x=>typeof x==='number'?keys[x]:x.key)
     if(subjects.some(x=>!x||!/^[a-f0-9]{64}$/.test(x)))throw new VisionError('matte_required','Resolve the subject before scene depth')
-    const key=hash(canonical({input:{...request,source},provenance,subjects}))
+    const {transport,...evidence}=request
+    const key=hash(canonical({input:{...evidence,source},provenance,subjects}))
     keys.push(key)
     if(jobs.has(key)||ready.has(key))continue
     if(await stat(path.join(opt.dir,key)).catch(()=>null)){
@@ -331,12 +365,16 @@ export async function prepareBatch(entries:BatchEntry[],opt:VisionOptions) {
       opt.onProgress?.({stage:'cached',completed:request.samples.length,total:request.samples.length,unit:'samples'})
     }else{
       const temp=path.resolve(opt.dir,'.preparing-'+randomUUID())
-      jobs.set(key,{request,temp,key,models,subjects})
+      // Share the registered presentation clock once per stream. The
+      // decoder still checks every requested PTS against the actual frame.
+      const frames=entries[i].frames
+      if(frames?.length)clocks[source.digest+"/"+source.stream]??={pts:frames.map(f=>f.pts),end:frames.at(-1)!.endPTS}
+      jobs.set(key,{request:{...evidence,transport},temp,key,models,subjects})
     }
   }
   try {
     for(const job of jobs.values())await mkdir(job.temp,{recursive:true})
-    if(jobs.size)await executeWorker(plans[0].executable,[...jobs.values()],opt)
+    if(jobs.size)await executeWorker(plans[0].executable,[...jobs.values()],clocks,opt)
     const results=[]
     for(const [i,key] of keys.entries()){
       const cached=ready.has(key)
@@ -351,6 +389,12 @@ export async function prepareBatch(entries:BatchEntry[],opt:VisionOptions) {
         const published=canonical(artifact)
         await writeFile(path.join(temp,'manifest.json'),published)
         opt.signal?.throwIfAborted()
+        // The optional crop is outside the observation identity. Publish
+        // bytes and descriptor together, even if another preparer wins.
+        if(request.transport&&await stat(path.join(temp,"frames.json")).catch(()=>null)){
+          const stamp=fileStamp(path.join(temp,"frames.yuv"))
+          await writeFile(path.join(temp,"frames.json"),JSON.stringify({...request.transport,stamp}))
+        }
         const dest=path.join(opt.dir,key)
         try {await rename(temp,dest)}
         catch(e){

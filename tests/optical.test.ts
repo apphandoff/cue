@@ -91,6 +91,13 @@ test("depth discontinuities block color transport and the light law is scale inv
       if(x<256)assert.equal(near(x),sharp(x));
       else assert(near(x,2)>100&&near(x,2)<255);
     }
+    // With focus on the far plane, the red foreground must cover some
+    // of the sharp blue background. Outside the disk it stays unchanged.
+    const far=await draw({lights:[],capture,lens:{focus:2,gain:32,limit:20}});
+    assert(far(251,2)>0&&far(261)>0);
+    assert(far(261)>far(272));
+    assert.equal(far(280),0);
+    assert.equal(far(280,2),sharp(280,2));
     gpu.release(["rgb","z"],[]);
     depth.fill(1);upload();
     for(let i=0;i<N;i++)rgba.set([100,100,100,255],4*i);

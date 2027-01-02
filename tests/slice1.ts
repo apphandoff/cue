@@ -63,7 +63,7 @@ for(const at of ["0f","15f","29f"]){
   positions.push([Math.floor(x),Math.floor(y)]);
 }
 assert(Math.abs(positions[0][1]-positions[1][1])>100);
-const movie=(id:string)=>call({op:"render",kind:"mp4",out:join(root,id+".mp4"),rev},id);
+const movie=(id:string)=>call({op:"render",kind:"mp4",lossless:true,verify:true,out:join(root,id+".mp4"),rev},id);
 const before=await movie("original");
 assert.equal(before.frames,30);
 assert.equal(before.audio.samples,48000);

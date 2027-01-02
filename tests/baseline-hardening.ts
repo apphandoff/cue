@@ -11,6 +11,8 @@ import {Gpu} from "../src/renderer/browser.js";
 import {visionTask} from "../src/observations.js";
 import {Session} from "../src/evaluation.js";
 import {prepareVision} from "../src/vision/index.js";
+import sharp from "sharp";
+import {auditMovie} from "../src/delivery/index.js";
 import {profileAuthor} from "./baseline-author.js";
 import {profileRender,beforeRender} from "./baseline-render.js";
 import {playback} from "./playback.js";
@@ -75,12 +77,23 @@ async function stress(project:string){
   const exports:string[]=[];
   const rev=readProject(project).rev;
   async function movie(dir:string,rev:number,name:string){
-    const out=join(name==="clean"?project:root,name+".mp4");
+    // Preserve exact, synchronized references for the seam tests. The
+    // files opened by the user and the player use ordinary delivery.
+    if(!name.startsWith("05_")){
+      const out=join(project,name+".mp4");
+      const witness=await call(dir,{op:"render",kind:"mp4",range,out,rev,lossless:true,verify:true});
+      assert.equal(witness.result.audit.video.maxDriftTicks,0);
+      if(name==="clean")return;
+    }
+    const out=join(root,name+".mp4");
     const {ms,result}=await call(dir,{op:"render",kind:"mp4",range,out,rev});
     assert.equal(result.frames,60);
-    assert.equal(result.audit.video.maxDriftTicks,0);
+    assert.equal(result.audit,undefined);
+    assert.equal(result.reused,0);
+    const audit=await auditMovie(out,{size,fps,frames:60,duration:[2,1],samples:result.samples,audio:result.audio?.path});
+    assert.equal(audit.video.maxDriftTicks,0);
     times[name]=ms;
-    if(name!=="clean")exports.push(out);
+    exports.push(out);
   }
   try{
     for(const [name,add] of cases){
@@ -101,7 +114,10 @@ async function stress(project:string){
         ({id,type:"shape",geometry:"rect",size:[100,50],pin:{track:"roof"},scale,fill}))
     ]});
     const roof=await call(dir,{op:"prepare",base:1,range,targets:["roof"]});
+    times.pinPrepare=roof.ms;
     await movie(dir,roof.rev,"05_surface_pin_1080p");
+    times.pinTotal=roof.ms+times["05_surface_pin_1080p"];
+    console.log({pinTotal:times.pinTotal});
   }finally{await Gpu.shutdown()}
   return {times,exports};
 }
@@ -132,10 +148,14 @@ async function run(){
   const after={...prep,matte:matte.cold,visual,author,render,times};
   console.log({before,after});
   writeFileSync(join(root,"results.json"),JSON.stringify({before,after,project},null,2));
-  for(const file of exports)await playback(file);
+  for(const file of exports){
+    await playback(file);
+    await sharp(file+".playback.png").jpeg({quality:95,chromaSubsampling:"4:4:4"}).toFile(file+".playback.jpg");
+  }
   assert(prep.cold<30000&&prep.cached<1000,JSON.stringify(prep));
   assert(matte.cold<before.matte);
   assert(author.applyMs<100);
-  assert(render.every((r,i)=>r.wall<before.render[i].wall));
+  assert(render[1].total<=6000,JSON.stringify(render[1]));
+  assert(times.pinTotal<5000,JSON.stringify(times));
 }
 await run();

@@ -27,6 +27,7 @@ export interface VisionRequest {
   mirrored?: boolean
   corners?: XY[]
   mode?: 'plane'
+  transport?: {ids:number[];crop:[number,number,number,number]}
   provider?: string
 }
 export interface VisionOptions {

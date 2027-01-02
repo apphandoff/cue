@@ -96,6 +96,8 @@ export function links(n:Node) {
     for(const path of parseExpression(n.expression,n.id).reads)out.add(path.split(".")[0]);
   if(n.type==="shape"&&n.geometry.endsWith(".outline"))out.add(n.geometry.split(".")[0]);
   if(n.type==="motion"||n.type==="property_relationship")out.add(n.target.split(".")[0]);
+  if(n.type==="motion")for(const {value} of n.keys)
+    if(typeof value==="object"&&!Array.isArray(value))out.add(focusID(value)!);
   if(n.type==="collection")for(const slot of n.slots)out.add(slot.ref);
   if(n.type==="distribute_collection")out.add(n.items.split(".")[0]);
   if(n.type==="matte"||n.type==="track"||n.type==="reconstruct")out.add(n.clip);

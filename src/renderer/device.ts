@@ -173,6 +173,7 @@ export class Device {
     this.gl.bindVertexArray(null);
     this.gl.drawArrays(this.gl.TRIANGLES,0,3);
   }
+  private readonly inputs:{size:string;tex:WebGLTexture}[]=[];
   private upload(plane:PlaneInfo,raw:ArrayBuffer){
     const g=this.gl,rgba=plane.format==="rgba",high=plane.depth>8;
     const [w,h]=plane.size,[sx,sy]=plane.subsample??[1,1];
@@ -189,16 +190,23 @@ export class Device {
     const out=this.target(size);
     this.begin(out);
     this.use("unpack/"+high+"/"+rgba,full,unpack(high,rgba));
-    const planes:WebGLTexture[]=[];
+
     let offset=0;
     for(const [i,name] of (rgba?["Y"]:["Y","U","V"]).entries()){
       g.activeTexture(g.TEXTURE0+i);
       const x=i?Math.ceil(w/sx):w,y=i?Math.ceil(h/sy):h;
-      const tex=this.texture([x,y],rgba?(high?g.RGBA16UI:g.RGBA8):(high?g.R16UI:g.R8));
+      const format=rgba?(high?g.RGBA16UI:g.RGBA8):(high?g.R16UI:g.R8),size=[x,y,format].join("/");
+      const old=this.inputs[i];
+      if(old?.size!==size){
+        if(old)g.deleteTexture(old.tex);
+        this.inputs[i]={size,tex:this.texture([x,y],format)};
+      }
+      const tex=this.inputs[i].tex;
+      g.bindTexture(g.TEXTURE_2D,tex);
       const n=x*y*(rgba?4:1),data=high?new Uint16Array(raw,offset,n):new Uint8Array(raw,offset,n);
       g.texSubImage2D(g.TEXTURE_2D,0,0,0,x,y,rgba?(high?g.RGBA_INTEGER:g.RGBA):(high?g.RED_INTEGER:g.RED),high?g.UNSIGNED_SHORT:g.UNSIGNED_BYTE,data);
       this.bind(name,i,tex);
-      offset+=data.byteLength;planes.push(tex);
+      offset+=data.byteLength;
     }
     if(offset!==raw.byteLength)throw Error("Plane length mismatch");
     const c=plane.color,d=2**(plane.depth-8);
@@ -216,7 +224,6 @@ export class Device {
       g.uniform2f(this.u("offset"),c.chroma.endsWith("left")?(sx-1)*.5/w:0,c.chroma.startsWith("top")?(sy-1)*.5/h:0);
     }
     this.screen();
-    for(const t of planes)g.deleteTexture(t);
     this.images.set(plane.key,out);
   }
   private uploadMesh(key:string,vertices:number,bytes:ArrayBuffer){

@@ -61,9 +61,10 @@ assert metrics['scaleError']<8
 # Decode all six synchronized 1080p streams at source resolution. The
 # unaltered plate is a reference for the optical and matte comparisons.
 roof=samples(project/'roof')['track_surface']
-files=[project/'clean.mp4']+[next(out.glob('0%d_*.mp4'%i)) for i in range(1,6)]
+files=[project/'clean.mp4']+[next((out if i==5 else project).glob('0%d_*.mp4'%i)) for i in range(1,6)]
 caps=[cv.VideoCapture(str(p),cv.CAP_FFMPEG,[cv.CAP_PROP_N_THREADS,2]) for p in files]
-edge=dark=flat=darkflat=blurwall=smear=miss=near=far=0
+edge=dark=miss=near=far=0
+hair=[];shirt=[];edgeGradient=[]
 light=[];prev=None;pos=[];sharp=[];grid=[]
 for i in range(60):
     base,ink,cards,lit,lens,pin=[v.read()[1] for v in caps]
@@ -78,12 +79,17 @@ for i in range(60):
     mixed=(a[roi]>12)&(a[roi]<243)
     edge+=np.count_nonzero(mixed&(d>10))
     dark+=np.count_nonzero(mixed&(d<-15))
-    wall=(a[roi]==0)&(cv.dilate(a[roi],np.ones((45,45),'u1'))>240)&(base[roi][:,:,1]>183)
-    blurwall+=wall.sum()
-    smear+=np.sum(wall&(lens[roi][:,:,1].astype('i2')<base[roi][:,:,1].astype('i2')-16))
-    flatwall=wall&(cv.morphologyEx(base[roi][:,:,1],cv.MORPH_GRADIENT,np.ones((9,9),'u1'))<15)
-    flat+=flatwall.sum()
-    darkflat+=np.sum(flatwall&(lens[roi][:,:,1].astype('i2')<base[roi][:,:,1].astype('i2')-16))
+    # Follow the top hairline. During a pull away from the speaker it must
+    # soften on *both* sides, with the outer wall clear beyond the aperture.
+    cols=np.arange(480,600)
+    rows=np.argmax(a[:,cols]>127,axis=0)
+    assert np.all((rows>420)&(rows<640))
+    profile=rows+np.arange(-50,40)[:,None]
+    raw=base[profile,cols,1].astype('f')
+    soft=lens[profile,cols,1].astype('f')
+    hair.append([np.abs(raw-soft)[lo:hi].mean() for lo,hi in ((0,10),(32,46),(54,68))])
+    edgeGradient.append([np.max(np.abs(np.diff(v[42:58],axis=0)),axis=0).mean()
+                         for v in (raw,soft)])
     over=under=0
     # Project each orbit center and classify it independently of the delivered RGB.
     for j in range(8):
@@ -96,6 +102,13 @@ for i in range(60):
             if delta<-.08 and cards[y,x,1]>235:over+=1
             if delta>.08 and abs(int(cards[y,x,1])-int(base[y,x,1]))<14:under+=1
     near+=over>0;far+=under>0
+    # Compare the illuminated shot against its own source. Texture is
+    # preserved, yet the moving lamp must not paint mottled islands.
+    cloth=np.s_[1250:1450,280:500,2]
+    sweep=lit[cloth].astype('f')-base[cloth]
+    local=cv.GaussianBlur(sweep,(0,0),6)
+    broad=cv.GaussianBlur(sweep,(0,0),32)
+    shirt.append([sweep.mean(),np.abs(local-broad).mean()])
     skin=np.s_[650:878,448:626,2]
     added=lit[skin].astype('i2')-base[skin]
     if prev is not None:light.append(np.abs(added-prev).mean())
@@ -115,8 +128,11 @@ for i in range(60):
 for v in caps:
     assert not v.read()[0]
     v.release()
-metrics.update(mixed=edge,alphaDark=dark,near=near,far=far,wall=int(blurwall),
-               darkWall=int(smear),flat=int(flat),flatDark=int(darkflat),pinMiss=miss,
+metrics.update(mixed=edge,alphaDark=dark,near=near,far=far,pinMiss=miss,
+               hairNear=np.mean(hair[:3],0).tolist(),hairFar=np.mean(hair[-10:],0).tolist(),
+               hairGradientNear=np.mean(edgeGradient[:3],0).tolist(),
+               hairGradientFar=np.mean(edgeGradient[-10:],0).tolist(),
+               shirtLight=np.mean(shirt,0)[0],shirtMottle95=np.percentile(shirt,95,axis=0)[1],
                lightDelta95=float(np.percentile(light,95)),grid=np.mean(grid,0).tolist(),
                nearDetail=float(np.mean(sharp[:5],0)[1]),farDetail=float(np.mean(sharp[-5:],0)[1]),
                heldOut=max(x['support']['heldOutError'] for x in roof),
@@ -124,7 +140,11 @@ metrics.update(mixed=edge,alphaDark=dark,near=near,far=far,wall=int(blurwall),
 print(json.dumps(metrics,default=lambda x:x.item()))
 assert edge>500000 and dark==0
 assert near==far==60
-assert blurwall>500000 and flat>500000 and darkflat==0 and smear<5517
+assert metrics['hairNear'][1]<4 and metrics['hairFar'][0]<4
+assert min(metrics['hairFar'][1:])>10
+assert metrics['hairGradientFar'][1]<.4*metrics['hairGradientFar'][0]
+assert metrics['hairGradientNear'][1]>.65*metrics['hairGradientNear'][0]
+assert metrics['shirtLight']>4 and metrics['shirtMottle95']<2
 assert metrics['nearDetail']>metrics['farDetail']*1.5
 # Compare like chroma phases to avoid mistaking 4:2:0 for a 4px lighting seam.
 g=metrics['grid']

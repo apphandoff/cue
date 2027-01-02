@@ -129,7 +129,7 @@ class Job:
 class Source:
     """Analysis indexed by nondiscarded PTS. Decode all decoder prerequisites,
     including samples before a window. Never pair by frame number alone."""
-    def __init__(self, req):
+    def __init__(self, req, clock=None):
         source = req["source"]
         self.path = source["path"]
         self.stream = source["stream"]
@@ -138,30 +138,44 @@ class Source:
         self.coded = (source["width"], source["height"])
         self.size = self.coded[::-1] if self.rotation % 2 else self.coded
         self.color = source.get("color", {})
-        with av.open(self.path) as container:
+        container = av.open(self.path)
+        try:
             s = next((v for v in container.streams.video if v.index == self.stream), None)
             if not s or s.time_base != self.tb or (s.width, s.height) != self.coded:
                 raise VisionFailure("source_changed", "Stream geometry or time base changed")
-            durations = {}
-            pts = []
-            for packet in container.demux(s):
-                if packet.pts is not None and not packet.is_discard:
-                    pts.append(packet.pts)
-                    durations[packet.pts] = packet.duration
-            self.pts = sorted(pts)
-            if not self.pts:
-                raise VisionFailure("source_empty", "No displayed source presentations")
-            last = self.pts[-1]
-            duration = durations[last]
-            self.end = last+duration if duration and duration>0 else None
-            if not self.end and s.duration and s.start_time is not None and s.start_time+s.duration>last:
-                self.end = s.start_time+s.duration
+            # Editor requests already have a digest-bound presentation
+            # index. Only standalone vision callers need a demux pass.
+            if clock:
+                self.pts, self.end = clock["pts"], clock["end"]
+            else:
+                durations = {}
+                pts = []
+                for packet in container.demux(s):
+                    if packet.pts is not None and not packet.is_discard:
+                        pts.append(packet.pts)
+                        durations[packet.pts] = packet.duration
+                self.pts = sorted(pts)
+                if not self.pts:
+                    raise VisionFailure("source_empty", "No displayed source presentations")
+                last = self.pts[-1]
+                duration = durations[last]
+                self.end = last+duration if duration and duration>0 else None
+                if not self.end and s.duration and s.start_time is not None and s.start_time+s.duration>last:
+                    self.end = s.start_time+s.duration
             self.index = {t: i for i, t in enumerate(self.pts)}
             if len(self.pts) != len(self.index):
                 raise VisionFailure("timing_ambiguous", "Repeated PTS require explicit decoder presentation order")
             self.metadata = {"codec": s.codec_context.name, "format": s.format.name, "coded": self.coded,
                              "upright": self.size, "rotation": source["rotation"], "color": self.color,
-                             "displayCount": len(pts), "pixelCenters": "half", "lensMap": "as-captured"}
+                             "displayCount": len(self.pts), "pixelCenters": "half", "lensMap": "as-captured"}
+
+            # Shallow source copies for concurrent consumers share one pop.
+            # The first walk can rewind this stream instead of probing again.
+            self._indexed = [container]
+            self.rewind = not clock
+        except Exception:
+            container.close()
+            raise
 
     def validate(self, req):
         self.reformat = av.video.reformatter.VideoReformatter()
@@ -183,10 +197,14 @@ class Source:
         return self.end
 
     def _decode(self, start, end):
-        with av.open(self.path) as container:
+        try:
+            opened = self._indexed.pop()
+        except IndexError:
+            opened = None
+        with opened or av.open(self.path) as container:
             s = next(v for v in container.streams.video if v.index == self.stream)
             s.thread_type = "AUTO"
-            if start:
+            if start or (opened is not None and self.rewind):
                 container.seek(self.pts[start], stream=s, backward=True)
             i = start
             for frame in container.decode(s):

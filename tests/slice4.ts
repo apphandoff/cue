@@ -21,7 +21,7 @@ async function call(req:Request,label?:string){
   return r.result as Record<string,any>;
 }
 const set=(path:string,value:unknown)=>call({op:"apply",base:rev,set:[{path,value}]});
-const movie=(name:string)=>call({op:"render",kind:"mp4",rev,out:join(root,name+".mp4")},name);
+const movie=(name:string)=>call({op:"render",kind:"mp4",lossless:true,verify:true,rev,out:join(root,name+".mp4")},name);
 async function still(name:string){
   const {path}=await call({op:"render",kind:"png",rev,at:"0f",out:join(root,name+".png")},name);
   return sharp(path).removeAlpha().raw().toBuffer();
@@ -71,20 +71,27 @@ console.log({Z,detail:[original,sharpFace,softFace].map(a=>[eye(a),background(a)
 assert(eye(sharpFace)>eye(original)*.7&&eye(softFace)<eye(sharpFace)*.45);
 assert(background(sharpFace)<background(original));
 assert(mark(sharpFace)<1&&mark(softFace)>20);
-// Check fully unmasked wall pixels beside the moving hand and hair. A
-// foreground smear would introduce a dark stripe along this bright wall.
+// The hand is in front of the face. Measure each sharp boundary at its
+// own focus plane, then check that pulling away produces outward coverage.
+const {planes:{z}}=await call({op:"measure",id:"room",at:"0f",what:"track"});
+const depth=await readVisionPlane(join(dir,"vision"),z);
+const handZ=depth[Math.floor(250*z.height/H)*z.width+Math.floor(100*z.width/W)];
+assert(handZ<Z*.8);
+await set("lens.focus",handZ);
+const sharpHand=await still("hand");
 const {planes:{matte}}=await call({op:"measure",id:"person",at:"0f",what:"track"});
 const alpha=await readVisionPlane(join(dir,"vision"),matte);
 const A=(x:number,y:number)=>alpha[Math.floor((y+.5)*matte.height/H)*matte.width+Math.floor((x+.5)*matte.width/W)];
-let edges=0,dark=0;
+let edges=0,dark=0,spread=0;
 for(let y=205;y<365;y++)for(let x=18;x<420;x++){
   const k=3*(y*W+x)+1;
   if(A(x,y)||original[k]<180||Math.max(A(x-16,y),A(x+16,y))<250)continue;
   edges++;
-  if(sharpFace[k]<original[k]-16)dark++;
+  if((x<160?sharpHand:sharpFace)[k]<original[k]-16)dark++;
+  if(softFace[k]<original[k]-16)spread++;
 }
-console.log({edges,dark});
-assert(edges>100&&dark===0);
+console.log({edges,dark,spread});
+assert(edges>100&&dark===0&&spread>100);
 await call({op:"apply",base:rev,set:[{path:"lens.gain",value:0},{path:"key.power",value:.6}]});
 const left=await still("left");
 await set("key.pos",[.3,-.15,.5]);

@@ -1,4 +1,4 @@
-"""Private subprocess. Receives a batch on stdin, emits NDJSON progress."""
+"""Private subprocess. One self-contained batch per line, NDJSON progress."""
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy
 from pathlib import Path
@@ -80,8 +80,10 @@ def dispatch(batch, source):
     for job in batch:
         if job.first == job.ref == job.samples[0]["displayID"]:
             groups.setdefault((job.ref, job.last), []).append(job)
+    # Overlap a plane's local registration and window writes with decode
+    # even when it is the only consumer of a 4K source.
     for group in groups.values():
-        if len(group) > 1:
+        if len(group) > 1 or group[0].request.get("transport"):
             for job in group:
                 job.source.inbox = Queue(5)
 
@@ -106,14 +108,13 @@ def dispatch(batch, source):
     with ThreadPoolExecutor(len(batch)+len(groups)) as pool:
         work = [pool.submit(process, j) for j in batch]
         for (start, end), group in groups.items():
-            if len(group) > 1:
+            if group[0].source.inbox is not None:
                 work.append(pool.submit(broadcast, start, end, group))
         for result in work:
             result.result()
 
 
-def run():
-    payload = json.load(sys.stdin)
+def run(payload):
     if len(payload["jobs"]) > 1:
         # Parallelize across consumers instead of scheduling nested pools
         # for every small image operation.
@@ -129,7 +130,8 @@ def run():
                 source = req["source"]
                 key = (source["digest"], source["stream"])
                 if key not in sources:
-                    sources[key] = Source(req)
+                    clock = payload.get("clocks", {}).get(f"{key[0]}/{key[1]}")
+                    sources[key] = Source(req,clock)
                 job = Job(dict(entry,modelDir=payload["modelDir"]), copy(sources[key]))
                 job.writer = writer
                 if entry["subjects"]:
@@ -146,7 +148,11 @@ def run():
 
 if __name__ == "__main__":
     try:
-        run()
+        threads = cv.getNumThreads()
+        for line in sys.stdin:
+            run(json.loads(line))
+            cv.setNumThreads(threads)
+            emit(done=True)
     except VisionFailure as exc:
         emit(**exc.info)
         sys.exit(3)

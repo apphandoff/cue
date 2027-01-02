@@ -26,10 +26,9 @@ export function run(bin: string, args: string[], opts: { allowFail?: boolean; in
   });
 }
 
-export async function checkBinaries(): Promise<{ ffmpeg: string; ffprobe: string }> {
-  const a = await run("ffmpeg", ["-hide_banner", "-version"]);
-  const b = await run("ffprobe", ["-hide_banner", "-version"]);
-  return { ffmpeg: a.stdout.toString().split("\n")[0], ffprobe: b.stdout.toString().split("\n")[0] };
+export async function encoderVersion() {
+  const {stdout}=await run("ffmpeg", ["-hide_banner", "-version"]);
+  return stdout.toString().split("\n")[0];
 }
 
 

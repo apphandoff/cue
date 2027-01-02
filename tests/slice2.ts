@@ -41,7 +41,7 @@ assert(cached.tasks.every((t:{cached:boolean})=>t.cached));
 const lift=(at:string)=>call({op:"measure",what:"at_depth",id:"head",scene:"room",at});
 const value=async(path:string,at="6f")=>(await call({op:"measure",what:"value",path,at})).value;
 const box=async(id:string,at="6f")=>(await call({op:"measure",what:"box",id,at})).box;
-const movie=(id:string)=>call({op:"render",kind:"mp4",out:join(root,id+".mp4"),rev},id);
+const movie=(id:string)=>call({op:"render",kind:"mp4",lossless:true,verify:true,out:join(root,id+".mp4"),rev},id);
 const plate=await movie("plate");
 await call({op:"apply",base:rev,add:[
   {type:"group",mode:"unbound",id:"stage",at_depth:{track:"head",scene:"room"},

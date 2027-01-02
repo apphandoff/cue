@@ -20,7 +20,7 @@ async function call(request:Request,label?:string){
   return r.result as Record<string,any>;
 }
 const apply=(source:string)=>call({op:"apply",base:rev,source});
-const movie=(name:string)=>call({op:"render",rev,kind:"mp4",out:join(root,name+".mp4")},name);
+const movie=(name:string)=>call({op:"render",rev,kind:"mp4",lossless:true,verify:true,out:join(root,name+".mp4")},name);
 const explain=(path:string,at:Request["at"])=>call({op:"explain",path,at});
 const measure=async(expression:string,at:Request["at"])=>(await call({op:"measure",expression,at})).value;
 const metrics=(file:string,...args:string[])=>execFileSync("ffmpeg",["-v","error","-i",file,...args,"-"],{windowsHide:true,encoding:"utf8"});

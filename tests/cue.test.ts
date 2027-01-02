@@ -189,6 +189,36 @@ beat = event(transient(in=bed,nth=2)+50ms)
   assert.equal(aliases?.lock,"take.lock");
 });
 
+test("speaker references share local evidence, keep explicit choices and compile to editable nodes",()=>{
+  const p=newProject(),compiler=new Compiler(".",p);
+  const patch=compiler.compile(`
+talk = footage("portrait",src=[0s,2s])
+person = isolate_subject(talk,seed=[.4,.45])
+title = compose.text("HH",behind=talk.speaker)
+cards = compose.image(each({a:"one",b:"two",c:"three"}),width=.1u)
+ring = distribute_collection(cards,"orbit",center=talk.speaker,rx=.3u)
+lamp = world_light(talk,direction="left",power=.35)
+lens = depth_blur(talk,focus=talk.speaker,gain=32px,limit=18px)
+pull = motion(lens.focus,keys=[(0s,talk.speaker),(2s,talk.background)])
+`);
+  const {project}=applyDirect(p,patch);
+  const n=project.nodes as Record<string,any>;
+  assert.deepEqual([...compiler.local],["person","talk_scene","talk_face"]);
+  assert.equal(n.title.behind,"person");
+  assert.equal(n.title.until,"talk.end");
+  assert.deepEqual(n.talk_face.seed,[.4,.45]);
+  assert.equal(n.ring.rx,.3);
+  assert.equal(n.cards__a.parent,"ring_stage");
+  assert.equal(n.ring_stage.depth_occlusion.subject,"person");
+  assert.equal(n.lamp.scene,n.lens.scene);
+  assert.equal(n.lens.gain,32);
+  assert.equal(n.lens.limit,18);
+  assert.deepEqual(n.pull.keys.map((k:any)=>k.value),[{track:"talk_face"},{background:"talk_scene"}]);
+  const changed=new Compiler(".",project).compile('change: lamp.direction = "right"\nchange: pull.keys[0].value = 1.4u');
+  assert.deepEqual(changed.set?.map(v=>v.value),[[1,-.4,-.8],1.4]);
+  assert.throws(()=>new Compiler(".",project).compile('other = footage("other")\nchange: pull.keys[0].value = other.speaker'),{code:"basis_mismatch"});
+});
+
 test("invalid Cue aborts atomically and reports line and column for each diagnostic",async()=>{
   const {request,apply,query}=await project();
   await apply('a = compose.text("a",size=20px)');

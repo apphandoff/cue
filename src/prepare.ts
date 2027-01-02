@@ -4,7 +4,9 @@ import {checkAbort,fail,CueError,type Diagnostic,type Progress} from "./errors.j
 import {type Artifact,writeBlob,checkBase,publish,verifyAssets} from "./project.js";
 import {add,frame,cmp,contains,intersect,literal,rat,tick,type Rat,type Range} from "./clock.js";
 import {Session} from "./evaluation.js";
-import {audioKey,inputsFor,type Input} from "./inputs.js";
+import {audioKey,inputsFor,bindingEvidence,type Input} from "./inputs.js";
+import {sourceMatrix} from "./geometry.js";
+import {footprint} from "./media/decode.js";
 import {streamRange} from "./media/index.js";
 import {sourceRanges} from "./editorial.js";
 import {audioArtifact,coverage,pinAnchors} from "./anchors.js";
@@ -56,13 +58,29 @@ export function invalidate(s:Session) {
     }
   }
 }
-export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSignal;progress?:Progress}) {
+type Options={signal?:AbortSignal;progress?:Progress};
+
+// Bind only missing local observations to the candidate graph. Publishing
+// remains the caller's single atomic operation, even on a cold first edit.
+export async function prepareLocal(s:Session,requested:Set<string>|undefined,opt:Options) {
+  const {p}=s;
+  if(!requested?.size&&!p.localEvidence)return [];
+  const targets=[...new Set([...(p.localEvidence??[]),...(requested??[])])].filter(id=>p.nodes[id]&&evidence(p.nodes[id]));
+  if(!targets.length){delete p.localEvidence;return []}
+  p.localEvidence=targets;
+  const missing=targets.filter(key=>bindingEvidence(s,key).some(a=>a.gaps.some(g=>g.code==="evidence_pending")));
+  if(!missing.length)return [];
+  const {done}=await bindInputs(s,{targets:missing,range:p.format.range},opt,true);
+  return done;
+}
+
+async function bindInputs(s:Session,r:PrepareRequest,opt:Options,local=false) {
   const {dir,p}=s,{signal,progress}=opt;
   checkBase(dir,p.rev);
   const range=r.range.map(t=>literal(t,p.format.fps)) as Range;
   if(cmp(range[0],range[1])>=0||cmp(range[0],p.format.range[0])<0||cmp(range[1],p.format.range[1])>0)
     fail("evidence_range","Choose an increasing interval inside the project.",{project:range});
-  const consumers=new Set<string>(),inputs=inputsFor(s,r.targets,consumers);
+  const consumers=new Set<string>(),inputs=inputsFor(s,r.targets,consumers).filter(t=>!local||t.kind==="vision");
   const plan:{task:Input;window:Range}[]=[];
   for(const task of inputs){
     if(task.kind==="vision"&&task.n.type==="reconstruct"&&task.n.subject){
@@ -90,7 +108,7 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
   const checked=new Map<string,Promise<VisionArtifact>>();
   function verify(a:Artifact){
     const data=dataFor(s,a);
-    if(!checked.has(a.digest))checked.set(a.digest,readVisionArtifact(folder,data.key,data.digest));
+    if(!checked.has(a.digest))checked.set(a.digest,readVisionArtifact(folder,data.key,data.digest,false));
     return checked.get(a.digest)!;
   }
   const sources=new Set<string>();
@@ -192,11 +210,29 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
       });
       return;
     }
-    const {request}=visionTask(s,n,domain,!!subject),index=jobs.length;
+    const {request,frames}=visionTask(s,n,domain,!!subject),index=jobs.length;
+    // Pass only the output-selected PTS and visible area to the plane
+    // decoder. Bound this optional handoff even on long 4K takes.
+    if(request.kind==="track_surface"){
+      const clip=p.nodes[n.clip],occ=s.occurrence(n.clip),v=occ.asset.video!;
+      const span=intersect([occ.at,occ.end],range);
+      if(clip.type==="video"&&span&&v.pixFmt==="yuv420p"&&!v.rotation&&!clip.parent&&!clip.lock&&!clip.follow&&!clip.camera&&!clip.pin){
+        const m=sourceMatrix(s.at(span[0]),clip);
+        const [W,H]=v.size,[w,h]=p.format.size;
+        if(!m[1]&&!m[4]&&m[0]>0&&m[5]>0&&W%2===0&&H%2===0){
+          const crop=footprint(v.size,[-m[12]*W/m[0],-m[13]*H/m[5],(w-m[12])*W/m[0],(h-m[13])*H/m[5]]);
+          const [a,b]=span.map(t=>tick(t,p.format.fps)),ids=new Set<number>();
+          if(crop[2]>0&&crop[3]>0&&crop[2]*crop[3]*1.5*(b-a)<=256*1024*1024){
+            for(let k=a;k<b;k++)ids.add(s.at(frame(k,p.format.fps)).source(clip.id).displayID);
+            request.transport={ids:request.samples.map(x=>x.displayID).filter(i=>ids.has(i)),crop};
+          }
+        }
+      }
+    }
     const pinned=subject?(p.bindings[subject]??[]).map(k=>p.artifacts[k]):[];
     const subjects=[...pinned.map(a=>dataFor(s,a)),...(pending??[])];
     if(subject&&!subjects.length)fail("matte_required","Prepare a subject matte first.",{node:key},3);
-    jobs.push({request,subjects});
+    jobs.push({request,subjects,frames});
     if(n.type==="matte")matteJobs.set(key,[...matteJobs.get(key)??[],index]);
     operations.push(async()=>{
       await Promise.all(pinned.map(verify));
@@ -224,6 +260,12 @@ export async function prepare(s:Session,r:PrepareRequest,opt:{signal?:AbortSigna
     operations.push(async()=>()=>progress?.("verified",i+1,plan.length,"tasks"));
   }
   await flush();
+  return {changed,diagnostics,domains,consumers,range,done,deps};
+}
+
+export async function prepare(s:Session,r:PrepareRequest,opt:Options) {
+  const {dir,p}=s,{signal}=opt;
+  const {changed,diagnostics,domains,consumers,range,done,deps}=await bindInputs(s,r,opt);
   // The new evidence must drive the candidate before any ready result is possible.
   const fresh=new Session(dir,p);
   const issues=validate(fresh,true);

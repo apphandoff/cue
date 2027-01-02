@@ -1,6 +1,6 @@
 # Cue
 
-Cue is a headless, revisioned video editor. Author a graph in Cue text, prepare source observations, query the result, then export PNG, MP4 or WAV. Only explicitly authorized speech requests leave the machine.
+Cue is a headless, revisioned video editor. Write Cue text, inspect or change any part of the edit, then export PNG, MP4 or WAV. Talking-head edits request local observations automatically. Only explicitly authorized speech requests leave the machine.
 
 ## Setup
 
@@ -19,7 +19,7 @@ The installer checks pinned model digests. Omit `--directml` for CPU inference. 
 
 ## A complete local edit
 
-Run once in a fresh project directory. The commands register an asset, author two seconds in Cue, measure a source transient locally, inspect the result, revise one field and export a still. Each invocation prints one JSON reply to stdout. Progress goes to stderr unless you pass `--quiet`.
+Run once in a fresh project directory. The commands put text behind a speaker, inspect it, revise one field and export a still. Each invocation prints one JSON reply to stdout. Progress goes to stderr unless you pass `--quiet`.
 
 ```powershell
 function Invoke-Cue { $input | node --import tsx src/cli.ts @args }
@@ -27,17 +27,46 @@ $p = "scratch/example/edit"
 Invoke-Cue create $p --asset "portrait=_test/sample video to edit (3).mp4" --range "0s,2s"
 @'
 talk = footage("portrait",src=[0s,2s])
-mark = compose.text("AB",size=36px,pos=[540px,960px])
+mark = compose.text("HH",size=690px,pos=[540px,600px],behind=talk.speaker)
 '@ | Invoke-Cue apply $p --base 0
-Invoke-Cue prepare $p transient:talk --range "0s,2s" --base 1
 Invoke-Cue inspect $p talk
 Invoke-Cue measure $p "box(mark,t).center" --at 1s
 Invoke-Cue explain $p mark.pos.y --at 1s
-'change: mark.char[0].fill = #FF0000' | Invoke-Cue apply $p --base 2
-Invoke-Cue render $p scratch/example/frame.png --rev 3 --at 1s
+'change: mark.char[0].fill = #FF0000' | Invoke-Cue apply $p --base 1
+Invoke-Cue render $p scratch/example/frame.png --rev 2 --at 1s
 ```
 
 Check `ok`, `state` and `diagnostics` after each operation. Use the returned `rev` for the next `--base` or `--rev`. A no-op can keep the current revision. Stale writes fail with `revision_conflict` and rejected edits leave HEAD untouched. `pending` means observations are needed. `partial` identifies gaps or unsupported consumers. Check task intervals before rendering. Cue errors include one-based source lines and columns when available.
+
+## Talking-head edits
+
+Each example is a complete Cue block for the registered `portrait` asset. In an existing edit reuse `talk` and omit its declaration.
+
+Orbit three cards around the speaker. Card sizes and optional radii are in relative scene units.
+
+```cue
+talk = footage("portrait",src=[0s,2s])
+cards = compose.shape("rect",size=[.09u,.06u],fill=each({a:#FFFFFF,b:#00FF00,c:#FF0000}))
+ring = distribute_collection(cards,"orbit",center=talk.speaker)
+spin = motion(ring.phase,keys=[(0s,0deg),(2s,180deg)])
+```
+
+Light the shot from the left. Use `"right"` or a direction vector to aim elsewhere.
+
+```cue
+talk = footage("portrait",src=[0s,2s])
+lamp = world_light(talk,direction="left",color=#FFB97C,power=.35)
+```
+
+Rack focus between the speaker and the background. The speaker follows the face. Focus keys sample the specified depth at the key, using the last visible frame for an end key. Background depth uses the median measured outside the speaker at the scene reference.
+
+```cue
+talk = footage("portrait",src=[0s,2s])
+lens = depth_blur(talk,focus=talk.speaker)
+pull = motion(lens.focus,keys=[(0s,talk.speaker),(2s,talk.background)])
+```
+
+`apply` binds missing local evidence and publishes one revision. A title requests only `talk_matte`. Lighting and focus share `talk_scene`. Speaker tracking adds `talk_face`. Existing unambiguous subject selections are reused. Inspect the graph to see the actual IDs. `ring_stage` is an editable spatial parent. Try `change: ring.rx = .24u`, `change: cards.b.fill = #112233`, `change: ring_stage.depth_occlusion.band = .04u` or `change: pull.keys[1].value = 3u`. Query `measure` or `explain` on `lens.focus` at any instant. Explicit evidence declarations and `prepare` remain available for manual control.
 
 ## CLI and API
 
@@ -51,7 +80,7 @@ In the examples `Invoke-Cue` expands to `node --import tsx src/cli.ts`. Brackets
 | `inspect DIR [ID_OR_PATH] [--rev N] [--at T]` | Omit the ID for the graph. Inspect a clip for source and output ranges, anchors, words, pauses and observations. Inspect a node for `writable`, `animatable` and `drivers`. |
 | `measure DIR "EXPRESSION" [--at T] [--rev N]` | Returns `result.value`. Defaults to project start. |
 | `explain DIR PATH --at T [--rev N]` | Returns base, drivers, relationships, transform, final value and pinned evidence. `order` joins contributions across both lists. |
-| `render DIR OUT --rev N [--at T] [--range start,end] [--size WxH] [--cache use/off/refresh]` | Extension selects the format. PNG requires `--at`. MP4 and WAV accept range and cache mode. PNG and MP4 accept a proportional size. Put outputs outside DIR. |
+| `render DIR OUT --rev N [--at T] [--range start,end] [--size WxH] [--cache use/off/refresh] [--lossless] [--verify]` | Extension selects the format. PNG requires `--at`. MP4 and WAV accept range and cache mode. PNG and MP4 accept a proportional size. Put outputs outside DIR. |
 
 Queries default to HEAD. For new word timing, set `GROQ_API_KEY` in the process environment and explicitly authorize upload with `prepare DIR speech:talk --language en --base N --range 0s,2s --allow-speech`. Speech uses Groq `whisper-large-v3` only. Without that flag, speech lookup requires cached receipts. Inspect `talk` and reuse the returned token and timing anchors. Other preparation stays local.
 
@@ -132,7 +161,7 @@ wave = use(lift@1,labels=tags,amount=10px)
 | `reconstruct(clip,ref?,subject?,mode?,motion?)` | Relative optical Z. Optional `focal` in pixels and `region=[x,y,w,h]` in UV. Supply the matte to distinguish subject and static background. |
 | `at_depth(track,scene)`, `depth_occlusion(target,subject,scene,band,view?)` | Use `pos=at_depth(head,room)` to lift a track. Use a camera in the same scene and a soft band in scene units for per-pixel crossings. |
 | `world_light(scene,target,space?,pos?,direction?,color?,power,reach?,softness?,shadows?)` | Supply a point or direction toward a distant light. Space defaults to `"view"`. `"subject"` needs a track `anchor`. Point reach and softness use scene units, directional softness radians. `shadows="visible"` uses observed blockers, `"none"` skips shadows. Optional `ambient` controls fill. |
-| `depth_blur(target,scene?,camera?,focus,gain,limit)` | Focus is positive optical Z, a track or spatial object in the same view. Gain and radius limit use design pixels. Animate numeric focus for a rack pull. |
+| `depth_blur(target,scene?,camera?,focus,gain?,limit?)` | Focus is positive optical Z, a track or spatial object in the same view, or `clip.speaker` / `clip.background`. Gain and radius limit default to 1/40 and 1/60 of the design long edge, in pixels. Animate focus with numeric or captured depth keys. |
 
 **Capture boundary.** `reconstruct` returns `mode="relative"` with view depth. It does not solve a moving camera's world pose or calibrate metres. For handheld footage use view space or a tracked subject. `motion="world"` and unregistered world lighting return `pose_missing`. `mode="metric"` returns `calibration_missing`. Declare `motion="fixed"` only for a stationary capture. For an authored stage, pass `camera=cam` in place of `scene` on either optic and target a spatial object or group.
 
@@ -140,9 +169,13 @@ wave = use(lift@1,labels=tags,amount=10px)
 
 Use `box(object)` for authored parent-space ink and `box(object,t)` for projected ink. Query `.center`, `.left`, `.right`, `.top`, `.bottom`, `.width`, `.height` or an available text `.baseline`. Other measurements include `length(path)`, `point(path,fraction)`, `tangent(path,fraction)`, `project(cam,P,t?)`, `unproject(cam,xy,Z,t?)`, `distance(a,b)` and `overlap(a,b)`. In a measurement, `t` is the requested instant. Compare objects in the same space.
 
-MP4 starts must be frame aligned. Use even dimensions. Cue caches independent YUV420p frames and delivers lossless H.264 of those frames in BT.709 SDR with 48 kHz AAC when audio is present. PNG defaults to sRGB with optional BT.709 through JSON. WAV is stereo float PCM at 48 kHz.
+MP4 starts must be frame aligned. Use even dimensions. The default is H.264 CRF 18, BT.709 SDR, YUV420p and optional 48 kHz AAC. Cue reuses closed, roughly half-second encoded segments and unchanged AAC. `result.reused` counts pictures copied from encoded segments. A change inside a segment can change its neighboring compressed pictures. The CLI keeps a local renderer for up to one minute of idle time.
+
+For MP4, `--lossless` (JSON `lossless: true`) preserves the delivered YUV frames individually. `--verify` (JSON `verify: true`) checks the encoded packets and decodes the movie for a full audiovisual audit before publishing. Either flag can be used independently. Use both for strict revision comparisons. Without verification, the response omits `audit`.
+
+ PNG defaults to sRGB with optional BT.709 through JSON. WAV is stereo float PCM at 48 kHz.
 
 See [vision](docs/vision.md), [sound](docs/sound.md) and the [Cue smoke test](tests/slice5.ts). `npm test` runs offline. Run `node --import tsx tests/slice2.ts` and likewise slices 3 and 4 for local checks. Slices 1 and 5 use `node --env-file=.env --import tsx tests/slice1.ts` or `tests/slice5.ts` and explicitly submit one second of audio to Groq.
 
 
-The full hardware audit runs with `node --env-file=.env --import tsx tests/baseline-hardening.ts`. It requires the local camera originals in `_test/`, the Windows DirectML setup above and a Groq key. It submits ten seconds of audio to Groq. The audit records timings, verifies the revision and decoded pixels, and saves five two-second portrait stress renders and `results.json` under `scratch/baseline_audit/`. Its timing thresholds assume an otherwise idle GTX 1050 Ti machine.
+Run `node --import tsx tests/talking-head.ts` for the four local authoring examples. The full hardware audit runs with `node --env-file=.env --import tsx tests/baseline-hardening.ts`. It requires the local camera originals in `_test/`, the Windows DirectML setup above and a Groq key. It submits ten seconds of audio to Groq. The audit records timings, verifies the revision and decoded pixels, and saves five two-second portrait stress renders, `.mp4.playback.jpg` contact sheets and `results.json` under `scratch/baseline_audit/`. Its timing thresholds assume an otherwise idle GTX 1050 Ti machine.

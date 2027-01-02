@@ -2,7 +2,7 @@ import {controls,getNode,links} from "./direct.js";
 import {coverage,dialogue,endpoint,selector} from "./anchors.js";
 import {sourceRanges} from "./editorial.js";
 import {visionSlices} from "./observations.js";
-import {visible,evidence,optical,type Evidence} from "./graph.js";
+import {visible,evidence,optical,focusID,type Evidence} from "./graph.js";
 import type {Session} from "./evaluation.js";
 
 export const audioKey=/^(speech|transient):([a-zA-Z_][\w-]*)$/;
@@ -62,6 +62,8 @@ export function inputsFor(s:Session,ids:string[],consumers?:Set<string>) {
       for(const path of s.relationships.programs.get(n.id)!.reads)visit(path.split(".")[0]);
     }
     if(optical(n))for(const ref of links(n))visit(ref,ref===n.target?"basis":"object");
+    if(n.type==="motion")for(const {value} of n.keys)
+      if(typeof value==="object"&&!Array.isArray(value))visit(focusID(value)!);
     if(n.type==="transition"){
       visit(n.a);visit(n.b);
       if(n.keep)visit(n.keep.split(".")[0]);

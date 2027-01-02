@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import {extname} from "node:path";
-import {Gpu} from "./renderer/browser.js";
+import {renderCli} from "./renderer/lease.js";
 import {parseArgs} from "node:util";
-import {execute,rejected,type Reply,type Request} from "./backend.js";
+import type {Reply,Request,ExecuteOptions} from "./backend.js";
 import {CueError,fail} from "./errors.js";
 
 function input(file:string,base?:number,cue=false):Request {
@@ -25,11 +25,11 @@ function command(raw:string[]){
   const {values:v,positionals:args}=parseArgs({args:raw,allowPositionals:true,options:{
     project:{type:"string"},request:{type:"string"},quiet:{type:"boolean"},base:{type:"string"},rev:{type:"string"},
     at:{type:"string"},range:{type:"string"},size:{type:"string"},fps:{type:"string"},asset:{type:"string",multiple:true},
-    "allow-speech":{type:"boolean"},language:{type:"string"},cache:{type:"string"}
+    "allow-speech":{type:"boolean"},language:{type:"string"},cache:{type:"string"},lossless:{type:"boolean"},verify:{type:"boolean"}
   }});
   const commands:Record<string,string[]>={
     create:["asset","range","size","fps"],apply:["base"],prepare:["base","range","language","allow-speech"],
-    inspect:["at","rev"],measure:["at","rev"],explain:["at","rev"],render:["rev","range","at","size","cache"]
+    inspect:["at","rev"],measure:["at","rev"],explain:["at","rev"],render:["rev","range","at","size","cache","lossless","verify"]
   };
   const verb=!v.project&&!v.request&&Object.hasOwn(commands,args[0])?args.shift():undefined;
   const dir=v.project??args.shift();
@@ -62,7 +62,7 @@ function command(raw:string[]){
       case "render":{
         if(!arg)fail("cli_invalid","Supply an output path ending in .mp4, .wav or .png.");
         const kind=extname(arg).slice(1).toLowerCase() as Request["kind"];
-        return {op:verb,kind,rev,out:arg,...size&&{size},...range&&{range},...at&&{at},...v.cache&&{cache:v.cache as Request["cache"]}};
+        return {op:verb,kind,rev,out:arg,...size&&{size},...range&&{range},...at&&{at},...v.lossless&&{lossless:true},...v.verify&&{verify:true},...v.cache&&{cache:v.cache as Request["cache"]}};
       }
       default:return input(v.request??arg??"-",base);
     }
@@ -77,18 +77,18 @@ let reply:Reply;
 try{
   const {dir,request,quiet}=command(process.argv.slice(2));
   const last=new Map<string,number>();
-  reply=await execute(dir,request,{signal:controller.signal,onProgress:e=>{
+  const options:ExecuteOptions={signal:controller.signal,onProgress:e=>{
     const now=Date.now();
     if(!quiet&&(now-(last.get(e.stage)??0)>1000||e.completed===e.total)){
       process.stderr.write(JSON.stringify(e)+"\n");last.set(e.stage,now);
     }
-  }});
+  }};
+  reply=request.op==="render"&&request.kind!=="wav"?await renderCli(dir,request,options):
+    await (await import("./backend.js")).execute(dir,request,options);
 }catch(error){
   if(error instanceof TypeError&&String((error as NodeJS.ErrnoException).code).startsWith("ERR_PARSE_ARGS_"))
     error=new CueError({code:"cli_invalid",severity:"error",message:error.message});
-  reply=rejected("request",null,error);
-}finally{
-  await Gpu.shutdown();
+  reply=(await import("./backend.js")).rejected("request",null,error);
 }
 process.stdout.write(JSON.stringify(reply)+"\n");
 process.exitCode=reply.exitCode;

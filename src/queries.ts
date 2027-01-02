@@ -77,7 +77,8 @@ function effective(e:Evaluation,a:Address) {
     const {spec}=identity(s,n);
     return {...n,provider:spec.provider};
   }
-  if(n.type==="track"||n.type==="world_light"||n.type==="depth_blur")return n;
+  if(n.type==="depth_blur")return {...n,focus:e.property(n,"focus")};
+  if(n.type==="track"||n.type==="world_light")return n;
   const [at,until]=s.window(n.id);
   if(n.type==="audio")return {gain:0,pan:0,...n.map?{}:{rate:1},...n.duck?{reduction:8}:{},...n,at,until};
   const defaults={...angles,scale:1,opacity:1,blur:0};
@@ -171,7 +172,7 @@ export function inspect(s:Session,r:Query) {
   if(!r.id&&!r.path) {
     if(r.at!=null)fail("id_required","Choose a node to inspect at a time.");
     const {schema,format,assets,fonts,font,nodes,order,parts,bindings,artifacts}=p;
-    return {diagnostics,result:{schema,format,assets,fonts,font,nodes,order,parts,bindings,aliases:p.aliases,tools:p.tools,origins:p.origins,overrides:p.overrides,
+    return {diagnostics,result:{schema,format,assets,fonts,font,nodes,order,parts,bindings,localEvidence:p.localEvidence,aliases:p.aliases,tools:p.tools,origins:p.origins,overrides:p.overrides,
       artifacts:Object.fromEntries([...new Set(Object.values(bindings).flat())].map(d=>[d,artifacts[d]]))}};
   }
   const a=selected(s,r),n=getNode(p,a.owner),part=a.part;

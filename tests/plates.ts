@@ -66,14 +66,14 @@ for(const f of [0,5,10,15,20]){
   }
 }
 const original=file("color.mp4");
-await send("original",{op:"render",kind:"mp4",rev:2,out:original});
+await send("original",{op:"render",kind:"mp4",lossless:true,verify:true,rev:2,out:original});
 await send("desaturate",{op:"apply",base:2,set:[{path:"then.grade",value:{saturation:0}}]});
 const reopened=await send("reopen",{op:"inspect",rev:3},0,true);
 assert.deepEqual(reopened.result.bindings,before.result.bindings);
 assert.deepEqual(reopened.result.nodes,{...before.result.nodes,then:{...before.result.nodes.then,grade:{saturation:0}}});
 assert.deepEqual((await send("pinned",{op:"inspect",rev:2})).result,before.result);
 await send("proof",{op:"render",kind:"png",transfer:"bt709",at:ref,rev:3,out:file("pair.png")});
-const {result}=await send("movie",{op:"render",kind:"mp4",rev:3,out:movie});
+const {result}=await send("movie",{op:"render",kind:"mp4",lossless:true,verify:true,rev:3,out:movie});
 assert.equal(result.audit.video.decoded,21);
 assert.equal(result.audit.audio.decoded,33600);
 await playback(movie);

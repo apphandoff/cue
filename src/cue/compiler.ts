@@ -74,6 +74,7 @@ function pathOf(x:unknown):string{
 
 export class Compiler {
   readonly mutation:GraphMutation={};
+  readonly local=new Set<string>();
   private readonly spans=new Map<string,SourceSpan>();
   private readonly known:Project;
   private readonly names=new Map<string,unknown>();
@@ -181,6 +182,75 @@ export class Compiler {
     this.spans.set(path,span);
     (this.mutation.set??=[]).push({path,value:v});
   }
+  // A speaker belongs to an occurrence. All consumers share the same
+  // editable evidence, including explicitly declared subject selections.
+  private evidence(clip:string,kind:"matte"|"scene"|"face",span:SourceSpan):string {
+    if(this.known.nodes[clip]?.type!=="video")fail("video_required","Choose a footage occurrence.",{node:clip,span});
+    const subject=kind==="scene"?this.evidence(clip,"matte",span):undefined;
+    const candidates=Object.values(this.known.nodes).filter(n=>
+      kind==="scene"?n.type==="reconstruct"&&n.clip===clip&&n.subject===subject:
+      kind==="matte"?n.type==="matte"&&n.clip===clip:
+      n.type==="track"&&n.clip===clip&&["head","face"].includes(n.part));
+    if(candidates.length>1)fail("subject_ambiguous","Name an explicit matte, scene or face track.",{node:clip,span,observed:candidates.map(n=>n.id)});
+    const id=candidates[0]?.id??clip+"_"+kind;
+    if(!candidates.length){
+      const matte=kind==="face"?Object.values(this.known.nodes).find(n=>n.type==="matte"&&n.clip===clip):undefined;
+      this.emit(kind==="matte"?{id,type:"matte",clip}:
+        kind==="scene"?{id,type:"reconstruct",clip,subject}:
+        {id,type:"track",clip,part:"face",...matte?.type==="matte"?{seed:matte.seed,ref:matte.ref}:{}},span);
+    }
+    this.local.add(id);
+    return id;
+  }
+  private speaker(value:unknown){
+    if(typeof value==="string"&&value.endsWith(".speaker"))return value.slice(0,-8);
+  }
+  private focusValue(x:unknown,scene:unknown,span:SourceSpan){
+    if(typeof x!=="string"||!/^[\w-]+\.(speaker|background)$/.test(x))return x;
+    const [clip,surface]=x.split("."),view=this.known.nodes[String(scene)];
+    if(view?.type!=="reconstruct"||view.clip!==clip)
+      fail("basis_mismatch","Choose a focus in this lens's footage.",{node:clip,span});
+    this.local.add(view.id);
+    return surface==="speaker"?{track:this.evidence(clip,"face",span)}:{background:view.id};
+  }
+  private intent(n:Input,span:SourceSpan){
+    const speaker=this.speaker(n.behind);
+    if(speaker){
+      n.behind=this.evidence(speaker,"matte",span);
+      n.at??=speaker+".start";n.until??=speaker+".end";
+    }
+    if(n.type==="distribute_collection"&&n.rule==="orbit"){
+      const clip=this.speaker(n.center);
+      if(!clip)return;
+      const items=this.known.nodes[String(n.items)];
+      if(items?.type!=="collection")fail("collection_required","Choose a collection of cards.",{node:n.id,span});
+      const scene=this.evidence(clip,"scene",span),subject=this.evidence(clip,"matte",span);
+      const track=this.evidence(clip,"face",span),parent=n.id+"_stage";
+      this.emit({id:parent,type:"group",mode:"unbound",at:clip+".start",until:clip+".end",
+        at_depth:{track,scene},depth_occlusion:{scene,subject,band:.035}},span);
+      this.set(items.id+".defaults.parent",parent,span);
+      n.center=[0,0,0];n.facing??="camera";n.rx??=.21;n.ry??=.07;n.rz??=.28;
+    }
+    if(n.type==="world_light"||n.type==="depth_blur"){
+      if(n.type==="world_light"&&this.known.nodes[String(n.scene)]?.type==="video"){
+        n.target??=n.scene;
+        n.scene=this.evidence(String(n.scene),"scene",span);
+      }
+      if(!n.scene&&!n.camera&&this.known.nodes[String(n.target)]?.type==="video")
+        n.scene=this.evidence(String(n.target),"scene",span);
+      if(n.type==="world_light"){
+        if(n.direction==="left"||n.direction==="right")n.direction=[n.direction==="left"?-1:1,-.4,-.8];
+      }else{
+        n.focus=this.focusValue(n.focus,n.scene,span);
+        const design=Math.max(...this.base.format.size);
+        n.gain??=design/40;n.limit??=design/60;
+      }
+    }
+    if(n.type==="motion"&&typeof n.target==="string"&&n.target.endsWith(".focus")){
+      const lens=this.known.nodes[n.target.split(".")[0]];
+      if(lens?.type==="depth_blur")for(const k of n.keys as Dict[])k.value=this.focusValue(k.value,lens.scene,span);
+    }
+  }
   private attach(id:string,call:Call){
     let spec=attachments[call.name],field=call.name==="camera_lock"?"lock":call.name;
     if(call.name==="effects"){
@@ -196,6 +266,8 @@ export class Compiler {
       return [k,data];
     })));
     const {target,clip,kind,...rest}=data,owner=target??clip;
+    const speaker=this.speaker(rest.subject);
+    if(field==="behind"&&speaker)rest.subject=this.evidence(speaker,"matte",call.span);
     if(typeof owner!=="string")fail("missing_argument","Name the attachment target.");
     const values:Dict={};
     if(["behind","depth_occlusion"].includes(field)&&rest.view){values.view=rest.view;delete rest.view}
@@ -329,6 +401,7 @@ export class Compiler {
       if((n[k] as Dict).scene!==n.scene)fail("basis_mismatch","Lift the anchor in this scene.");
       n[k]=n[k].track;
     }
+    this.intent(n,call.span);
     this.emit(n,call.span);
   }
   private bind({name,value:x,span}:Binding,event?:string){
@@ -367,6 +440,17 @@ export class Compiler {
     }
     const field=/^[xyz]$/.test(key)&&parts.length>1?parts.at(-2)!:key;
     let data=key==="keys"&&node?.type==="motion"?keys(v,node.target,this.known.nodes[node.target.split(".")[0]]?.type):located(x.span,()=>plain(v));
+    const speaker=this.speaker(data);
+    if(key==="behind"&&speaker)data=this.evidence(speaker,"matte",x.span);
+    if(node?.type==="world_light"&&key==="direction"&&(data==="left"||data==="right"))data=[data==="left"?-1:1,-.4,-.8];
+    if(node?.type==="depth_blur"&&key==="focus")data=this.focusValue(data,node.scene,x.span);
+    if(node?.type==="motion"&&node.target.endsWith(".focus")){
+      const lens=this.known.nodes[node.target.split(".")[0]];
+      if(lens?.type==="depth_blur"){
+        if(key==="value")data=this.focusValue(data,lens.scene,x.span);
+        if(key==="keys")for(const k of data as Dict[])k.value=this.focusValue(k.value,lens.scene,x.span);
+      }
+    }
     if(node?.type==="motion"&&target.includes(".keys[")&&field==="value"){
       const property=node.target.replace(/\.[xyz]$/,"").split(".").at(-1)!;
       located(x.span,()=>checkUnit(v,property,this.known.nodes[node.target.split(".")[0]]?.type));

@@ -22,6 +22,7 @@ function deferred<T>(){
   return {resolve,reject,promise};
 }
 export class Gpu {
+  static idleMs=5000;
   private static idle?:{device:Gpu;timer:NodeJS.Timeout};
   private profile?:Record<string,number>;
   private server?:http.Server;
@@ -36,6 +37,7 @@ export class Gpu {
   private abort=()=>this.stop(new CueError({code:"cancelled",message:"Rendering cancelled.",severity:"error"},130));
   private constructor(private signal?:AbortSignal){this.init.promise.catch(()=>{})}
   info!:DeviceInfo;
+  reused=false;
   // Only the executor returns an empty device, after draining the last packet
   // and releasing every project handle. Concurrent renders have separate GLs.
   static async acquire(signal?:AbortSignal,profile?:Record<string,number>){
@@ -48,7 +50,11 @@ export class Gpu {
       gpu=cached.device;
       gpu.signal=signal;
       signal?.addEventListener("abort",gpu.abort,{once:true});
-    }else gpu=await Gpu.open(signal);
+    }else{
+      if(cached)await Gpu.shutdown();
+      gpu=await Gpu.open(signal);
+    }
+    gpu.reused=gpu===cached?.device;
     gpu.profile=profile;
     if(profile)profile.warm=Number(gpu===cached?.device);
     return gpu;
@@ -58,7 +64,7 @@ export class Gpu {
     this.signal?.removeEventListener("abort",this.abort);
     this.signal=undefined;
     this.profile=undefined;
-    Gpu.idle={device:this,timer:setTimeout(()=>void Gpu.shutdown(),2000)};
+    Gpu.idle={device:this,timer:setTimeout(()=>void Gpu.shutdown(),Gpu.idleMs)};
   }
   static async shutdown(){
     const cached=Gpu.idle;

@@ -1,6 +1,6 @@
 # Local vision
 
-A prepare call can run Groq speech, CPU tracking and GPU inference concurrently. Compatible forward walks share one PTS-checked decode. The worker serializes DirectML calls on one device thread and overlaps the next prediction with CPU stabilization. Cached requests recheck source and evidence digests without launching Python.
+A prepare call can run Groq speech, CPU tracking and GPU inference concurrently. The decoder uses the registered presentation index and checks decoded timestamps. Compatible forward walks share one decode. Within an API session one idle interpreter can serve the next edit for up to two minutes. Closing the parent also closes the worker. The worker serializes DirectML calls on one device thread and overlaps the next prediction with CPU stabilization. Cached requests check file identity and the pinned manifest without launching Python. Rendering checks the planes it uses. Use `verify: true` for a full MP4 audit.
 
 Coordinates are normalized upright source UVs. Observations use presentation timestamps. `prepare` only computes requested tracks, mattes and depth maps. `inspect` reads their coverage without running a model. A track or matte reference defaults to the first requested presentation. Pin `ref` to a project time to follow a specific reference across windows.
 
@@ -9,7 +9,7 @@ Coordinates are normalized upright source UVs. Observations use presentation tim
 - A matte uses recurrent MobileNetV3 RVM in FP32. On Windows, the optional DirectML environment specializes each recurrent state to its actual grid. The CPU provider is used when DirectML is unavailable. The working image fits within 640 pixels on its long side. The recurrent pass uses up to 352 pixels. Each presentation stores a compressed 8-bit alpha plane. An optional seed selects a connected silhouette and subsequent frames follow its overlap. People who touch can share a silhouette. Without a seed the matte includes all detected people.
 - WebGL samples alpha and the original video at the same UV. On mixed pixels the alpha gradient guides an interior foreground color estimate. A transparent graphic preserves the original plate exactly. Lost subjects and unavailable evidence are reported.
 
-Model files are local and digest checked. Use the [installation instructions](../README.md#install-in-a-new-checkout) before preparing observations.
+Model files are local and digest checked. Use the [installation instructions](../README.md#setup) before preparing observations.
 
 ## Relative view depth
 
@@ -35,6 +35,6 @@ Bind `depth_occlusion` or `behind` to a graphic or group, including a child of a
 
 `lock.strength` interpolates the zoomed track toward the requested anchor from 0 to 1. Use `follow:{track:"head",offset:[30,0],axes:"similarity"}` to inherit changes in the track's scale and angle from the first live frame or a specified `ref`. A three-component offset needs a camera. Set `follow.scene` for a lifted track.
 
-For a planar attachment, add a `track` with `part:"plane"`, `clip` and four cyclic `corners` in source UV. Put `pin:{track:"roof"}` on text, an image, a shape or a video. Preparing the graphic prepares its track. The ink box maps through the measured homography for each source PTS. The local tracker holds out interior features to check the fit. A missing or lost surface cannot reuse an old transform.
+For a planar attachment, add a `track` with `part:"plane"`, `clip` and four cyclic `corners` in source UV. Put `pin:{track:"roof"}` on text, an image, a shape or a video. Preparing the graphic prepares its track. The ink box maps through the measured homography for each source PTS. The tracker aligns the reference region against current luma and checks the fitted homography against held-out interior features. Larger motions trigger a pyramidal recovery pass. For short, fixed views the decoder can retain up to 256 MiB of selected, cropped YUV alongside the track for delivery. A missing or lost surface cannot reuse an old transform.
 
 For multiple live views of the same source, set `pin.view`, `follow.view` or the graphic's `view` for a subject attachment. A graphic behind a subject in a plate uses the video view on that plate.

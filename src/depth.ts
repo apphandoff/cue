@@ -36,6 +36,29 @@ function pixels(e:Evaluation,p:VisionPlane){
   return e.memo("plane/"+p.digest,()=>readVisionPlaneSync(join(e.session.dir,"vision"),p));
 }
 
+/** Pin the background to observed, non-saturated depth outside the speaker.
+ * Use a single robust reference for the shot so moving arms cannot pump focus. */
+export function backgroundDepth(e:Evaluation,id:string){
+  const s=e.session;
+  return s.cached("background/"+id,()=>{
+    const scene=s.p.nodes[id];
+    if(scene?.type!=="reconstruct"||!scene.subject)fail("matte_required","Background focus needs a scene with a subject.",{node:id});
+    const ref=s.at(s.time(scene.ref??scene.clip+".start"));
+    const {z,artifact}=depthView(ref,id),matte=observation(ref,scene.subject).sample.planes?.matte;
+    if(!matte)fail("matte_gap","Missing speaker matte at the focus reference.",{node:id},3);
+    const depth=pixels(ref,z),alpha=pixels(ref,matte),far=Number(artifact.provenance.farLimit??Infinity);
+    const samples:number[]=[];
+    for(let y=1;y<z.height-1;y+=2)for(let x=1;x<z.width-1;x+=2){
+      const k=Math.floor((y+.5)*matte.height/z.height)*matte.width+Math.floor((x+.5)*matte.width/z.width);
+      const Z=depth[y*z.width+x];
+      if(alpha[k]<5&&Z>0&&Z<far)samples.push(Z);
+    }
+    if(!samples.length)fail("focus_missing","No measured background outside the speaker. Choose a visible focus target.",{node:id},3);
+    samples.sort((a,b)=>a-b);
+    return samples[Math.floor(samples.length/2)];
+  });
+}
+
 /** Preserve the tracked ray even when the median sample is off-center. */
 export function atDepth(e:Evaluation,track:string,scene:string){
   return e.memo("lift/"+track+"/"+scene,()=>{
